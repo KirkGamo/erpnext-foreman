@@ -10,6 +10,16 @@ A demo ERPNext v16 site for a fictional steel fabrication and construction compa
 - **Foreman**, a chat panel inside Desk. It reads ERP data with the signed-in user's permissions, shows what it looked at, and proposes documents that a person signs off before anything is saved.
 - **A migration angle**: notes on mapping Microsoft Dynamics 365 Finance & Operations data to ERPNext.
 
+## Run it locally
+
+With Docker Desktop installed, run this from the repository root, then open http://localhost:8080:
+
+```powershell
+docker compose -f docker/compose.yaml up -d --build
+```
+
+See [docker/README.md](docker/README.md) for sign-in details, the update loop after a code change, logs, stopping and resetting.
+
 ## Status
 
 | Milestone | State |
