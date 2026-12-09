@@ -30,5 +30,5 @@ jobs:
             ci
             chore
             revert
-          subjectPattern: ^(?![A-Z]).+$
-          subjectPatternError: The subject "{subject}" must not start with an uppercase letter.
+          subjectPattern: ^(?![A-Z]).{0,71}[^.]$
+          subjectPatternError: The subject "{subject}" must start in lower case, be at most 72 characters and not end with a period.
