@@ -25,6 +25,13 @@ $fm-wide-min: 1200px;
 	}
 }
 
+// The header's expand control: a wider reading width, the top of the drawer's 360 to 640 range.
+@media (min-width: $fm-sheet-max + 1) {
+	html.fm-wide {
+		--fm-drawer-w: 640px;
+	}
+}
+
 // The page keeps working beside the drawer: Desk gives up the drawer's width on the right, as
 // Frappe's own Flow panel docks (flow_launcher.bundle.js). The panel sets `fm-docked` only when
 // the page keeps at least 880px; in narrower windows the drawer covers the page instead.
@@ -97,6 +104,7 @@ $fm-wide-min: 1200px;
 	--fm-target: 32px;
 	--fm-gutter: 16px;
 	font-family: var(--font-stack);
+	font-weight: var(--font-weight-regular);
 	color: var(--ink-gray-8);
 }
 
@@ -104,6 +112,15 @@ $fm-wide-min: 1200px;
 .fm-root *::before,
 .fm-root *::after {
 	box-sizing: border-box;
+}
+
+.fm-root svg {
+	flex: none;
+}
+
+.fm-num {
+	font-feature-settings: "tnum", "zero";
+	font-variant-numeric: tabular-nums slashed-zero;
 }
 
 .fm-drawer {
@@ -119,6 +136,7 @@ $fm-wide-min: 1200px;
 	transform: translateX(100%);
 	transition:
 		transform var(--fm-open-ms) ease-out,
+		width var(--fm-open-ms) ease-out,
 		visibility 0s linear var(--fm-open-ms);
 }
 
@@ -127,6 +145,7 @@ $fm-wide-min: 1200px;
 	transform: none;
 	transition:
 		transform var(--fm-open-ms) ease-out,
+		width var(--fm-open-ms) ease-out,
 		visibility 0s;
 }
 
@@ -157,9 +176,13 @@ $fm-wide-min: 1200px;
 	.fm-drawer__inner {
 		border-left: 0;
 	}
+
+	.fm-header .fm-expand {
+		display: none;
+	}
 }
 
-// Header
+// Header and page context
 
 .fm-header {
 	flex: none;
@@ -168,6 +191,9 @@ $fm-wide-min: 1200px;
 	gap: 10px;
 	height: 48px;
 	padding: 0 8px 0 var(--fm-gutter);
+}
+
+.fm-header.has-rule {
 	border-bottom: 1px solid var(--outline-gray-1);
 }
 
@@ -217,7 +243,72 @@ $fm-wide-min: 1200px;
 	height: 16px;
 }
 
+.fm-context {
+	flex: none;
+	padding: 0 var(--fm-gutter) 12px;
+	border-bottom: 1px solid var(--outline-gray-1);
+}
+
+.fm-chip {
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	min-height: 28px;
+	padding-left: 8px;
+	border-radius: var(--radius);
+	background: var(--surface-gray-2);
+	font-size: var(--text-sm);
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
+}
+
+.fm-chip > svg {
+	width: 14px;
+	height: 14px;
+	margin-right: 6px;
+	color: var(--ink-gray-6);
+}
+
+.fm-chip__text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.fm-chip__text span {
+	color: var(--ink-gray-6);
+}
+
+.fm-chip .fm-icon-btn {
+	position: relative;
+	flex: none;
+	width: 28px;
+	height: 28px;
+	margin-left: 2px;
+}
+
+// The visible button stays 28px inside the chip; its target grows to the touch size.
+.fm-chip .fm-icon-btn::before {
+	content: "";
+	position: absolute;
+	inset: calc((28px - var(--fm-target)) / 2);
+}
+
+.fm-chip .fm-icon-btn svg {
+	width: 14px;
+	height: 14px;
+}
+
 // Message log
+
+.fm-body {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
 
 .fm-log {
 	flex: 1;
@@ -231,8 +322,33 @@ $fm-wide-min: 1200px;
 	box-shadow: none;
 }
 
-.fm-log > * + * {
-	margin-top: 24px;
+.fm-thread > * + * {
+	margin-top: 28px;
+}
+
+.fm-jump {
+	position: absolute;
+	left: var(--fm-gutter);
+	bottom: 12px;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: var(--fm-target);
+	padding: 0 12px 0 10px;
+	border: 1px solid var(--outline-gray-2);
+	border-radius: var(--radius-full);
+	background: var(--surface-elevation-2);
+	box-shadow: var(--elevation-lg);
+	font-size: var(--text-sm);
+	font-weight: var(--font-weight-medium);
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
+	cursor: pointer;
+}
+
+.fm-jump svg {
+	width: 14px;
+	height: 14px;
 }
 
 .fm-user {
@@ -256,24 +372,503 @@ $fm-wide-min: 1200px;
 	color: var(--ink-gray-6);
 }
 
+// Answer text: paragraphs, lists, bold, tables and links. The first paragraph is the headline
+// once the answer is finished and more follows it.
+
 .fm-reply {
-	margin-top: 16px;
+	margin-top: 14px;
 	font-size: var(--text-base);
+	line-height: 1.5;
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
+	overflow-wrap: anywhere;
+}
+
+.fm-reply > * + * {
+	margin-top: 12px;
+}
+
+.fm-md p,
+.fm-md ul,
+.fm-md ol,
+.fm-md pre,
+.fm-md blockquote {
+	margin: 0;
+}
+
+.fm-md > * + * {
+	margin-top: 12px;
+}
+
+.fm-md > p:first-child:not(:only-child) {
+	font-size: var(--text-lg);
+	font-weight: var(--font-weight-semibold);
+	line-height: 1.4;
+	letter-spacing: 0.015em;
+	color: var(--ink-gray-9);
+}
+
+// While it streams the answer is not yet known to have more than one paragraph, so the first one
+// does not jump between sizes.
+.fm-reply.is-streaming .fm-md > p:first-child:not(:only-child) {
+	font-size: var(--text-base);
+	font-weight: var(--font-weight-regular);
 	line-height: 1.5;
 	letter-spacing: 0.02em;
 	color: var(--ink-gray-8);
 }
 
-.fm-reply p {
+.fm-md strong {
+	font-weight: var(--font-weight-semibold);
+	color: var(--ink-gray-9);
+}
+
+.fm-md ul,
+.fm-md ol {
+	padding-left: 20px;
+}
+
+.fm-md li + li,
+.fm-md li > ul,
+.fm-md li > ol {
+	margin-top: 4px;
+}
+
+.fm-md code {
+	padding: 1px 4px;
+	border-radius: var(--radius-sm);
+	background: var(--surface-gray-2);
+	font-size: var(--text-sm);
+	color: var(--ink-gray-9);
+}
+
+.fm-md pre {
+	padding: 10px 12px;
+	overflow-x: auto;
+	border-radius: var(--radius);
+	background: var(--surface-gray-2);
+	white-space: pre;
+}
+
+.fm-md pre code {
+	padding: 0;
+	background: transparent;
+}
+
+.fm-md blockquote {
+	padding-left: 12px;
+	border-left: 2px solid var(--outline-gray-2);
+	color: var(--ink-gray-7);
+}
+
+.fm-md a {
+	font-weight: var(--font-weight-medium);
+	color: var(--ink-gray-9);
+	text-decoration: underline;
+	text-decoration-color: var(--outline-gray-3);
+	text-underline-offset: 3px;
+}
+
+.fm-md a:hover {
+	text-decoration-color: currentColor;
+}
+
+.fm-md a.fm-ref {
+	white-space: nowrap;
+}
+
+// Activity line and trace
+
+.fm-activity {
+	margin-top: 10px;
+}
+
+.fm-activity__line {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: var(--fm-target);
+	margin-left: -6px;
+	padding: 0 8px 0 6px;
+	border: 0;
+	border-radius: var(--radius);
+	background: transparent;
+	font-size: var(--text-sm);
+	letter-spacing: 0.02em;
+	text-align: left;
+	color: var(--ink-gray-6);
+}
+
+button.fm-activity__line {
+	cursor: pointer;
+}
+
+button.fm-activity__line:hover {
+	background: var(--surface-gray-2);
+	color: var(--ink-gray-8);
+}
+
+.fm-activity__line svg {
+	width: 14px;
+	height: 14px;
+}
+
+.fm-activity__chevron {
+	transition: transform var(--fm-open-ms) ease-out;
+}
+
+.fm-activity__line[aria-expanded="true"] .fm-activity__chevron {
+	transform: rotate(90deg);
+}
+
+.fm-activity__line.is-error,
+.fm-trace h3.is-error {
+	color: var(--ink-gray-8);
+}
+
+// A second, quieter phrase once nothing has arrived for a while.
+.fm-activity__wait::before {
+	content: "·";
+	margin-right: 6px;
+}
+
+.fm-activity__spin {
+	animation: fm-spin 900ms linear infinite;
+}
+
+@keyframes fm-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+.fm-trace {
+	display: grid;
+	grid-template-rows: 0fr;
+	transition: grid-template-rows var(--fm-open-ms) ease-out;
+}
+
+.fm-trace.is-open {
+	grid-template-rows: 1fr;
+}
+
+.fm-trace__inner {
+	min-height: 0;
+	overflow: hidden;
+}
+
+.fm-trace ol {
+	margin: 4px 0 0 1px;
+	padding: 0 0 0 14px;
+	list-style: none;
+	border-left: 2px solid var(--outline-gray-2);
+}
+
+.fm-trace ol > li {
+	padding: 8px 0;
+}
+
+.fm-trace ol > li + li {
+	border-top: 1px solid var(--outline-gray-1);
+}
+
+.fm-trace h3 {
+	display: flex;
+	align-items: center;
+	gap: 6px;
 	margin: 0;
+	font-size: var(--text-sm);
+	font-weight: var(--font-weight-medium);
+	line-height: 1.5;
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
 }
 
-.fm-reply__text {
-	white-space: pre-wrap;
-	overflow-wrap: anywhere;
+.fm-trace h3 svg {
+	width: 14px;
+	height: 14px;
 }
 
-// Notices
+.fm-trace dl {
+	display: grid;
+	grid-template-columns: 84px minmax(0, 1fr);
+	gap: 2px 8px;
+	margin: 4px 0 0;
+	font-size: var(--text-xs);
+	line-height: 1.5;
+	letter-spacing: 0.02em;
+}
+
+.fm-trace dt {
+	font-weight: var(--font-weight-regular);
+	color: var(--ink-gray-6);
+}
+
+.fm-trace dd {
+	margin: 0;
+	color: var(--ink-gray-8);
+}
+
+.fm-trace dd ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.fm-trace .fm-link {
+	min-height: 28px;
+	font-size: var(--text-xs);
+}
+
+// Answer table (markdown written by the model). Narrow panels scroll the table sideways inside
+// its own box rather than squeezing the figures.
+
+.fm-table-wrap {
+	max-width: 100%;
+	overflow-x: auto;
+	border-radius: var(--radius-sm);
+}
+
+.fm-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: var(--text-sm);
+	letter-spacing: 0.01em;
+}
+
+.fm-table th {
+	padding: 0 0 6px 10px;
+	font-size: var(--text-xs);
+	font-weight: var(--font-weight-medium);
+	color: var(--ink-gray-6);
+	text-align: right;
+	border-bottom: 1px solid var(--outline-gray-3);
+	white-space: nowrap;
+}
+
+.fm-table td {
+	padding: 7px 0 7px 10px;
+	border-bottom: 1px solid var(--outline-gray-1);
+	text-align: right;
+	vertical-align: baseline;
+	white-space: nowrap;
+	color: var(--ink-gray-8);
+}
+
+.fm-table th:first-child,
+.fm-table td:first-child {
+	min-width: 8em;
+	padding-left: 0;
+	text-align: left;
+	white-space: normal;
+	color: var(--ink-gray-9);
+}
+
+.fm-table th:first-child {
+	color: var(--ink-gray-6);
+}
+
+.fm-table .is-text {
+	text-align: left;
+	white-space: normal;
+}
+
+.fm-table tr[hidden] {
+	display: none;
+}
+
+.fm-textbtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: var(--fm-target);
+	margin-left: -8px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: var(--radius);
+	background: transparent;
+	font-size: var(--text-sm);
+	font-weight: var(--font-weight-medium);
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
+	cursor: pointer;
+}
+
+.fm-textbtn:hover {
+	background: var(--surface-gray-2);
+}
+
+.fm-textbtn svg {
+	width: 14px;
+	height: 14px;
+}
+
+.fm-textbtn.is-open svg,
+.fm-textbtn svg.is-flipped {
+	transform: rotate(180deg);
+}
+
+.fm-md > .fm-table-wrap + .fm-textbtn {
+	margin-top: 4px;
+}
+
+// Document chips, pills and links
+
+.fm-docs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.fm-doc {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-height: var(--fm-target);
+	padding: 0 6px 0 10px;
+	border: 1px solid var(--outline-gray-2);
+	border-radius: var(--radius);
+	background: transparent;
+	font-size: var(--text-sm);
+	font-weight: var(--font-weight-medium);
+	letter-spacing: 0.01em;
+	color: var(--ink-gray-8);
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.fm-doc:hover {
+	border-color: var(--outline-gray-3);
+	background: var(--surface-gray-1);
+	color: var(--ink-gray-8);
+	text-decoration: none;
+}
+
+.fm-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 20px;
+	padding: 0 7px;
+	border-radius: var(--radius-full);
+	background: var(--surface-gray-2);
+	color: var(--ink-gray-8);
+	font-size: var(--text-xs);
+	font-weight: var(--font-weight-regular);
+	letter-spacing: 0.02em;
+	white-space: nowrap;
+}
+
+.fm-pill::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: currentColor;
+}
+
+.fm-pill[data-color="green"] {
+	background: var(--surface-green-2);
+	color: var(--ink-green-9);
+}
+
+.fm-pill[data-color="amber"] {
+	background: var(--surface-amber-2);
+	color: var(--ink-amber-9);
+}
+
+.fm-pill[data-color="red"] {
+	background: var(--surface-red-2);
+	color: var(--ink-red-9);
+}
+
+.fm-pill[data-color="blue"] {
+	background: var(--surface-blue-2);
+	color: var(--ink-blue-9);
+}
+
+.fm-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: var(--fm-target);
+	font-size: var(--text-sm);
+	font-weight: var(--font-weight-medium);
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
+	text-decoration: underline;
+	text-decoration-color: var(--outline-gray-3);
+	text-underline-offset: 3px;
+}
+
+.fm-link:hover {
+	color: var(--ink-gray-8);
+	text-decoration: underline;
+	text-decoration-color: currentColor;
+}
+
+.fm-link svg {
+	width: 14px;
+	height: 14px;
+	color: var(--ink-gray-6);
+}
+
+// Buttons (Espresso button: solid, outline)
+
+.fm-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-height: var(--fm-target);
+	padding: 0 12px;
+	border: 1px solid transparent;
+	border-radius: var(--radius);
+	font-size: var(--text-base);
+	font-weight: var(--font-weight-medium);
+	letter-spacing: 0.015em;
+	line-height: 1;
+	white-space: nowrap;
+	text-decoration: none;
+	cursor: pointer;
+	transition:
+		background-color 120ms,
+		border-color 120ms;
+}
+
+.fm-btn svg {
+	width: 16px;
+	height: 16px;
+}
+
+.fm-btn--solid {
+	background: var(--surface-gray-10);
+	color: var(--ink-base);
+}
+
+.fm-btn--solid:hover {
+	background: var(--surface-gray-9);
+}
+
+.fm-btn--outline {
+	background: transparent;
+	border-color: var(--outline-gray-3);
+	color: var(--ink-gray-9);
+}
+
+.fm-btn--outline:hover {
+	border-color: var(--outline-gray-4);
+}
+
+.fm-btn[aria-disabled="true"] {
+	color: var(--ink-gray-5);
+	cursor: not-allowed;
+}
+
+// Notices and quiet outcomes
 
 .fm-notice {
 	display: flex;
@@ -289,7 +884,6 @@ $fm-wide-min: 1200px;
 }
 
 .fm-notice > svg {
-	flex: none;
 	width: 16px;
 	height: 16px;
 	margin-top: 3px;
@@ -300,13 +894,8 @@ $fm-wide-min: 1200px;
 	margin: 0;
 }
 
-.fm-notice[data-tone="red"] {
-	background: var(--surface-red-1);
-	box-shadow: inset 0 0 0 1px var(--outline-red-2);
-}
-
-.fm-notice[data-tone="red"] > svg {
-	color: var(--ink-red-9);
+.fm-notice .fm-btn {
+	margin-top: 10px;
 }
 
 .fm-notice[data-tone="amber"] {
@@ -318,6 +907,30 @@ $fm-wide-min: 1200px;
 	color: var(--ink-amber-9);
 }
 
+.fm-notice[data-tone="red"] {
+	background: var(--surface-red-1);
+	box-shadow: inset 0 0 0 1px var(--outline-red-2);
+}
+
+.fm-notice[data-tone="red"] > svg {
+	color: var(--ink-red-9);
+}
+
+.fm-quiet {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 12px 0 0;
+	font-size: var(--text-sm);
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-6);
+}
+
+.fm-quiet svg {
+	width: 14px;
+	height: 14px;
+}
+
 // Empty state
 
 .fm-empty h3 {
@@ -327,6 +940,55 @@ $fm-wide-min: 1200px;
 	line-height: 1.4;
 	letter-spacing: 0.015em;
 	color: var(--ink-gray-9);
+}
+
+.fm-empty > p {
+	margin: 0 0 14px;
+	font-size: var(--text-sm);
+	line-height: 1.5;
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-6);
+}
+
+.fm-prompts {
+	display: grid;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.fm-prompts .is-page {
+	margin-top: 10px;
+	padding-top: 10px;
+	border-top: 1px solid var(--outline-gray-1);
+}
+
+.fm-prompt {
+	display: block;
+	width: calc(100% + 16px);
+	min-height: 36px;
+	margin-left: -8px;
+	padding: 7px 8px;
+	border: 0;
+	border-radius: var(--radius);
+	background: transparent;
+	text-align: left;
+	font-size: var(--text-base);
+	line-height: 1.4;
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
+	cursor: pointer;
+}
+
+.fm-prompt:hover {
+	background: var(--surface-gray-2);
+}
+
+@media (max-width: $fm-sheet-max) {
+	.fm-prompt {
+		min-height: 44px;
+	}
 }
 
 // Composer
@@ -360,7 +1022,7 @@ $fm-wide-min: 1200px;
 	min-width: 0;
 	height: 20px;
 	max-height: 120px;
-	margin: 0 0 6px;
+	margin: 0 0 calc((var(--fm-target) - 20px) / 2);
 	padding: 0;
 	border: 0;
 	outline: none;
@@ -401,17 +1063,49 @@ $fm-wide-min: 1200px;
 	background: var(--surface-gray-9);
 }
 
-// While a turn is running; the button keeps its focus so the keyboard path is unchanged.
-.fm-send[aria-disabled="true"],
-.fm-send[aria-disabled="true"]:hover {
-	background: var(--surface-gray-3);
-	color: var(--ink-gray-5);
-	cursor: not-allowed;
-}
-
 .fm-send svg {
 	width: 16px;
 	height: 16px;
+}
+
+.fm-stop {
+	width: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 0 10px;
+	font-size: var(--text-sm);
+	font-weight: var(--font-weight-medium);
+	letter-spacing: 0.02em;
+}
+
+.fm-stop svg {
+	width: 12px;
+	height: 12px;
+}
+
+.fm-composer__error {
+	display: flex;
+	gap: 6px;
+	margin: 8px 0 0;
+	font-size: var(--text-sm);
+	line-height: 1.45;
+	letter-spacing: 0.02em;
+	color: var(--ink-red-9);
+}
+
+.fm-composer__error svg {
+	width: 14px;
+	height: 14px;
+	margin-top: 2px;
+}
+
+.fm-closed p {
+	margin: 0 0 10px;
+	font-size: var(--text-sm);
+	line-height: 1.5;
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-8);
 }
 
 // Reduced motion: every transition becomes an instant state change.

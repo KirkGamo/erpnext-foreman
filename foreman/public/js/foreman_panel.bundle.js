@@ -2,7 +2,6 @@
 
 import { createApp } from "vue";
 import Panel from "./foreman/Panel.vue";
-import { EVENT_NAME, apply_event } from "./foreman/store";
 
 frappe.provide("foreman");
 
@@ -14,8 +13,6 @@ function mount() {
 	const app = createApp(Panel);
 	app.config.globalProperties.__ = window.__;
 	const vm = app.mount(host);
-
-	frappe.realtime.on(EVENT_NAME, apply_event);
 
 	return {
 		open: () => vm.open(),
