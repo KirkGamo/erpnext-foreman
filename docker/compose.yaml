@@ -145,6 +145,13 @@ services:
 
   frontend:
     <<: *app
+    # The site's host name resolves to this service inside the network. The wkhtmltopdf engine
+    # (report PDFs, and any print format set to it) fetches styles and images from the site URL,
+    # http://foreman.localhost:8080, which otherwise does not resolve in the backend or workers.
+    networks:
+      frappe_network:
+        aliases:
+          - foreman.localhost
     restart: unless-stopped
     command: ["nginx-entrypoint.sh"]
     stop_signal: SIGQUIT
