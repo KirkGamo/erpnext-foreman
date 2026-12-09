@@ -174,8 +174,24 @@ export function make_client(deps) {
 		}
 		return call(method, args, "POST").then(
 			(response) =>
-				turns.finish_action_request(state, action_id, response, messages.action_failed()),
-			() => turns.finish_action_request(state, action_id, null, messages.action_failed())
+				turns.finish_action_request(
+					state,
+					action_id,
+					response,
+					messages.action_failed(kind)
+				),
+			() => {
+				// The request may have reached the server before the connection dropped, so the
+				// docket asks the server what became of it rather than guess.
+				const result = turns.finish_action_request(
+					state,
+					action_id,
+					null,
+					messages.action_failed(kind)
+				);
+				resync();
+				return result;
+			}
 		);
 	}
 

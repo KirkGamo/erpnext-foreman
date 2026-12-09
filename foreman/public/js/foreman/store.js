@@ -4,6 +4,7 @@
 import { reactive, watch } from "vue";
 import * as turns from "./turns.js";
 import { make_client } from "./client.js";
+import { lost_answer_text } from "./docket.js";
 import { page_context } from "./routes.js";
 
 export const EVENT_NAME = "foreman_event";
@@ -29,7 +30,7 @@ const messages = {
 	send_failed: () => __("Couldn't send your message. Try again."),
 	stalled: () => __("No reply yet. Check your connection and try again."),
 	new_conversation: () => __("New conversation started."),
-	action_failed: () => __("Couldn't reach ERPNext. Nothing was changed. Try again."),
+	action_failed: lost_answer_text,
 };
 
 let ref_counter = 0;

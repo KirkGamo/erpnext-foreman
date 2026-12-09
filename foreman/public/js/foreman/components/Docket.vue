@@ -12,8 +12,8 @@
 		<div class="fm-fold fm-fold--body">
 			<div>
 				<div class="fm-docket__body">
-					<dl v-if="fields.length" class="fm-fields">
-						<template v-for="(field, index) in fields" :key="index">
+					<dl v-if="view.fields.length" class="fm-fields">
+						<template v-for="(field, index) in view.fields" :key="index">
 							<dt>{{ field.label }}</dt>
 							<dd :class="{ 'fm-num': field.view.number }">
 								<a v-if="field.view.route" :href="field.view.route">{{
@@ -23,39 +23,52 @@
 							</dd>
 						</template>
 					</dl>
-					<table v-if="rows.length" class="fm-lines" :aria-label="__('Items')">
+					<table v-if="view.rows.length" class="fm-lines" :aria-label="__('Items')">
 						<thead>
 							<tr>
-								<th v-for="column in columns" :key="column.key" scope="col">
+								<th v-for="column in view.columns" :key="column.key" scope="col">
 									{{ column.label }}
 								</th>
 							</tr>
 						</thead>
 						<tbody>
-							<tr v-for="(row, index) in rows" :key="index">
+							<tr v-for="(row, index) in view.rows" :key="index">
 								<td
 									v-for="(cell, at) in row"
 									:key="at"
 									:class="{ 'fm-num': cell.number }"
 								>
 									{{ cell.text
-									}}<small v-if="cell.sub" class="fm-num">{{ cell.sub }}</small>
+									}}<small v-if="cell.sub" class="fm-num">{{ cell.sub }}</small
+									><small v-if="cell.place" class="fm-lines__place">{{
+										cell.place
+									}}</small>
 								</td>
 							</tr>
 						</tbody>
 					</table>
-					<dl v-if="totals.length" class="fm-totals fm-num">
-						<template v-for="(total, index) in totals" :key="index">
+					<dl v-if="view.totals.length" class="fm-totals fm-num">
+						<template v-for="(total, index) in view.totals" :key="index">
 							<dt :class="{ 'is-total': total.emphasis }">{{ total.label }}</dt>
 							<dd :class="{ 'is-total': total.emphasis }">{{ total.text }}</dd>
 						</template>
 					</dl>
-					<p v-if="totals.length" class="fm-docket__source">
+					<p v-if="view.totals.length" class="fm-docket__source">
 						{{ __("Totals calculated by ERPNext.") }}
 					</p>
 					<p v-else class="fm-docket__source">
 						{{ __("Checked by ERPNext. Nothing is saved until you sign it off.") }}
 					</p>
+					<div v-if="view.assumptions.length" class="fm-assumed">
+						<p :id="`${title_id}-assumed`" class="fm-assumed__label">
+							{{ __("Assumed") }}
+						</p>
+						<ul :aria-labelledby="`${title_id}-assumed`">
+							<li v-for="(line, index) in view.assumptions" :key="index">
+								{{ line }}
+							</li>
+						</ul>
+					</div>
 				</div>
 				<template v-if="status !== 'executed'">
 					<div class="fm-tear" aria-hidden="true"></div>
@@ -65,9 +78,16 @@
 								<Icon name="info" /><span>{{ action.notice }}</span>
 							</p>
 							<p
-								v-for="(warning, index) in warnings"
-								:key="index"
+								v-for="(note, index) in view.notes"
+								:key="`n${index}`"
 								class="fm-docket__notice"
+							>
+								<Icon name="info" /><span>{{ note }}</span>
+							</p>
+							<p
+								v-for="(warning, index) in view.warnings"
+								:key="`w${index}`"
+								class="fm-docket__notice is-warning"
 							>
 								<Icon name="alert" /><span>{{ warning }}</span>
 							</p>
@@ -93,15 +113,20 @@
 									{{ __("Change") }}
 								</button>
 							</div>
-							<button
-								type="button"
-								class="fm-textlink"
-								:aria-label="labels.discard"
-								:aria-disabled="request ? 'true' : 'false'"
-								@click="decide('discard')"
-							>
-								{{ __("Discard") }}
-							</button>
+							<div class="fm-docket__foot">
+								<button
+									type="button"
+									class="fm-textlink"
+									:aria-label="labels.discard"
+									:aria-disabled="request ? 'true' : 'false'"
+									@click="decide('discard')"
+								>
+									{{ __("Discard") }}
+								</button>
+								<span v-if="expires" class="fm-docket__expiry fm-num">{{
+									__("Expires {0}", [expires])
+								}}</span>
+							</div>
 						</template>
 						<template v-else-if="status === 'failed'">
 							<div class="fm-notice" data-tone="red">
@@ -124,6 +149,11 @@
 								__("This proposal expired. Ask again to get a fresh one.")
 							}}</span>
 						</p>
+						<p v-else-if="status === 'superseded'" class="fm-docket__notice">
+							<Icon name="info" /><span>{{
+								__("Replaced by a newer proposal.")
+							}}</span>
+						</p>
 					</div>
 				</template>
 			</div>
@@ -136,13 +166,16 @@
 					</p>
 					<div class="fm-receipt__row">
 						<DocChip v-if="chip" :chip="chip" />
+						<span v-else-if="action.doc_gone" class="fm-receipt__meta">{{
+							__("This draft no longer exists.")
+						}}</span>
 						<span v-if="decided" class="fm-receipt__meta fm-num">{{ decided }}</span>
 					</div>
 					<div v-if="error" class="fm-notice" data-tone="red">
 						<Icon name="alert" />
 						<p>{{ error }}</p>
 					</div>
-					<div v-if="action.can_discard_draft">
+					<div v-if="action.can_discard_draft && !action.doc_gone">
 						<button
 							type="button"
 							class="fm-textlink"
@@ -163,11 +196,12 @@
 import { nextTick } from "vue";
 import { action_outcome_text, action_view_status } from "../turns.js";
 import {
-	cell_view,
 	docket_labels,
 	docket_tag,
-	field_view,
+	docket_view,
+	expiry_time,
 	local_datetime,
+	readable_date,
 	receipt_chip,
 } from "../docket.js";
 import { pill_colour } from "../routes.js";
@@ -204,12 +238,10 @@ function format_qty(value) {
 	return number.toLocaleString();
 }
 
-function format_date(value) {
-	if (!value) return "";
-	const desk = window.frappe && frappe.datetime;
-	return desk && typeof desk.str_to_user === "function"
-		? desk.str_to_user(value)
-		: String(value);
+// The user's ERPNext time zone, which decision and expiry times are shown in.
+function user_time_zone() {
+	const zones = (window.frappe && frappe.boot && frappe.boot.time_zone) || {};
+	return zones.user || zones.system || null;
 }
 
 export default {
@@ -251,45 +283,21 @@ export default {
 		labels() {
 			return docket_labels(this.action);
 		},
-		fields() {
-			return (this.action.fields || []).map((field) => ({
-				label: field.label,
-				view: field_view(field, format_date),
-			}));
-		},
-		columns() {
-			return (this.action.items && this.action.items.columns) || [];
-		},
-		rows() {
-			const formats = {
+		view() {
+			return docket_view(this.action, {
 				money: (value) => format_money(value, this.action.currency),
 				number: format_qty,
-				date: format_date,
-			};
-			const rows = (this.action.items && this.action.items.rows) || [];
-			return rows.map((row) =>
-				this.columns.map((column) => cell_view(column, row, formats))
-			);
-		},
-		totals() {
-			return (this.action.totals || []).map((total) => ({
-				label: total.label,
-				emphasis: Boolean(total.emphasis),
-				text:
-					total.type === "currency"
-						? format_money(total.value, this.action.currency)
-						: format_qty(total.value),
-			}));
-		},
-		warnings() {
-			return Array.isArray(this.action.warnings) ? this.action.warnings : [];
+				date: readable_date,
+			});
 		},
 		chip() {
 			return receipt_chip(this.action, pill_colour);
 		},
+		expires() {
+			return expiry_time(this.action.expires_at, user_time_zone());
+		},
 		decided() {
-			const zones = (window.frappe && frappe.boot && frappe.boot.time_zone) || {};
-			const local = local_datetime(this.action.decided_at, zones.user || zones.system);
+			const local = local_datetime(this.action.decided_at, user_time_zone());
 			if (!local) return "";
 			const desk = window.frappe && frappe.datetime;
 			return desk && typeof desk.str_to_user === "function"

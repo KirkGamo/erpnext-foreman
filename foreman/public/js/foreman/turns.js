@@ -495,10 +495,18 @@ export function load_session(state, payload, now) {
 	const server_now = Date.parse(payload.server_now || "");
 	if (Number.isFinite(server_now)) state.clock_offset = server_now - now;
 	const proposals = new Map();
+	const shown = new Map();
+	for (const turn of state.turns) {
+		for (const action of turn.actions || []) shown.set(action.id, action.status);
+	}
 	for (const action of Array.isArray(payload.actions) ? payload.actions : []) {
 		if (!is_action(action)) continue;
 		if (!proposals.has(action.turn)) proposals.set(action.turn, []);
 		proposals.get(action.turn).push(action);
+		// A decision whose answer was lost has since been settled: the docket says how.
+		if (shown.has(action.id) && shown.get(action.id) !== action.status) {
+			delete state.action_errors[action.id];
+		}
 	}
 
 	const server = (payload.turns || []).filter((data) => data && data.turn);
@@ -604,6 +612,7 @@ const ACTION_STATUSES = new Set([
 	"expired",
 	"failed",
 	"draft_discarded",
+	"superseded",
 ]);
 
 export function is_action(action) {
@@ -637,7 +646,8 @@ export function action_view_status(state, action, now) {
 // already in the user's language.
 export function action_outcome_text(action) {
 	const noun = action.noun || __("proposal");
-	const name = (action.doc && action.doc.name) || "";
+	// After a draft is discarded there is no document to name, only the name it had.
+	const name = (action.doc && action.doc.name) || action.draft_name || "";
 	switch (action.status) {
 		case "executed":
 			if (action.doctype === "Comment") return __("Comment added.");
@@ -655,12 +665,16 @@ export function action_outcome_text(action) {
 			return __("This proposal expired. Ask again to get a fresh one.");
 		case "failed":
 			return action.message || __("Nothing was created.");
+		case "superseded":
+			return __("Replaced by a newer proposal.");
 	}
 	return "";
 }
 
-// The written document is a draft that still needs submitting in ERPNext.
+// The written document is a draft that still needs submitting in ERPNext (the server says so,
+// from its record type, so it holds after the draft is gone).
 export function is_draft(action) {
+	if (typeof action.draft === "boolean") return action.draft;
 	return Boolean(action.doc && action.doc.status === "Draft");
 }
 

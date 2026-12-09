@@ -1201,6 +1201,36 @@ button.fm-activity__line:hover {
 	color: var(--fm-docket-label);
 }
 
+.fm-lines .fm-lines__place {
+	overflow-wrap: anywhere;
+}
+
+.fm-assumed {
+	padding: 0 0 12px;
+}
+
+.fm-assumed__label {
+	margin: 0 0 4px;
+	font-size: var(--text-xs);
+	letter-spacing: 0.02em;
+	color: var(--fm-docket-label);
+}
+
+.fm-assumed ul {
+	display: grid;
+	gap: 3px;
+	margin: 0;
+	padding: 0 0 0 14px;
+	font-size: var(--text-sm);
+	line-height: 1.45;
+	letter-spacing: 0.02em;
+	color: var(--ink-gray-7);
+}
+
+.fm-assumed li::marker {
+	color: var(--fm-docket-label);
+}
+
 .fm-totals {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
@@ -1270,6 +1300,25 @@ button.fm-activity__line:hover {
 	width: 16px;
 	height: 16px;
 	margin-top: 1px;
+	color: var(--fm-docket-label);
+}
+
+.fm-docket__notice.is-warning svg {
+	color: var(--ink-amber-9);
+}
+
+.fm-docket__foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 4px 12px;
+	margin-top: 2px;
+}
+
+.fm-docket__expiry {
+	font-size: var(--text-xs);
+	letter-spacing: 0.02em;
 	color: var(--fm-docket-label);
 }
 

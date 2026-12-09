@@ -12,7 +12,11 @@ import {
 	docket_labels,
 	docket_tag,
 	field_view,
+	docket_view,
+	expiry_time,
 	local_datetime,
+	lost_answer_text,
+	readable_date,
 	receipt_chip,
 } from "../../foreman/public/js/foreman/docket.js";
 
@@ -212,7 +216,7 @@ function setup() {
 			send_failed: () => "Couldn't send",
 			stalled: () => "No reply yet",
 			new_conversation: () => "New conversation started.",
-			action_failed: () => "Couldn't reach ERPNext. Nothing was changed. Try again.",
+			action_failed: (kind) => `lost ${kind}`,
 		},
 		call(method, args, type) {
 			return new Promise((resolve, reject) =>
@@ -281,19 +285,53 @@ test("a refused draft deletion keeps the receipt and shows why", async () => {
 	assert.equal(t.state.action_errors.act_1, "The document is no longer a draft.");
 });
 
-test("a lost connection leaves the proposal pending and says nothing changed", async () => {
+test("a lost answer says what is not known, then asks the server what happened", async () => {
 	const t = setup();
 	const pending = t.client.discard("act_1");
 	assert.equal(t.calls[0].method, "discard_action");
 	t.calls[0].reject(new Error("offline"));
 	assert.equal(await pending, false);
 	assert.equal(t.action().status, "pending");
-	assert.equal(
-		t.state.action_errors.act_1,
-		"Couldn't reach ERPNext. Nothing was changed. Try again."
-	);
+	assert.equal(t.state.action_errors.act_1, "lost discard");
+	// The panel reloads the conversation to learn the action's real status.
+	assert.equal(t.calls[1].method, "get_session");
 	// The buttons work again.
 	assert.notEqual(t.client.discard("act_1"), null);
+});
+
+test("a sign-off whose answer was lost shows the draft once the reload finds it", async () => {
+	const t = setup();
+	const pending = t.client.confirm("act_1");
+	t.calls[0].reject(new Error("offline"));
+	await pending;
+	assert.equal(t.state.action_errors.act_1, "lost confirm");
+	t.calls[1].resolve({
+		ok: true,
+		server_now: "2026-12-10T01:00:00Z",
+		session: { session: S, title: "x", status: "open", closed_reason: null },
+		turns: [
+			{
+				turn: T,
+				status: "completed",
+				user_text: "Order bolts",
+				text: "Ready.",
+				last_seq: 3,
+			},
+		],
+		actions: [proposal(EXECUTED)],
+	});
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.equal(t.action().status, "executed");
+	assert.equal(t.state.action_errors.act_1, undefined);
+});
+
+test("the lost-answer wording says signing off twice creates one draft", () => {
+	assert.equal(
+		lost_answer_text("confirm"),
+		"Couldn't reach ERPNext, so it's not certain the draft was created. Try again: signing off twice creates only one draft."
+	);
+	assert.match(lost_answer_text("discard"), /not certain the proposal was discarded/);
+	assert.match(lost_answer_text("discard_draft"), /not certain the draft was discarded/);
 });
 
 test("an unknown action is not sent", () => {
@@ -359,6 +397,7 @@ test("fields and cells are text, links come only from doc values", () => {
 	assert.deepEqual(cell_view({ key: "item", type: "text", sub_key: "code" }, row, formats), {
 		text: "M20 x 60 bolt",
 		sub: "FAS-M20-60",
+		place: null,
 		number: false,
 	});
 	assert.equal(
@@ -384,4 +423,161 @@ test("decision times are shown in the user's time zone for Desk's formatter", ()
 	assert.match(local_datetime("2026-12-09T22:34:54Z", "Not/AZone"), /^2026-12-\d\d /);
 	assert.equal(local_datetime("nonsense"), null);
 	assert.equal(local_datetime(null), null);
+});
+
+// A purchase order to two places, as the server previews it: everything the docket renders comes
+// from these fields, never from the model's words.
+function two_place_order() {
+	return proposal({
+		fields: [
+			{
+				label: "Supplier",
+				type: "doc",
+				value: { doctype: "Supplier", name: "Pacific Fasteners Ltd", title: null },
+			},
+			{ label: "Required by", type: "date", value: "2026-12-12" },
+		],
+		items: {
+			columns: [
+				{ key: "item", label: "Item", type: "text", sub_key: "code", place_key: "place" },
+				{ key: "qty", label: "Qty", type: "number", unit_key: "unit" },
+				{ key: "rate", label: "Rate", type: "currency" },
+				{ key: "amount", label: "Amount", type: "currency" },
+			],
+			rows: [
+				{
+					item: "M20 x 60 bolt",
+					code: "FAS-M20-60",
+					qty: 2000,
+					unit: "ea",
+					rate: 3.12,
+					amount: 6240,
+					place: "Deliver to Consumables Store - TRS",
+				},
+				{
+					item: "Flat bar 50 x 6",
+					code: "FB-50-6",
+					qty: 12,
+					unit: "m",
+					rate: 9.5,
+					amount: 114,
+					place: "Deliver to Raw Steel Yard - TRS",
+				},
+			],
+		},
+		totals: [
+			{ label: "Subtotal", type: "currency", value: 6354 },
+			{ label: "GST 15%", type: "currency", value: 953.1 },
+			{ label: "Total", type: "currency", value: 7307.1, emphasis: true },
+		],
+		assumptions: [
+			"Required by 12 Dec, from a 2-day lead time.",
+			7,
+			"GST from NZ GST 15% - TRS.",
+		],
+		notes: ["This order brings projected stock from -174 to 1,826."],
+		warnings: ["Pacific Fasteners Ltd has never supplied FB-50-6."],
+	});
+}
+
+const FORMATS = {
+	money: (v) => `$${Number(v).toFixed(2)}`,
+	number: (v) => `${v}`,
+	date: readable_date,
+};
+
+test("the docket renders amounts, units and the warehouse of each line", () => {
+	const view = docket_view(two_place_order(), FORMATS);
+	assert.deepEqual(
+		view.columns.map((c) => c.label),
+		["Item", "Qty", "Rate", "Amount"]
+	);
+	assert.deepEqual(view.rows[0], [
+		{
+			text: "M20 x 60 bolt",
+			sub: "FAS-M20-60",
+			place: "Deliver to Consumables Store - TRS",
+			number: false,
+		},
+		{ text: "2000 ea", sub: null, place: null, number: true },
+		{ text: "$3.12", sub: null, place: null, number: true },
+		{ text: "$6240.00", sub: null, place: null, number: true },
+	]);
+	assert.equal(view.rows[1][0].place, "Deliver to Raw Steel Yard - TRS");
+	assert.equal(view.rows[1][1].text, "12 m");
+	assert.equal(view.rows[1][3].text, "$114.00");
+	assert.deepEqual(
+		view.totals.map((t) => [t.label, t.text, t.emphasis]),
+		[
+			["Subtotal", "$6354.00", false],
+			["GST 15%", "$953.10", false],
+			["Total", "$7307.10", true],
+		]
+	);
+	assert.equal(view.fields[1].view.text, "12 Dec 2026");
+});
+
+test("the docket lists what was assumed, then notes and warnings, as text", () => {
+	const view = docket_view(two_place_order(), FORMATS);
+	// Only strings are shown; anything else in the list is dropped.
+	assert.deepEqual(view.assumptions, [
+		"Required by 12 Dec, from a 2-day lead time.",
+		"GST from NZ GST 15% - TRS.",
+	]);
+	assert.deepEqual(view.notes, ["This order brings projected stock from -174 to 1,826."]);
+	assert.deepEqual(view.warnings, ["Pacific Fasteners Ltd has never supplied FB-50-6."]);
+	const bare = docket_view(proposal(), FORMATS);
+	assert.deepEqual([bare.assumptions, bare.notes, bare.warnings, bare.rows], [[], [], [], []]);
+});
+
+test("lines to one place carry no warehouse of their own", () => {
+	const order = two_place_order();
+	order.items.columns[0] = { key: "item", label: "Item", type: "text", sub_key: "code" };
+	assert.equal(docket_view(order, FORMATS).rows[0][0].place, null);
+});
+
+test("dates read as on paper and expiry in the user's time zone", () => {
+	assert.equal(readable_date("2026-12-12"), "12 Dec 2026");
+	assert.equal(readable_date("2027-01-05"), "5 Jan 2027");
+	assert.equal(readable_date(""), "");
+	assert.equal(readable_date("soon"), "soon");
+	assert.equal(expiry_time("2026-12-10T01:44:00Z", "Pacific/Auckland"), "2:44 pm");
+	assert.equal(expiry_time("2026-12-09T11:05:00Z", "Pacific/Auckland"), "12:05 am");
+	assert.equal(expiry_time("2026-12-10T01:44:00Z", "UTC"), "1:44 am");
+	assert.equal(expiry_time("nonsense", "UTC"), "");
+	assert.match(expiry_time("2026-12-10T01:44:00Z", "Not/AZone"), /^\d{1,2}:44 [ap]m$/);
+});
+
+test("a replaced proposal says so and cannot be decided", () => {
+	const replaced = proposal({ status: "superseded" });
+	assert.equal(docket_tag("superseded", replaced), "Replaced");
+	assert.equal(turns.action_outcome_text(replaced), "Replaced by a newer proposal.");
+	const state = turns.make_state();
+	assert.equal(turns.action_view_status(state, replaced, NOW), "superseded");
+});
+
+test("a draft that is gone or discarded keeps its name and has no link", () => {
+	const gone = proposal({
+		...EXECUTED,
+		doc: null,
+		doc_gone: true,
+		draft: true,
+		draft_name: "PUR-ORD-2026-00041",
+	});
+	assert.equal(
+		receipt_chip(gone, () => "gray"),
+		null
+	);
+	assert.equal(turns.is_draft(gone), true);
+	const discarded = proposal({
+		...EXECUTED,
+		status: "draft_discarded",
+		doc: null,
+		draft: true,
+		draft_name: "PUR-ORD-2026-00041",
+	});
+	assert.equal(
+		turns.action_outcome_text(discarded),
+		"Draft purchase order PUR-ORD-2026-00041 discarded."
+	);
 });
