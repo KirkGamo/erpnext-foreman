@@ -49,7 +49,7 @@ class PageContext:
     view: Literal["form", "list", "workspace", "other"]
     doctype: str | None
     docname: str | None
-    route: str               # "/app/…"
+    route: str               # "/desk/…"
 
 @dataclass(frozen=True)
 class ToolContext:
@@ -76,7 +76,7 @@ class Trace:
     filters: tuple[str, ...]           # filters as applied, each a short readable condition: "Status is Overdue"
     row_count: int                     # rows returned to the model
     total_count: int | None            # rows matching, when known
-    list_route: str | None             # Desk route that shows the same result, e.g. "/app/sales-invoice?status=Overdue"
+    list_route: str | None             # Desk route that shows the same result, e.g. "/desk/sales-invoice?status=Overdue"
 
 @dataclass(frozen=True)
 class DocRef:
@@ -218,7 +218,7 @@ Anything that changes between turns goes at the start of that turn's user messag
 ```
 <foreman_context>
 now: 2026-12-10T09:14:00+13:00 (Pacific/Auckland)
-page: form | Project | PROJ-0003 | /app/project/PROJ-0003
+page: form | Project | PROJ-0003 | /desk/project/PROJ-0003
 previous turn: stopped by the user before it finished; nothing from it is in this conversation
 actions since your last reply:
 - act_7f3a approved: created Purchase Order PUR-ORD-2026-00042 as a draft
@@ -280,7 +280,7 @@ Realtime event name: `foreman_event`, published to the turn's user only, and onl
 | `text_delta` | `text` | Next piece of the answer; append it |
 | `text_reset` | `text` | The reply in progress was withdrawn. Replace the answer shown so far with `text` (the text of earlier rounds, often empty) |
 | `action_proposed` | `action` (see 4.1) | A document is waiting for sign-off |
-| `turn_completed` | `text`, `refs`, `usage`, `ended_at` | The turn is finished. `text` is the full answer and replaces whatever was streamed |
+| `turn_completed` | `text`, `refs`, `usage`, `ended_at` | The turn is finished. `text` is the full answer and replaces whatever was streamed. `usage` is `{ input_tokens, output_tokens, cache_read_tokens, cache_write_tokens }` |
 | `turn_failed` | `code`, `message`, `retryable`, `text`, `ended_at` | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty for `refused` |
 | `action_updated` | `action` (see 4.1) | An action was executed, discarded, failed, or had its draft discarded |
 
@@ -424,7 +424,7 @@ Everything the panel needs to draw a conversation, including one that is still r
       "started_at": "…",
       "ended_at": "…",
       "user_text": "Can we build 20 PF-18 portal frames this week?",
-      "page": { "view": "form", "doctype": "Project", "docname": "PROJ-0003", "route": "/app/project/PROJ-0003" },
+      "page": { "view": "form", "doctype": "Project", "docname": "PROJ-0003", "route": "/desk/project/PROJ-0003" },
       "activity": [ { "call_id": "…", "state": "done", "label": "…", "summary": "…", "trace": { }, "refs": [ ] } ],
       "text": "…",
       "refs": [ ],
