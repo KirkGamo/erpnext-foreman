@@ -19,6 +19,7 @@ repos:
     hooks:
       - id: ruff-check
       - id: ruff-format
+        types_or: [python, pyi]
 
   - repo: local
     hooks:
