@@ -61,6 +61,7 @@ On the first start, `create-site` runs the seed for the fictional company Tasman
 - four demo users
 - five projects with tasks, estimates and site stores: Te Rapa Cold Store (complete), Coastal Distribution Centre (late and over budget), Harbour Warehouse (late, on budget), Whakatane Library Mezzanine and Petone Trade Showroom (just started)
 - about six months of trading dated back from the day of the seed: quotations (some lost, some open), 25 sales orders, work orders with job cards and stock entries, delivery notes, sales invoices, 40 purchase orders with receipts and invoices, payments in and out, and weekly timesheets, all with GST and the project and cost centre set
+- an opening bank balance, monthly wages and overheads paid by journal, and two-monthly GST returns paid to Inland Revenue, so the profit and loss and the bank read like a small fabricator's
 - the Tasman Ridge wordmark in the navbar and on the login page, a default letter head, and a "Tasman Ridge" home workspace with number cards and two charts
 
 The last seed step checks the story the demo prompts rely on and fails the seed if any part is missing: three invoices more than 30 days overdue, `FAS-M20-60` at about 300 against its reorder level of 500, the Harbour order for 20 `PF-18` frames waiting on `410UB54`, `360UB45` and `FAS-M20-60`, Pacific Fasteners' latest bolt price above the standard one, and three or four purchase orders due this week. The history takes about two and a half minutes of the seed.
@@ -88,7 +89,9 @@ docker compose -f docker/compose.yaml exec backend bench --site foreman.localhos
 
 `bench --site foreman.localhost execute foreman.demo.seed.run` does the same. Add `--snapshot` to `foreman-seed` to take a fresh snapshot even when nothing changed.
 
-A site that already has a snapshot does not seed again on `up`, so seed steps added by a later change only run when you run `foreman-seed` by hand (it then takes a new snapshot).
+A site that already has a snapshot does not seed again on `up`, so seed steps added by a later change only run when you run `foreman-seed` by hand, once (it then takes a new snapshot).
+
+The history is dated back from the day the seed runs, and it is one step that is skipped once any sales order exists. If a seed fails after the history step has committed and you run it again on a later day, the later steps see a history dated from the earlier day; start again from a fresh volume instead (see [Full reset](#full-reset)). Dates such as "overdue by more than 30 days" and "due this week" are worked out on the day of the seed, so seed on the day of the demo rather than the evening before.
 
 ### Resetting to the seeded state
 
