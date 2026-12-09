@@ -1,0 +1,216 @@
+"""`LLMClient` over the official Anthropic SDK: streaming, adaptive thinking and prompt caching.
+
+The SDK surface used is kept to `Anthropic(...)`, `client.beta.messages.stream(...)`, iterating the
+stream, `get_final_message()`, `current_message_snapshot` and the SDK's error classes, so the tests can
+drive the real SDK over a fake HTTP transport.
+"""
+
+from collections.abc import Callable, Sequence
+from typing import Any, Final
+
+import anthropic
+
+from foreman.agent.llm import (
+	AssistantTurn,
+	LLMRateLimited,
+	LLMUnavailable,
+	Message,
+	StopReason,
+	TextBlock,
+	ToolCallBlock,
+	ToolResultBlock,
+	Usage,
+)
+from foreman.agent.tooling import ToolSchema, canonical_json
+
+DEFAULT_MODEL: Final = "claude-opus-5-5"
+DEFAULT_EFFORT: Final = "medium"
+# Streaming makes a generous limit safe from HTTP timeouts, so a cut-off reply is rare.
+MAX_OUTPUT_TOKENS: Final = 64_000
+# On a policy decline the API reruns the request on a fallback model it picks for the decline's category.
+FALLBACK_BETA: Final = "server-side-fallback-2026-07-01"
+
+_STOP_REASONS: Final[dict[str, StopReason]] = {
+	"end_turn": "end_turn",
+	"tool_use": "tool_use",
+	"max_tokens": "max_tokens",
+	"refusal": "refusal",
+}
+# Error types the API can send in the middle of a stream that mean "try again later".
+_TRANSIENT_STREAM_ERRORS: Final = frozenset({"api_error", "overloaded_error", "timeout_error"})
+# Blocks from a declined attempt that must not be sent back once a fallback model has taken over.
+_DECLINED_ATTEMPT_BLOCKS: Final = frozenset({"thinking", "redacted_thinking", "tool_use", "server_tool_use"})
+
+
+class AnthropicClient:
+	"""Calls Claude through the Messages API.
+
+	Nothing is read from the environment or from Frappe: the caller passes the key, model, effort and
+	base URL. `http_client` exists so tests can serve the API from a fake transport.
+	"""
+
+	def __init__(
+		self,
+		*,
+		api_key: str,
+		model: str = DEFAULT_MODEL,
+		effort: str = DEFAULT_EFFORT,
+		base_url: str | None = None,
+		fallbacks: bool = True,
+		max_retries: int = 2,
+		http_client: anthropic.DefaultHttpxClient | None = None,
+	) -> None:
+		if not api_key:
+			raise ValueError("api_key is required")
+		self.model = model
+		self.effort = effort
+		self.fallbacks = fallbacks
+		self._client = anthropic.Anthropic(
+			api_key=api_key, base_url=base_url, max_retries=max_retries, http_client=http_client
+		)
+
+	def request_params(
+		self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSchema]
+	) -> dict[str, Any]:
+		"""The keyword arguments for `client.beta.messages.stream`. Built the same way on every call, so
+		the tools and system prompt are the same bytes and stay in the prompt cache."""
+		params: dict[str, Any] = {
+			"model": self.model,
+			"max_tokens": MAX_OUTPUT_TOKENS,
+			# Tools render before the system prompt, so this one breakpoint caches both.
+			"system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+			"messages": [_to_api_message(message) for message in messages],
+			"thinking": {"type": "adaptive"},
+			"output_config": {"effort": self.effort},
+			# Caches the conversation up to its last block, so each round reads the rounds before it.
+			"cache_control": {"type": "ephemeral"},
+		}
+		if tools:
+			params["tools"] = [
+				{
+					"name": tool["name"],
+					"description": tool["description"],
+					"input_schema": tool["input_schema"],
+				}
+				for tool in tools
+			]
+		if self.fallbacks:
+			params["betas"] = [FALLBACK_BETA]
+			params["fallbacks"] = "default"
+		return params
+
+	def stream_turn(
+		self,
+		*,
+		system: str,
+		messages: Sequence[Message],
+		tools: Sequence[ToolSchema],
+		on_text: Callable[[str], None],
+		on_reset: Callable[[], None],
+		should_stop: Callable[[], bool],
+		timeout: float | None = None,
+	) -> AssistantTurn:
+		# `on_reset` is never needed here: the API never withdraws content it has streamed. A fallback
+		# model taking over mid-reply continues from the partial text, which stays part of the answer.
+		params = self.request_params(system=system, messages=messages, tools=tools)
+		if timeout is not None:
+			params["timeout"] = max(timeout, 1.0)
+		# The SDK's snapshot runs ahead of the events already handled, so the stopped reply keeps only
+		# the text that was actually forwarded.
+		forwarded: list[str] = []
+		try:
+			with self._client.beta.messages.stream(**params) as stream:
+				for event in stream:
+					if should_stop():
+						# Leaving the `with` block closes the response and releases the connection.
+						return _stopped_turn("".join(forwarded), stream.current_message_snapshot, self.model)
+					if event.type == "text" and event.text:
+						forwarded.append(event.text)
+						on_text(event.text)
+				final = stream.get_final_message()
+		except anthropic.RateLimitError as error:
+			raise LLMRateLimited(str(error), retry_after=_retry_after(error)) from error
+		except anthropic.APIConnectionError as error:
+			raise LLMUnavailable(str(error)) from error
+		except anthropic.APIStatusError as error:
+			if error.status_code >= 500 or getattr(error, "type", None) in _TRANSIENT_STREAM_ERRORS:
+				raise LLMUnavailable(str(error)) from error
+			if getattr(error, "type", None) == "rate_limit_error":
+				raise LLMRateLimited(str(error)) from error
+			raise
+		return _assistant_turn(final)
+
+
+def _to_api_message(message: Message) -> dict[str, Any]:
+	if message.role == "assistant" and message.raw is not None:
+		return {"role": "assistant", "content": message.raw}
+	content: list[dict[str, Any]] = []
+	for block in message.blocks:
+		if isinstance(block, TextBlock):
+			content.append({"type": "text", "text": block.text})
+		elif isinstance(block, ToolCallBlock):
+			content.append({"type": "tool_use", "id": block.id, "name": block.name, "input": block.input})
+		elif isinstance(block, ToolResultBlock):
+			result: dict[str, Any] = {
+				"type": "tool_result",
+				"tool_use_id": block.call_id,
+				"content": block.content if isinstance(block.content, str) else canonical_json(block.content),
+			}
+			if block.is_error:
+				result["is_error"] = True
+			content.append(result)
+	return {"role": message.role, "content": content}
+
+
+def _replayable(content: list[dict[str, Any]]) -> list[dict[str, Any]]:
+	"""The reply as it must be sent back. After a mid-reply fallback the declined attempt's reasoning
+	and tool calls are dropped; the `fallback` block stays where it was."""
+	boundary = max((i for i, block in enumerate(content) if block.get("type") == "fallback"), default=-1)
+	return [
+		block
+		for i, block in enumerate(content)
+		if i > boundary or block.get("type") not in _DECLINED_ATTEMPT_BLOCKS
+	]
+
+
+def _usage(usage: Any) -> Usage:
+	if usage is None:
+		return Usage()
+	return Usage(
+		input_tokens=usage.input_tokens or 0,
+		output_tokens=usage.output_tokens or 0,
+		cache_read_tokens=getattr(usage, "cache_read_input_tokens", None) or 0,
+		cache_write_tokens=getattr(usage, "cache_creation_input_tokens", None) or 0,
+	)
+
+
+def _assistant_turn(final: Any) -> AssistantTurn:
+	raw = _replayable([block.to_dict() for block in final.content])
+	text = "".join(block["text"] for block in raw if block["type"] == "text")
+	tool_calls = tuple(
+		ToolCallBlock(block["id"], block["name"], block.get("input", {}))
+		for block in raw
+		if block["type"] == "tool_use"
+	)
+	return AssistantTurn(
+		text=text,
+		tool_calls=tool_calls,
+		stop_reason=_STOP_REASONS.get(final.stop_reason or "", "other"),
+		usage=_usage(final.usage),
+		model=final.model,
+		raw=raw,
+	)
+
+
+def _stopped_turn(text: str, snapshot: Any, model: str) -> AssistantTurn:
+	if snapshot is None:
+		return AssistantTurn(text, (), "stopped", Usage(), model, None)
+	return AssistantTurn(text, (), "stopped", _usage(snapshot.usage), snapshot.model or model, None)
+
+
+def _retry_after(error: anthropic.APIStatusError) -> float | None:
+	value = error.response.headers.get("retry-after")
+	try:
+		return float(value) if value is not None else None
+	except ValueError:
+		return None
