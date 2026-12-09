@@ -1,16 +1,13 @@
-"""Who may use Foreman (docs/contracts.md section 7)."""
+"""Who may use Foreman (docs/contracts.md sections 5 and 7)."""
 
 import frappe
 
 FOREMAN_USER_ROLE = "Foreman User"
-# System Managers run the site and edit Foreman Settings, so they can always use the panel
-# without being given the role as well. Administrator holds every role.
-IMPLIED_BY = ("System Manager",)
 
 
 def can_use_foreman(user: str | None = None) -> bool:
+	"""Only the Foreman User role grants use. Administrator holds every role, so it passes too."""
 	user = user or frappe.session.user
 	if user == "Guest":
 		return False
-	roles = set(frappe.get_roles(user))
-	return FOREMAN_USER_ROLE in roles or not roles.isdisjoint(IMPLIED_BY)
+	return FOREMAN_USER_ROLE in frappe.get_roles(user)
