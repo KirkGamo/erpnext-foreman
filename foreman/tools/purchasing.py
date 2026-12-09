@@ -277,7 +277,6 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 			entry["preferred_supplier"] = suppliers[rule["name"]]
 		if rate_readable and rule.get("last_purchase_rate"):
 			entry["last_purchase_rate"] = domain.rate(rule["last_purchase_rate"])
-		entry["why"] = _why(entry)
 		due.append(entry)
 	# Items already below their level on the shelf come first; then those only reserved below it.
 	due.sort(
@@ -288,6 +287,9 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 	content: dict[str, Any] = {
 		"rules_checked": rule_count,
 		"items_due": len(due),
+		"key_facts": [
+			f"{entry['name']} ({entry['item']}): {_why(entry)}" for entry in due[: domain.DISPLAY_ROWS]
+		],
 		"currency": ctx.user.currency,
 		"items": shown,
 	}
