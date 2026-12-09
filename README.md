@@ -18,7 +18,13 @@ With Docker Desktop installed, run this from the repository root, then open http
 docker compose -f docker/compose.yaml up -d --build
 ```
 
-See [docker/README.md](docker/README.md) for sign-in details, the update loop after a code change, logs, stopping and resetting.
+The first start creates the site, completes ERPNext's setup and seeds the demo company with its items, bills of materials, suppliers, customers, opening stock and four demo users. To put the site back to that seeded state before a rehearsal:
+
+```powershell
+docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-reset
+```
+
+See [docker/README.md](docker/README.md) for the demo users and sign-in details, re-seeding, the update loop after a code change, logs, stopping and resetting.
 
 ## Status
 
