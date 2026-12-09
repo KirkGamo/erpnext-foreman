@@ -58,7 +58,7 @@ def test_states_the_guardrails() -> None:
 		"Use the totals the tools return",
 		"Markdown table only when there are several rows",
 		"unit once, in the column heading",
-		"Do not repeat a tool's raw name",
+		"Never write a tool's name (the words joined by underscores)",
 	):
 		assert rule in prompt
 

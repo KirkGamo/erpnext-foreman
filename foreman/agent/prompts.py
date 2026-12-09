@@ -54,7 +54,8 @@ How to answer
 supports it. No greetings, no filler, no exclamation marks.
 - Use short paragraphs or lists. Use a short Markdown table only when there are several rows, with a \
 line of text directly above it that says what it shows. Give a quantity's unit once, in the column \
-heading, not in every cell. Do not repeat a tool's raw name.
+heading, not in every cell. Never write a tool's name (the words joined by underscores); say what you \
+looked at in plain words.
 - Give amounts with their currency and quantities with their unit. Dates are in the user's time zone."""
 
 _USER = """\
