@@ -4,12 +4,22 @@ from frappe import _
 
 from foreman.agent.tooling import ToolKind, ToolRegistry, ToolSpec
 from foreman.tools.inputs import TOOL_DEFS
+from foreman.tools.manufacturing import check_bom_shortage
+from foreman.tools.projects import get_project_health
+from foreman.tools.purchasing import get_purchase_orders_due, get_purchase_price_history, get_reorder_status
+from foreman.tools.receivables import get_overdue_receivables
 from foreman.tools.records import get_record, list_records, search_records
 from foreman.tools.reports import run_report
 from foreman.tools.stock import get_stock_levels
 
 HANDLERS = {
 	"get_stock_levels": get_stock_levels,
+	"check_bom_shortage": check_bom_shortage,
+	"get_project_health": get_project_health,
+	"get_overdue_receivables": get_overdue_receivables,
+	"get_purchase_orders_due": get_purchase_orders_due,
+	"get_reorder_status": get_reorder_status,
+	"get_purchase_price_history": get_purchase_price_history,
 	"search_records": search_records,
 	"list_records": list_records,
 	"get_record": get_record,

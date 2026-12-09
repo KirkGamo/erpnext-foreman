@@ -6,7 +6,9 @@ Handlers run as the user of the turn (docs/contracts.md section 1.2). Reads go t
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import frappe
 from frappe import _
@@ -251,3 +253,78 @@ def count(doctype: str, filters: list[list[Any]], or_filters: list[list[Any]] | 
 		doctype, filters=filters, or_filters=or_filters, fields=[{"COUNT": "*", "as": "count"}]
 	)
 	return int(rows[0]["count"]) if rows else 0
+
+
+def require(*doctypes: str) -> None:
+	"""Refuse unless every record type an answer is built from is allowlisted and readable.
+
+	Domain tools refuse outright rather than answer from part of that data.
+	"""
+	for doctype in doctypes:
+		resolve_doctype(doctype)
+	for doctype in doctypes:
+		require_read(doctype)
+
+
+def may_read(doctype: str) -> bool:
+	"""Whether a supplementary record type can be read. When it cannot, a domain tool leaves that part
+	out and names it in the result's `left_out` note, rather than refusing the whole answer."""
+	return doctype in config().allowed_doctypes and bool(frappe.has_permission(doctype, "read"))
+
+
+def left_out_note(parts: list[str]) -> str:
+	return "Not shown because the user cannot read them in ERPNext: " + "; ".join(parts) + "."
+
+
+def site_today(now: datetime) -> date:
+	"""Today where the site is, which is what ERPNext's due dates and end dates mean."""
+	return now.astimezone(ZoneInfo(frappe.utils.get_system_timezone())).date()
+
+
+def match_items(text: str, fields: list[str] | None = None) -> list[dict[str, Any]]:
+	"""Items the model meant by `text`: the exact code, else items whose code or name contains it,
+	else items whose name contains every word of it ("M20 bolts" finds "M20 x 60 bolt")."""
+	columns = list(dict.fromkeys(["name", "item_name", "stock_uom", *(fields or [])]))
+	exact = frappe.get_list("Item", filters={"name": text}, fields=columns, limit=1)
+	if exact:
+		return exact
+	pattern = like_pattern(text)
+	rows = frappe.get_list(
+		"Item",
+		fields=columns,
+		filters={"disabled": 0},
+		or_filters=[["name", "like", pattern], ["item_name", "like", pattern]],
+		order_by="name asc",
+		limit=CANDIDATES + 1,
+	)
+	if rows:
+		return rows
+	words = [word.casefold().removesuffix("s") for word in text.replace(",", " ").split()]
+	if not words:
+		return []
+	return frappe.get_list(
+		"Item",
+		fields=columns,
+		filters=[["disabled", "=", 0], *[["item_name", "like", f"%{word}%"] for word in words]],
+		order_by="name asc",
+		limit=CANDIDATES + 1,
+	)
+
+
+def one_item(text: str, fields: list[str] | None = None) -> dict[str, Any]:
+	"""Exactly one item for `text`, or an error that lists the candidates."""
+	rows = match_items(text, fields)
+	if len(rows) == 1:
+		return rows[0]
+	if not rows:
+		raise ToolError(
+			f"No item has a code or name containing {text!r}. Check it with the user, or use "
+			"search_records on Item.",
+			summary=_("Could not find item {0}").format(text),
+		)
+	options = "; ".join(f"{row['name']} ({row['item_name']})" for row in rows[:CANDIDATES])
+	raise ToolError(
+		f"Several items match {text!r}: {options}. Ask the user which one they mean, or call again with "
+		"one item code.",
+		summary=_("Found several items matching {0}").format(text),
+	)
