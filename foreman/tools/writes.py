@@ -943,7 +943,6 @@ def preview(draft: Draft, doc: Any, saved_hash: str) -> dict[str, Any]:
 				{"key": "item", "label": _("Item"), "type": "text", "sub_key": "code"},
 				{"key": "qty", "label": _("Qty"), "type": "number", "unit_key": "unit"},
 				{"key": "rate", "label": _("Rate"), "type": "currency"},
-				{"key": "amount", "label": _("Amount"), "type": "currency"},
 			],
 			"rows": [
 				{

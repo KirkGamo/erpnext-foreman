@@ -378,7 +378,7 @@ def get_session(session: str | None = None) -> dict[str, Any]:
 		],
 		order_by="creation asc",
 	)
-	actions = [
+	proposals = [
 		action_dict(doc)
 		for doc in frappe.get_all(
 			ACTION, filters={"session": row.name}, fields=["*"], order_by="creation asc"
@@ -394,7 +394,7 @@ def get_session(session: str | None = None) -> dict[str, Any]:
 			"closed_reason": closed_reason(row, config, get_registry().fingerprint()),
 		},
 		"turns": [_turn_payload(turn, config) for turn in turns],
-		"actions": actions,
+		"actions": proposals,
 	}
 
 
