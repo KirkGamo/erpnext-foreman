@@ -83,14 +83,27 @@ export function cell_view(column, row, formats) {
 	return { text, sub, number: column.type !== "text" };
 }
 
-// An ISO time as the browser's local "YYYY-MM-DD HH:mm:ss", the shape Desk's date formatter
-// takes; null when it does not parse.
-export function local_datetime(iso) {
+// An ISO time as "YYYY-MM-DD HH:mm:ss" in `time_zone` (the user's ERPNext time zone; the
+// browser's when none is given), the shape Desk's date formatter takes; null when it does not parse.
+export function local_datetime(iso, time_zone) {
 	const at = new Date(iso);
 	if (!iso || Number.isNaN(at.getTime())) return null;
-	const pad = (n) => String(n).padStart(2, "0");
-	return (
-		`${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ` +
-		`${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`
-	);
+	let parts;
+	try {
+		parts = new Intl.DateTimeFormat("en-GB", {
+			timeZone: time_zone || undefined,
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+			hour: "2-digit",
+			minute: "2-digit",
+			second: "2-digit",
+			hourCycle: "h23",
+		}).formatToParts(at);
+	} catch {
+		// An unknown zone name: fall back to the browser's.
+		return time_zone ? local_datetime(iso, null) : null;
+	}
+	const part = (type) => parts.find((p) => p.type === type).value;
+	return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}:${part("second")}`;
 }

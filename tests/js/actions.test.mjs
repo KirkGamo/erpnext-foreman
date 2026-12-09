@@ -373,8 +373,15 @@ test("fields and cells are text, links come only from doc values", () => {
 	assert.equal(cell_view({ key: "rate", type: "currency" }, row, formats).text, "$3.12");
 });
 
-test("decision times become local date and time for Desk's formatter", () => {
+test("decision times are shown in the user's time zone for Desk's formatter", () => {
 	assert.match(local_datetime("2026-12-10T01:02:03Z"), /^2026-12-\d\d \d\d:\d\d:03$/);
+	// In the user's ERPNext time zone, not the browser's.
+	assert.equal(
+		local_datetime("2026-12-09T22:34:54Z", "Pacific/Auckland"),
+		"2026-12-10 11:34:54"
+	);
+	assert.equal(local_datetime("2026-12-09T22:34:54Z", "UTC"), "2026-12-09 22:34:54");
+	assert.match(local_datetime("2026-12-09T22:34:54Z", "Not/AZone"), /^2026-12-\d\d /);
 	assert.equal(local_datetime("nonsense"), null);
 	assert.equal(local_datetime(null), null);
 });

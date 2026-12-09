@@ -288,7 +288,8 @@ export default {
 			return receipt_chip(this.action, pill_colour);
 		},
 		decided() {
-			const local = local_datetime(this.action.decided_at);
+			const zones = (window.frappe && frappe.boot && frappe.boot.time_zone) || {};
+			const local = local_datetime(this.action.decided_at, zones.user || zones.system);
 			if (!local) return "";
 			const desk = window.frappe && frappe.datetime;
 			return desk && typeof desk.str_to_user === "function"
