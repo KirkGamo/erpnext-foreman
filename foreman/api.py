@@ -472,7 +472,7 @@ def _own_action(action: str | None) -> Any:
 
 
 def _action_not_found() -> dict[str, Any]:
-	return _reject("not_found", _("That proposal no longer exists."))
+	return _reject("not_found", _("That proposal could not be found."))
 
 
 def _expired(row: Any) -> dict[str, Any]:

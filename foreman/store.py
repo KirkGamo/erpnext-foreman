@@ -116,6 +116,8 @@ def action_dict(doc: Any, *, with_draft_state: bool = True) -> dict[str, Any]:
 		"expires_at": iso_utc(expires_at) if expires_at else None,
 		"decided_at": iso_utc(decided_at) if decided_at else None,
 		"decided_by": doc.decided_by or None,
+		# An update or submit acts on an existing document; a create has none (section 4.1).
+		"target": preview.get("target"),
 		"doc": _result_ref(doc, preview),
 		"can_discard_draft": can_discard_draft,
 		"message": doc.error if status == "failed" else None,
