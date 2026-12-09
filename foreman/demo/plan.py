@@ -607,13 +607,15 @@ class Planner:
 		open_orders = [purchase for purchase in data.PURCHASES if purchase.due_this_week]
 		for purchase in data.PURCHASES:
 			ordered = self.day(purchase.ordered)
+			# A service is received (signed off) when it is billed, so its order closes.
+			received = purchase.received if purchase.received is not None else purchase.invoiced
 			if purchase.due_this_week:
 				schedule = week[open_orders.index(purchase) % len(week)]
 				ordered = min(ordered, schedule)
-			elif purchase.received is not None:
-				schedule = self.day(purchase.received)
+			elif received is not None:
+				schedule = self.day(received)
 			else:
-				schedule = self.day(purchase.invoiced) if purchase.invoiced is not None else ordered
+				schedule = ordered
 			lines = tuple(
 				Line(code, qty, rate if rate is not None else SUPPLIER_RATES[(code, purchase.supplier)])
 				for code, qty, rate in purchase.lines
@@ -633,17 +635,13 @@ class Planner:
 			if purchase.key == "P-M20-2":
 				self.add(PriceChange(ordered, "PRICE-M20", data.M20, data.M20_SUPPLIER, data.M20_NEW_RATE))
 			source = purchase.key
-			if purchase.received is not None:
-				receipt = self.add(
-					PurchaseReceipt(self.day(purchase.received), f"PR-{purchase.key}", purchase.key)
-				)
+			if received is not None:
+				receipt = self.add(PurchaseReceipt(self.day(received), f"PR-{purchase.key}", purchase.key))
 				for line in lines:
 					self.move(receipt, line.item, ITEMS[line.item].warehouse, line.qty)
 				source = receipt.key
 			if purchase.invoiced is not None:
-				invoice_day = max(
-					self.day(purchase.invoiced), self.day(purchase.received) if purchase.received else ordered
-				)
+				invoice_day = max(self.day(purchase.invoiced), self.day(received))
 				self.add_purchase_invoice(purchase.key, source, purchase.supplier, invoice_day)
 				if purchase.project and not any(ITEMS[line.item].is_stock_item for line in lines):
 					self.costs[purchase.project] += sum(line.qty * line.rate for line in lines)
