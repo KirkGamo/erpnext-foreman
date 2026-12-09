@@ -105,8 +105,8 @@ def get_project_health(tool_input: ProjectHealthInput, ctx: ToolContext) -> Tool
 			is_open=row["status"] == "Open",
 		)
 		entry: dict[str, Any] = {
-			"project": row["name"],
 			"name": row["project_name"],
+			"project": row["name"],
 			"customer": row["customer"],
 			"status": row["status"],
 			"estimate": figures.estimate,
@@ -146,13 +146,18 @@ def get_project_health(tool_input: ProjectHealthInput, ctx: ToolContext) -> Tool
 		)
 	)
 	shown = projects[:MAX_ROWS]
-	over = [entry["project"] for entry in projects if entry["over_budget"]]
-	late = [entry["project"] for entry in projects if entry["late"]]
-	risk = [entry["project"] for entry in projects if entry["at_risk"]]
+	over = [entry["name"] for entry in projects if entry["over_budget"]]
+	late = [entry["name"] for entry in projects if entry["late"]]
+	risk = [entry["name"] for entry in projects if entry["at_risk"]]
 	scope = "open " if tool_input.status == "open" else ""
 	headline = (
 		f"{len(projects)} {scope}project{'s' if len(projects) != 1 else ''}: {len(over)} over budget, "
 		f"{len(late)} late, {len(risk)} at risk"
+	)
+	with_tasks = "overdue tasks (Task)" not in left_out
+	table = domain.display(
+		["Project", "Cost vs estimate", "Late", "Overdue tasks" if with_tasks else "Complete"],
+		[_display_row(entry, today, ctx.user.currency, with_tasks) for entry in shown],
 	)
 	content: dict[str, Any] = {
 		"summary": headline,
@@ -162,6 +167,7 @@ def get_project_health(tool_input: ProjectHealthInput, ctx: ToolContext) -> Tool
 		"over_budget": over,
 		"late": late,
 		"at_risk": risk,
+		"display": table,
 		"rules": (
 			"Cost to date is labour plus purchases plus materials. Over budget: cost to date above the "
 			"estimate. Late: still open after the expected end date. At risk: cost as a percentage of the "
@@ -192,6 +198,30 @@ def get_project_health(tool_input: ProjectHealthInput, ctx: ToolContext) -> Tool
 				"Project",
 				{"name": entry["project"], "project_name": entry["name"], "status": entry["status"]},
 			)
-			for entry in shown
+			for entry in _flagged(shown, single=bool(tool_input.project))
 		),
 	)
+
+
+def _flagged(projects: list[dict[str, Any]], *, single: bool) -> list[dict[str, Any]]:
+	"""The projects an answer is about: the flagged ones, or the one project asked about."""
+	flagged = [entry for entry in projects if entry["over_budget"] or entry["late"] or entry["at_risk"]]
+	return (projects if single else flagged)[: domain.MAX_REFS]
+
+
+def _display_row(entry: dict[str, Any], today: Any, currency: str, with_tasks: bool) -> list[str]:
+	cost = f"{domain.show_money(entry['cost_to_date'], currency)} of {domain.show_money(entry['estimate'], currency)}"
+	if entry["cost_percent_of_estimate"] is not None:
+		cost += f" ({domain.rounded(entry['cost_percent_of_estimate'], 0)}%)"
+	due = domain.show_date(entry["expected_end"], today)
+	if entry["late"]:
+		late = f"{domain.show_days(entry['days_late'])} (due {due})"
+	else:
+		late = f"No (due {due})" if due else "No"
+	if not with_tasks:
+		last = f"{entry['percent_complete']}%"
+	elif entry.get("oldest_overdue_task"):
+		last = f"{entry['overdue_tasks']} (oldest due {domain.show_date(entry['oldest_overdue_task']['due'], today)})"
+	else:
+		last = str(entry["overdue_tasks"])
+	return [entry["name"], cost, late, last]

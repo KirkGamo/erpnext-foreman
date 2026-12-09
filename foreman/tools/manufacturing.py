@@ -222,8 +222,8 @@ def check_bom_shortage(tool_input: CheckBomShortageInput, ctx: ToolContext) -> T
 		short = needs.short(code, counted)
 		item = items.get(code, {})
 		row: dict[str, Any] = {
-			"item": code,
 			"name": item.get("item_name") or code,
+			"item": code,
 			"unit": item.get("stock_uom"),
 			"need": domain.qty(needs.need[code]),
 			"on_hand": domain.qty(counted.get(code)),
@@ -254,6 +254,20 @@ def check_bom_shortage(tool_input: CheckBomShortageInput, ctx: ToolContext) -> T
 		"buildable_now": buildable,
 		"components": components[:MAX_ROWS],
 	}
+	if short_items:
+		content["display"] = domain.display(
+			["Component", "Need", "On hand", "Short"],
+			[
+				[
+					f"{row['name']} ({row['item']})",
+					domain.show_qty(row["need"], row["unit"]),
+					domain.show_qty(row["on_hand"], row["unit"]),
+					domain.show_qty(row["short"], row["unit"]),
+				]
+				for row in components
+				if row["short"]
+			],
+		)
 	if limiting:
 		content["limited_by"] = limiting[0]
 	if short_items:
@@ -282,10 +296,12 @@ def check_bom_shortage(tool_input: CheckBomShortageInput, ctx: ToolContext) -> T
 	if left_out:
 		content["left_out"] = left_out_note(left_out)
 
-	refs: list[DocRef] = [doc_ref("BOM", bom_row)]
-	refs += [doc_ref("Work Order", row) for row in work_orders]
+	# What the answer is about, most useful first: orders that cover a shortage, then open work orders.
+	refs: list[DocRef] = []
 	covering = sorted({name for code in short_items for name in orders.get(code, {}).get("orders", [])})
 	refs += [doc_ref("Purchase Order", {"name": name, "status": order_status.get(name)}) for name in covering]
+	refs += [doc_ref("Work Order", row) for row in work_orders]
+	refs.append(doc_ref("BOM", bom_row))
 	summary = _("{0} {1}: can build").format(display_value(quantity), product)
 	if short_items:
 		summary = _("{0} {1}: short of {2} of {3} components").format(
@@ -305,5 +321,5 @@ def check_bom_shortage(tool_input: CheckBomShortageInput, ctx: ToolContext) -> T
 			total_count=len(components),
 			list_route=list_route("Bin", [("item_code", "in", short_items or codes[1:])]),
 		),
-		refs=tuple(refs),
+		refs=tuple(refs[: domain.MAX_REFS]),
 	)

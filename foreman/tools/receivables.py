@@ -83,6 +83,20 @@ def get_overdue_receivables(tool_input: OverdueReceivablesInput, ctx: ToolContex
 		"oldest_days_overdue": grouped["oldest_days_overdue"],
 		"customers": grouped["customers"],
 	}
+	if grouped["customers"]:
+		currency = content.get("currency", ctx.user.currency)
+		content["display"] = domain.display(
+			["Customer", "Overdue", "Oldest", "Invoices"],
+			[
+				[
+					group["customer"],
+					domain.show_money(group["total_overdue"], currency),
+					domain.show_days(group["oldest_days_overdue"]),
+					_invoice_list(group),
+				]
+				for group in grouped["customers"]
+			],
+		)
 	notes = []
 	if len(currencies) > 1:
 		content.pop("currency")
@@ -99,7 +113,7 @@ def get_overdue_receivables(tool_input: OverdueReceivablesInput, ctx: ToolContex
 		notes.append(f"No unpaid invoice is {tool_input.min_days_overdue} or more days past due.")
 	if notes:
 		content["note"] = " ".join(notes)
-	status = {row["name"]: row["status"] for row in rows}
+	ids = {row["customer_name"] or row["customer"]: row["customer"] for row in rows}
 	listed = [invoice["invoice"] for group in grouped["customers"] for invoice in group["invoices"]]
 	return ToolResult(
 		content=content,
@@ -114,8 +128,16 @@ def get_overdue_receivables(tool_input: OverdueReceivablesInput, ctx: ToolContex
 			total_count=grouped["invoice_count"],
 			list_route=list_route("Sales Invoice", route),
 		),
+		# The customers the answer is about, largest debt first.
 		refs=tuple(
-			doc_ref("Sales Invoice", {"name": name, "status": status.get(name), "docstatus": 1})
-			for name in listed
+			doc_ref("Customer", {"name": ids[group["customer"]], "customer_name": group["customer"]})
+			for group in grouped["customers"][: domain.MAX_REFS]
 		),
 	)
+
+
+def _invoice_list(group: dict[str, Any]) -> str:
+	names = [invoice["invoice"] for invoice in group["invoices"]]
+	shown = ", ".join(names[:2])
+	more = group["invoice_count"] - min(len(names), 2)
+	return f"{shown} and {more} more" if more else shown

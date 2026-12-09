@@ -72,6 +72,58 @@ def days_after(later: date | datetime | str | None, earlier: date | datetime | s
 	return (second - first).days
 
 
+# Display hints. The panel is narrow (380 px), so each tool suggests a table of at most four short
+# columns with values already written the way an answer should show them; the raw numbers stay in
+# the result beside them.
+
+MAX_COLUMNS = 4
+MAX_REFS = 4
+DISPLAY_ROWS = 8
+CURRENCY_SYMBOLS = {"NZD": "$", "AUD": "$", "USD": "$", "CAD": "$"}
+UNIT_WORDS = {"Metre": "m", "Kg": "kg", "Litre": "L", "Nos": "", "Unit": "", "Hour": "h"}
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def show_money(amount: float | int | None, currency: str = "NZD") -> str:
+	"""Money as an answer writes it: "$244,737" from $1,000 up, "$3.12" below."""
+	value = float(amount or 0)
+	symbol = CURRENCY_SYMBOLS.get(currency, f"{currency} ")
+	sign = "-" if value < 0 else ""
+	text = f"{abs(rounded(value, 0)):,.0f}" if abs(value) >= 1000 else f"{abs(value):,.2f}"
+	return f"{sign}{symbol}{text}"
+
+
+def show_date(value: date | datetime | str | None, today: date | None = None) -> str:
+	"""A date as "26 Nov", with the year only when it is not this year's."""
+	day = as_date(value)
+	if day is None:
+		return ""
+	text = f"{day.day} {MONTHS[day.month - 1]}"
+	return text if today is None or day.year == today.year else f"{text} {day.year}"
+
+
+def show_qty(amount: float | int | None, unit: str | None) -> str:
+	"""A quantity with a short unit: "71.6 m", "174"."""
+	value = qty(amount)
+	word = UNIT_WORDS.get(unit or "", unit or "")
+	number = f"{value:,}" if isinstance(value, int) else f"{value:,.3f}".rstrip("0").rstrip(".")
+	return f"{number} {word}".strip()
+
+
+def show_days(days: int) -> str:
+	return f"{days} day" if days == 1 else f"{days} days"
+
+
+def display(columns: list[str], rows: list[list[str]]) -> dict[str, Any]:
+	"""The table an answer should show: at most four columns and eight rows, values ready to copy."""
+	if len(columns) > MAX_COLUMNS or any(len(row) != len(columns) for row in rows):
+		raise ValueError("a display table has at most four columns and one value per column")
+	hint: dict[str, Any] = {"columns": columns, "rows": rows[:DISPLAY_ROWS]}
+	if len(rows) > DISPLAY_ROWS:
+		hint["more_rows_not_shown"] = len(rows) - DISPLAY_ROWS
+	return hint
+
+
 # Bills of materials
 
 

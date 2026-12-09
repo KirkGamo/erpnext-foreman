@@ -96,10 +96,10 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 			continue
 		lines.append(
 			{
-				"order": row["name"],
 				"supplier": row["supplier"],
-				"item": row["item_code"],
+				"order": row["name"],
 				"name": row["item_name"],
+				"item": row["item_code"],
 				"qty_outstanding": domain.qty(outstanding),
 				"unit": row["uom"],
 				"expected": expected.isoformat(),
@@ -122,6 +122,19 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 		"overdue_line_count": len(overdue),
 		"lines": shown,
 	}
+	if lines:
+		content["display"] = domain.display(
+			["Supplier", "Item", "Qty", "Expected"],
+			[
+				[
+					f"{line['supplier']} ({line['order']})",
+					line["name"],
+					domain.show_qty(line["qty_outstanding"], line["unit"]),
+					_when(line, today),
+				]
+				for line in lines
+			],
+		)
 	if len(lines) > len(shown):
 		content["note"] = f"Only the first {len(shown)} of {len(lines)} lines are shown."
 	if not lines:
@@ -140,11 +153,21 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 			total_count=len(lines),
 			list_route=list_route("Purchase Order", route),
 		),
+		# Late orders first, then the soonest due.
 		refs=tuple(
 			doc_ref("Purchase Order", {"name": name, "status": status.get(name)})
-			for name in orders[:MAX_ROWS]
+			for name in orders[: domain.MAX_REFS]
 		),
 	)
+
+
+def _when(line: dict[str, Any], today: Any) -> str:
+	day = domain.show_date(line["expected"], today)
+	if line["timing"] == "overdue":
+		return f"{day} ({domain.show_days(line['days_overdue'])} late)"
+	if line["timing"] == "due":
+		return f"{day} (in {domain.show_days(line['days_until'])})"
+	return f"{day} (today)" if line["timing"] == "due today" else day
 
 
 def _item_codes(text: str | None) -> list[str] | None:
@@ -235,8 +258,8 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 		if not (state["reorder_now"] or state["on_hand_at_or_below_level"]):
 			continue
 		entry: dict[str, Any] = {
-			"item": rule["name"],
 			"name": rule["item_name"],
+			"item": rule["name"],
 			"unit": rule["stock_uom"],
 			"warehouse": rule["warehouse"],
 			"on_hand": domain.qty(on_hand),
@@ -255,6 +278,7 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 			entry["preferred_supplier"] = suppliers[rule["name"]]
 		if rate_readable and rule.get("last_purchase_rate"):
 			entry["last_purchase_rate"] = domain.rate(rule["last_purchase_rate"])
+		entry["why"] = _why(entry)
 		due.append(entry)
 	# Items already below their level on the shelf come first; then those only reserved below it.
 	due.sort(
@@ -268,6 +292,19 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 		"currency": ctx.user.currency,
 		"items": shown,
 	}
+	if due:
+		content["display"] = domain.display(
+			["Item", "On hand", "Reorder level", "Suggested order"],
+			[
+				[
+					f"{entry['name']} ({entry['item']})",
+					domain.show_qty(entry["on_hand"], entry["unit"]),
+					domain.show_qty(entry["reorder_level"], entry["unit"]),
+					_suggestion(entry),
+				]
+				for entry in due
+			],
+		)
 	if len(due) > len(shown):
 		content["note"] = f"Only the first {len(shown)} of {len(due)} are shown."
 	if not due:
@@ -289,9 +326,31 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 		),
 		refs=tuple(
 			doc_ref("Item", {"name": code, "item_name": name})
-			for code, name in dict.fromkeys((entry["item"], entry["name"]) for entry in shown)
+			for code, name in list(dict.fromkeys((entry["item"], entry["name"]) for entry in shown))[
+				: domain.MAX_REFS
+			]
 		),
 	)
+
+
+def _why(entry: dict[str, Any]) -> str:
+	unit = entry["unit"]
+	on_hand = domain.show_qty(entry["on_hand"], unit)
+	level = domain.show_qty(entry["reorder_level"], unit)
+	if entry["on_hand_at_or_below_level"]:
+		return f"{on_hand} on hand is at or below the reorder level of {level}."
+	projected = domain.show_qty(entry["projected"], unit)
+	return (
+		f"{on_hand} on hand is above the reorder level of {level}, but after what is reserved for work "
+		f"orders and sales, and what is on order, {projected} is projected, so ERPNext would reorder."
+	)
+
+
+def _suggestion(entry: dict[str, Any]) -> str:
+	if not entry["reorder_now"]:
+		return "None: enough on order"
+	text = domain.show_qty(entry["suggested_order_qty"], entry["unit"])
+	return f"{text} from {entry['preferred_supplier']}" if entry.get("preferred_supplier") else text
 
 
 def _history(code: str, supplier: str | None, count: int) -> list[dict[str, Any]]:
@@ -382,7 +441,7 @@ def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolC
 			}
 			for row in history
 		]
-		entry: dict[str, Any] = {"item": item["name"], "name": item["item_name"], "orders": orders}
+		entry: dict[str, Any] = {"name": item["item_name"], "item": item["name"], "orders": orders}
 		if len(history) >= 2:
 			# Compared per stock unit, so orders in different units still compare.
 			latest, previous = (
@@ -421,7 +480,17 @@ def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolC
 		content["summary"] = f"{len(results)} items: {up} up, {down} down since their previous order"
 	if left_out:
 		content["left_out"] = left_out_note(left_out)
-	order_names = list(dict.fromkeys(row["name"] for history in histories.values() for row in history))
+	content["display"] = _price_display(results, ctx.user.currency, today)
+	# The orders behind a price change first: the latest two of each item that moved.
+	moved = sorted(
+		results,
+		key=lambda entry: (
+			(entry.get("change_since_previous_order") or {}).get("direction") not in ("up", "down")
+		),
+	)
+	order_names = list(dict.fromkeys(order["order"] for entry in moved for order in entry["orders"][:2]))[
+		: domain.MAX_REFS
+	]
 	status = {row["name"]: row["status"] for history in histories.values() for row in history}
 	first = results[0]
 	change = first.get("change_since_previous_order")
@@ -447,3 +516,44 @@ def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolC
 		),
 		refs=tuple(doc_ref("Purchase Order", {"name": name, "status": status[name]}) for name in order_names),
 	)
+
+
+def _price_display(results: list[dict[str, Any]], currency: str, today: Any) -> dict[str, Any]:
+	def price(order: dict[str, Any]) -> str:
+		return f"{domain.show_money(order['rate'], currency)} ({domain.show_date(order['date'], today)})"
+
+	if len(results) == 1:
+		return domain.display(
+			["Date", "Supplier", "Qty", "Rate"],
+			[
+				[
+					domain.show_date(order["date"], today),
+					order["supplier"],
+					domain.show_qty(order["qty"], order["unit"]),
+					domain.show_money(order["rate"], currency),
+				]
+				for order in results[0]["orders"]
+			],
+		)
+	rows = []
+	for entry in results:
+		orders = entry["orders"]
+		change = entry.get("change_since_previous_order")
+		if change:
+			sign = "+" if change["amount"] > 0 else ""
+			moved = (
+				f"{sign}{domain.show_money(change['amount'], currency)} ({sign}{change['percent']}%)"
+				if change["direction"] != "unchanged"
+				else "No change"
+			)
+		else:
+			moved = "Only one order" if orders else "No orders"
+		rows.append(
+			[
+				f"{entry['name']} ({entry['item']})",
+				price(orders[1]) if len(orders) > 1 else "",
+				price(orders[0]) if orders else "",
+				moved,
+			]
+		)
+	return domain.display(["Item", "Previous order", "Latest order", "Change"], rows)

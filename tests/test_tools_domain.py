@@ -52,6 +52,41 @@ def test_days_after_accepts_dates_datetimes_and_text() -> None:
 	assert domain.days_after(TODAY, None) is None
 
 
+# Display hints
+
+
+@pytest.mark.parametrize(
+	("amount", "expected"),
+	[(244737.08, "$244,737"), (1000, "$1,000"), (999.5, "$999.50"), (3.12, "$3.12"), (-0.27, "-$0.27")],
+)
+def test_money_drops_cents_from_a_thousand_up(amount: float, expected: str) -> None:
+	assert domain.show_money(amount) == expected
+
+
+def test_money_in_another_currency_names_it() -> None:
+	assert domain.show_money(1500, "EUR") == "EUR 1,500"
+
+
+def test_dates_and_quantities_read_short() -> None:
+	assert domain.show_date("2026-11-26", TODAY) == "26 Nov"
+	assert domain.show_date(date(2027, 1, 14), TODAY) == "14 Jan 2027"
+	assert domain.show_date(None) == ""
+	assert domain.show_qty(71.60000000000001, "Metre") == "71.6 m"
+	assert domain.show_qty(1500, "Kg") == "1,500 kg"
+	assert domain.show_qty(174, "Nos") == "174"
+	assert domain.show_days(1) == "1 day"
+
+
+def test_a_display_table_is_four_columns_and_eight_rows_at_most() -> None:
+	hint = domain.display(["A", "B"], [["1", "2"]] * 10)
+	assert len(hint["rows"]) == 8
+	assert hint["more_rows_not_shown"] == 2
+	with pytest.raises(ValueError):
+		domain.display(["A", "B", "C", "D", "E"], [])
+	with pytest.raises(ValueError):
+		domain.display(["A", "B"], [["1"]])
+
+
 # Shortages
 
 PF18 = domain.Bom(
