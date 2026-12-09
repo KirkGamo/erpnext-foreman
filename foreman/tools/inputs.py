@@ -1,6 +1,6 @@
 """What the model sees of each read tool: name, description, input model and activity line.
 
-Kept free of Frappe so the schemas can be checked under plain pytest. Names, descriptions and
+Runs without Frappe so the schemas can be checked under plain pytest. Names, descriptions and
 schemas are never translated: they must be the same bytes for every user (docs/contracts.md 1.3).
 The model behind Foreman can be a small one, so the tools are few, the inputs are flat and
 forgiving, and each description says when to use the tool.
@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from foreman.translate import N_
 
 Operator = Literal["=", "!=", ">", ">=", "<", "<=", "like", "in", "not in", "is set", "is not set"]
 Scalar = str | int | float | bool
@@ -67,8 +69,9 @@ class RunReportInput(_Input):
 	report: str = Field(min_length=1, max_length=140, description="Report name, e.g. Accounts Receivable.")
 	filters: dict[str, Scalar | list[Scalar]] = Field(
 		default_factory=dict,
-		description='Report filters by field name, e.g. {"customer": "Coastal Developments"}. '
-		"company, from_date, to_date and report_date are filled in when left out.",
+		description='Report filters by field name, e.g. {"item_code": "310UB40"}. Dates as YYYY-MM-DD. '
+		"company, from_date, to_date and report_date are filled in when left out. If a filter is wrong, "
+		"the error lists the ones the report accepts.",
 	)
 
 
@@ -86,7 +89,8 @@ class ToolDef:
 	name: str
 	description: str
 	input_model: type[BaseModel]
-	# Present tense, filled in from the input; shown while the tool runs.
+	# Present tense, filled in from the input; shown while the tool runs. Marked with N_ for
+	# extraction and translated into the user's language when the tool runs.
 	activity: str
 
 
@@ -99,7 +103,7 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 			"there is, where it is, or whether it is in stock. One call answers it."
 		),
 		input_model=GetStockLevelsInput,
-		activity="Checking stock for {item}",
+		activity=N_("Checking stock for {item}"),
 	),
 	ToolDef(
 		name="search_records",
@@ -109,7 +113,7 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 			"to 20 matches with ID, title and status."
 		),
 		input_model=SearchRecordsInput,
-		activity="Searching {doctype} for {text}",
+		activity=N_("Searching {doctype} for {text}"),
 	),
 	ToolDef(
 		name="list_records",
@@ -119,7 +123,7 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 			"how many match in total. If a field name is wrong, the error lists the valid ones."
 		),
 		input_model=ListRecordsInput,
-		activity="Listing {doctype}",
+		activity=N_("Listing {doctype}"),
 	),
 	ToolDef(
 		name="get_record",
@@ -128,7 +132,7 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 			"tasks. Use it once you know the ID."
 		),
 		input_model=GetRecordInput,
-		activity="Reading {doctype} {name}",
+		activity=N_("Reading {doctype} {name}"),
 	),
 	ToolDef(
 		name="run_report",
@@ -138,6 +142,6 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 			"Stock Balance or Stock Projected Qty for stock across many items."
 		),
 		input_model=RunReportInput,
-		activity="Running {report}",
+		activity=N_("Running {report}"),
 	),
 )

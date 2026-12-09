@@ -5,18 +5,20 @@ from typing import Any
 import frappe
 from frappe import _
 
-from foreman.agent.tooling import ToolContext, ToolError, ToolResult, Trace
+from foreman.agent.tooling import MAX_ROWS, ToolContext, ToolError, ToolResult, Trace
 from foreman.tools.base import (
 	count,
 	doc_ref,
 	expected_failures,
 	field_label,
+	find_record,
 	has_status,
 	key_fields,
 	readable_fields,
 	require_read,
 	resolve_doctype,
 	resolve_field,
+	select_value,
 	title_field,
 )
 from foreman.tools.inputs import GetRecordInput, ListRecordsInput, SearchRecordsInput
@@ -31,6 +33,7 @@ from foreman.tools.shaping import (
 
 SEARCH_LIMIT = 20
 TABLE_ROWS = 20
+MAX_TABLES = 5
 DEFAULT_COLUMNS = 6
 SEARCHABLE_TYPES = frozenset({"Data", "Link", "Dynamic Link", "Select", "Small Text", "Text", "Read Only"})
 # Child-table columns worth showing even when the child doctype does not list them.
@@ -47,10 +50,6 @@ CHILD_KEYS = (
 	"status",
 )
 NUMERIC_TYPES = frozenset({"Int", "Float", "Currency", "Percent"})
-
-
-def _row_ref_fields(doctype: str) -> list[str]:
-	return key_fields(doctype)
 
 
 def _search_fields(doctype: str, readable: dict[str, Any]) -> list[str]:
@@ -81,22 +80,20 @@ def search_records(tool_input: SearchRecordsInput, ctx: ToolContext) -> ToolResu
 					f"{doctype} has no status. Call search_records again without one.",
 					summary=_("Could not search {0}: it has no status").format(_(doctype)),
 				)
-			filters.append(["status", "=", tool_input.status])
-			conditions.append(render_condition(_("Status"), "=", tool_input.status))
-		fields = _row_ref_fields(doctype)
+			status = tool_input.status
+			if "status" in readable and readable["status"].fieldtype == "Select":
+				status = select_value(doctype, readable["status"], status)
+			filters.append(["status", "=", status])
+			conditions.append(render_condition(_("Status"), "=", status))
 		rows = frappe.get_list(
 			doctype,
-			fields=fields,
+			fields=key_fields(doctype),
 			filters=filters,
 			or_filters=or_filters,
 			order_by="modified desc",
 			limit=SEARCH_LIMIT,
 		)
-		total = len(rows)
-		if total == SEARCH_LIMIT:
-			total = len(
-				frappe.get_list(doctype, fields=["name"], filters=filters, or_filters=or_filters, limit=1000)
-			)
+		total = count(doctype, filters, or_filters) if len(rows) == SEARCH_LIMIT else len(rows)
 	refs = tuple(doc_ref(doctype, row) for row in rows)
 	matches = [{"name": ref.name, "title": ref.title, "status": ref.status} for ref in refs]
 	return ToolResult(
@@ -151,7 +148,15 @@ def list_records(tool_input: ListRecordsInput, ctx: ToolContext) -> ToolResult:
 					f"The filter on {fieldname} has no value. Give a value, or use 'is set'.",
 					summary=_("Could not list {0}: a filter was not valid").format(_(doctype)),
 				)
-			applied, shown = _filter(fieldname, condition.op, condition.value)
+			value = condition.value
+			df = readable.get(fieldname)
+			if (
+				df is not None
+				and df.fieldtype == "Select"
+				and condition.op not in ("like", "is set", "is not set")
+			):
+				value = select_value(doctype, df, value)
+			applied, shown = _filter(fieldname, condition.op, value)
 			filters.append(applied)
 			conditions.append(render_condition(field_label(doctype, fieldname), condition.op, shown))
 			route_conditions.append((fieldname, condition.op, shown))
@@ -180,7 +185,7 @@ def list_records(tool_input: ListRecordsInput, ctx: ToolContext) -> ToolResult:
 
 	content: dict[str, Any] = {
 		"doctype": doctype,
-		"rows": [compact_row(row) for row in rows],
+		"rows": [_plain_row(row, readable) for row in rows],
 		"row_count": len(rows),
 		"total_count": total,
 	}
@@ -205,26 +210,13 @@ def list_records(tool_input: ListRecordsInput, ctx: ToolContext) -> ToolResult:
 	)
 
 
-def _resolve_name(doctype: str, name: str) -> str:
-	"""The record the model meant: its exact ID, or the one record whose ID or title contains it."""
-	if frappe.db.exists(doctype, name):
-		return name
-	or_filters = [["name", "like", like_pattern(name)]]
-	if title := title_field(doctype):
-		or_filters.append([title, "like", like_pattern(name)])
-	candidates = frappe.get_list(doctype, fields=key_fields(doctype), or_filters=or_filters, limit=6)
-	if len(candidates) == 1:
-		return candidates[0]["name"]
-	if not candidates:
-		raise ToolError(
-			f"No {doctype} has the ID {name!r}. Use search_records to find it.",
-			summary=_("Could not find {0} {1}").format(_(doctype), name),
-		)
-	options = ", ".join(str(row["name"]) for row in candidates[:5])
-	raise ToolError(
-		f"Several {doctype} records match {name!r}: {options}. Call get_record again with one ID, "
-		"or ask the user which one they mean.",
-		summary=_("Found several {0} matching {1}").format(_(doctype), name),
+def child_fields(child_meta: Any) -> dict[str, Any]:
+	return {df.fieldname: df for df in child_meta.fields}
+
+
+def _plain_row(row: dict[str, Any], readable: dict[str, Any]) -> dict[str, Any]:
+	return compact_row(
+		{key: _plain(readable[key], value) if key in readable else value for key, value in row.items()}
 	)
 
 
@@ -249,7 +241,7 @@ def get_record(tool_input: GetRecordInput, ctx: ToolContext) -> ToolResult:
 	doctype = resolve_doctype(tool_input.doctype)
 	with expected_failures(doctype):
 		require_read(doctype)
-		name = _resolve_name(doctype, tool_input.name.strip())
+		name = find_record(doctype, tool_input.name.strip())["name"]
 		doc = frappe.get_doc(doctype, name)
 		if not frappe.has_permission(doctype, "read", doc=doc):
 			raise frappe.PermissionError
@@ -260,34 +252,44 @@ def get_record(tool_input: GetRecordInput, ctx: ToolContext) -> ToolResult:
 			for fieldname, df in readable.items()
 			if _keep(df, doc.get(fieldname))
 		}
-		tables = {}
+		tables, left_out = {}, []
+		rows_left = MAX_ROWS
 		meta = frappe.get_meta(doctype)
+		levels = set(meta.get_permlevel_access("read"))
 		for table in meta.get_table_fields():
 			rows = doc.get(table.fieldname) or []
-			if (
-				not rows
-				or table.fieldname not in {df.fieldname for df in meta.fields}
-				or (table.permlevel and table.permlevel not in meta.get_permlevel_access("read"))
-			):
+			if not rows or (table.permlevel and table.permlevel not in levels):
+				continue
+			label = table.label or frappe.unscrub(table.fieldname)
+			if len(tables) >= MAX_TABLES or rows_left <= 0:
+				left_out.append(f"{label} ({len(rows)} rows)")
 				continue
 			child_meta = frappe.get_meta(table.options)
 			columns = [df.fieldname for df in child_meta.fields if df.in_list_view]
 			columns += [key for key in CHILD_KEYS if child_meta.has_field(key) and key not in columns]
+			shown = rows[: min(TABLE_ROWS, rows_left)]
+			rows_left -= len(shown)
 			tables[table.fieldname] = {
-				"label": table.label or frappe.unscrub(table.fieldname),
+				"label": label,
 				"rows": [
-					compact_row({column: row.get(column) for column in columns}) for row in rows[:TABLE_ROWS]
+					_plain_row({column: row.get(column) for column in columns}, child_fields(child_meta))
+					for row in shown
 				],
 				"row_count": len(rows),
 			}
-			if len(rows) > TABLE_ROWS:
+			if len(rows) > len(shown):
 				tables[table.fieldname]["note"] = (
-					f"Only the first {TABLE_ROWS} of {len(rows)} rows are shown."
+					f"Only the first {len(shown)} of {len(rows)} rows are shown."
 				)
 
-	content = {"doctype": doctype, "name": doc.name, "fields": fields}
+	content: dict[str, Any] = {"doctype": doctype, "name": doc.name, "fields": fields}
 	if tables:
 		content["tables"] = tables
+	if left_out:
+		content["note"] = (
+			f"Left out to keep the result short: {', '.join(left_out)}. Use list_records on the "
+			"related records if the user needs them."
+		)
 	if "currency" not in fields and any(
 		df.fieldtype == "Currency" for fieldname, df in readable.items() if fieldname in fields
 	):

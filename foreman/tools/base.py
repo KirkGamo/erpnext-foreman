@@ -14,10 +14,11 @@ from frappe.model import default_fields, display_fieldtypes, no_value_fields, ta
 
 from foreman.agent.tooling import DocRef, ToolError
 from foreman.settings import Config, load_config
-from foreman.tools.shaping import choices_text, match_choice, status_and_indicator
+from foreman.tools.shaping import choices_text, like_pattern, match_choice, status_and_indicator
 
 # Standard columns a tool may return or filter on besides the doctype's own fields.
 STANDARD_FIELDS = ("name", "creation", "modified", "docstatus")
+CANDIDATES = 8
 _SKIPPED_TYPES = (
 	frozenset(no_value_fields)
 	| frozenset(display_fieldtypes)
@@ -125,6 +126,12 @@ def field_label(doctype: str, fieldname: str) -> str:
 	return _(frappe.get_meta(doctype).get_label(fieldname))
 
 
+def field_choices(fields: dict[str, Any]) -> list[str]:
+	"""Fieldnames in the order a person would look for them: list columns and standard filters first."""
+	first = [name for name, df in fields.items() if df.in_list_view or df.in_standard_filter]
+	return [*first, *sorted(name for name in fields if name not in first)]
+
+
 def resolve_field(doctype: str, name: str, fields: dict[str, Any]) -> str:
 	"""A fieldname from what the model wrote: the fieldname itself or its label, in any case."""
 	if name in fields or name in STANDARD_FIELDS:
@@ -140,8 +147,66 @@ def resolve_field(doctype: str, name: str, fields: dict[str, Any]) -> str:
 			summary=_("Could not read a restricted field of {0}").format(_(doctype)),
 		)
 	raise ToolError(
-		f"{doctype} has no field {name!r}. Valid fields: {choices_text(sorted(fields))}.",
+		f"{doctype} has no field {name!r}. Valid fields: {choices_text(field_choices(fields))}.",
 		summary=_("Could not read {0}: unknown field").format(_(doctype)),
+	)
+
+
+def select_options(df: Any) -> list[str]:
+	return [option for option in (df.options or "").split("\n") if option.strip()]
+
+
+def select_value(doctype: str, df: Any, value: Any) -> Any:
+	"""A Select field's value as ERPNext stores it, matched in any case, or an error listing the options."""
+	options = select_options(df)
+	if not options or value is None:
+		return value
+	if isinstance(value, list):
+		return [select_value(doctype, df, item) for item in value]
+	choice = match_choice(str(value), options)
+	if choice is None:
+		label = df.label or df.fieldname
+		raise ToolError(
+			f"{value!r} is not a {label} of {doctype}. Use one of: {choices_text(options)}.",
+			summary=_("Could not read {0}: unknown {1}").format(_(doctype), _(label)),
+		)
+	return choice
+
+
+def find_record(doctype: str, text: str, fields: list[str] | None = None) -> dict[str, Any]:
+	"""The record the model meant: its exact ID, or the one record whose ID or title contains the text.
+
+	Both lookups go through `frappe.get_list`, so a record the user may not read gets the same answer
+	as one that does not exist.
+	"""
+	columns = list(dict.fromkeys([*key_fields(doctype), *(fields or [])]))
+	exact = frappe.get_list(doctype, filters={"name": text}, fields=columns, limit=1)
+	if exact:
+		return exact[0]
+	pattern = like_pattern(text)
+	title = title_field(doctype)
+	or_filters = [["name", "like", pattern]]
+	if title:
+		or_filters.append([title, "like", pattern])
+	matches = frappe.get_list(doctype, fields=columns, or_filters=or_filters, limit=CANDIDATES)
+	if len(matches) == 1:
+		return matches[0]
+	if not matches:
+		raise ToolError(
+			f"No {doctype} has an ID or name containing {text!r}. Check it with the user, or use "
+			f"search_records on {doctype}.",
+			summary=_("Could not find {0} {1}").format(_(doctype), text),
+		)
+	options = "; ".join(
+		f"{row['name']} ({row[title]})"
+		if title and row.get(title) not in (None, row["name"])
+		else str(row["name"])
+		for row in matches
+	)
+	raise ToolError(
+		f"Several {doctype} records match {text!r}: {options}. Ask the user which one they mean, or call "
+		"again with one ID.",
+		summary=_("Found several {0} matching {1}").format(_(doctype), text),
 	)
 
 
@@ -181,6 +246,8 @@ def doc_ref(doctype: str, row: dict[str, Any]) -> DocRef:
 	)
 
 
-def count(doctype: str, filters: list[list[Any]]) -> int:
-	rows = frappe.get_list(doctype, filters=filters, fields=[{"COUNT": "*", "as": "count"}])
+def count(doctype: str, filters: list[list[Any]], or_filters: list[list[Any]] | None = None) -> int:
+	rows = frappe.get_list(
+		doctype, filters=filters, or_filters=or_filters, fields=[{"COUNT": "*", "as": "count"}]
+	)
 	return int(rows[0]["count"]) if rows else 0

@@ -5,17 +5,18 @@ from typing import Any
 import frappe
 from frappe import _
 
-from foreman.agent.tooling import ToolContext, ToolError, ToolResult, Trace
+from foreman.agent.tooling import ToolContext, ToolResult, Trace
 from foreman.tools.base import (
 	doc_ref,
 	expected_failures,
+	find_record,
 	no_permission,
 	readable_fields,
 	require_read,
 	resolve_doctype,
 )
 from foreman.tools.inputs import GetStockLevelsInput
-from foreman.tools.shaping import display_value, like_pattern, list_route, render_condition
+from foreman.tools.shaping import display_value, list_route, render_condition
 
 QUANTITIES = (
 	"actual_qty",
@@ -28,67 +29,28 @@ QUANTITIES = (
 )
 VALUATION = ("valuation_rate", "stock_value")
 ALWAYS_SHOWN = ("actual_qty", "projected_qty")
-CANDIDATES = 8
-
-
-def _find_item(text: str) -> dict[str, Any]:
-	"""The item the model meant: its code, or the one item whose code or name contains the text."""
-	fields = ["name", "item_name", "stock_uom", "disabled"]
-	exact = frappe.get_list("Item", filters={"name": text}, fields=fields, limit=1)
-	if exact:
-		return exact[0]
-	pattern = like_pattern(text)
-	matches = frappe.get_list(
-		"Item",
-		fields=fields,
-		or_filters=[["name", "like", pattern], ["item_name", "like", pattern]],
-		limit=CANDIDATES,
-	)
-	if len(matches) == 1:
-		return matches[0]
-	if not matches:
-		raise ToolError(
-			f"No item code or item name contains {text!r}. Check the code with the user, or use "
-			"search_records on Item.",
-			summary=_("Could not find an item matching {0}").format(text),
-		)
-	options = "; ".join(f"{row['name']} ({row['item_name']})" for row in matches)
-	raise ToolError(
-		f"Several items match {text!r}: {options}. Ask the user which one, or call again with one code.",
-		summary=_("Found several items matching {0}").format(text),
-	)
+ITEM_FIELDS = ["item_name", "stock_uom", "disabled"]
 
 
 def get_stock_levels(tool_input: GetStockLevelsInput, ctx: ToolContext) -> ToolResult:
 	resolve_doctype("Item")
 	resolve_doctype("Bin")
+	if tool_input.warehouse:
+		resolve_doctype("Warehouse")
 	with expected_failures(_("stock levels")):
 		require_read("Item")
 		if not frappe.has_permission("Bin", "read"):
 			raise no_permission("Bin")
-		item = _find_item(tool_input.item.strip())
+		item = find_record("Item", tool_input.item.strip(), ITEM_FIELDS)
 		readable = readable_fields("Bin")
 		fields = ["warehouse", *[name for name in (*QUANTITIES, *VALUATION) if name in readable]]
 		filters: dict[str, Any] = {"item_code": item["name"]}
 		conditions = [render_condition(_("Item"), "=", item["name"])]
 		if tool_input.warehouse:
-			warehouse = frappe.get_list(
-				"Warehouse",
-				or_filters=[
-					["name", "=", tool_input.warehouse],
-					["warehouse_name", "like", like_pattern(tool_input.warehouse)],
-				],
-				pluck="name",
-				limit=2,
-			)
-			if len(warehouse) != 1:
-				raise ToolError(
-					f"No single warehouse matches {tool_input.warehouse!r}. Call again without a warehouse "
-					"to see every warehouse that holds the item.",
-					summary=_("Could not find warehouse {0}").format(tool_input.warehouse),
-				)
-			filters["warehouse"] = warehouse[0]
-			conditions.append(render_condition(_("Warehouse"), "=", warehouse[0]))
+			require_read("Warehouse")
+			warehouse = find_record("Warehouse", tool_input.warehouse.strip())["name"]
+			filters["warehouse"] = warehouse
+			conditions.append(render_condition(_("Warehouse"), "=", warehouse))
 		bins = frappe.get_list("Bin", filters=filters, fields=fields, order_by="actual_qty desc", limit=50)
 		reorder = _reorder_levels(item["name"])
 
