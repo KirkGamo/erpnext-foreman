@@ -15,7 +15,7 @@ from foreman.tools.base import (
 	resolve_doctype,
 )
 from foreman.tools.inputs import GetStockLevelsInput
-from foreman.tools.shaping import like_pattern, list_route, render_condition
+from foreman.tools.shaping import display_value, like_pattern, list_route, render_condition
 
 QUANTITIES = (
 	"actual_qty",
@@ -27,6 +27,7 @@ QUANTITIES = (
 	"projected_qty",
 )
 VALUATION = ("valuation_rate", "stock_value")
+ALWAYS_SHOWN = ("actual_qty", "projected_qty")
 CANDIDATES = 8
 
 
@@ -99,13 +100,16 @@ def get_stock_levels(tool_input: GetStockLevelsInput, ctx: ToolContext) -> ToolR
 		):
 			continue
 		entry = {"warehouse": row["warehouse"]}
-		entry.update({name: row[name] for name in fields[1:] if row.get(name) is not None})
+		# Zero quantities say nothing; on hand and projected are kept so every row reads the same.
+		entry.update({name: row[name] for name in fields[1:] if row.get(name) or name in ALWAYS_SHOWN})
 		if row["warehouse"] in reorder:
 			entry["reorder_level"], entry["reorder_qty"] = reorder[row["warehouse"]]
 		rows.append(entry)
-	totals = {
-		name: sum(row.get(name) or 0 for row in bins) for name in fields[1:] if name != "valuation_rate"
-	}
+	totals = {}
+	for name in fields[1:]:
+		total = sum(row.get(name) or 0 for row in bins)
+		if name != "valuation_rate" and (total or name in ALWAYS_SHOWN):
+			totals[name] = total
 	content: dict[str, Any] = {
 		"item_code": item["name"],
 		"item_name": item["item_name"],
@@ -122,8 +126,8 @@ def get_stock_levels(tool_input: GetStockLevelsInput, ctx: ToolContext) -> ToolR
 	ref = doc_ref("Item", item)
 	return ToolResult(
 		content=content,
-		summary=_("Checked stock for {0}: {1} {2} in {3} warehouses").format(
-			item["name"], totals.get("actual_qty", 0), item["stock_uom"], len(rows)
+		summary=_("Checked stock for {0}: {1} {2} on hand").format(
+			item["name"], display_value(totals.get("actual_qty", 0)), item["stock_uom"]
 		),
 		trace=Trace(
 			doctype="Bin",

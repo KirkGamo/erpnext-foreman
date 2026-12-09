@@ -47,7 +47,7 @@ def _columns(raw: list[Any]) -> list[dict[str, Any]]:
 def run_report(tool_input: RunReportInput, ctx: ToolContext) -> ToolResult:
 	report = resolve_report(tool_input.report)
 	filters = {**_defaults(ctx), **tool_input.filters}
-	with expected_failures(report):
+	with expected_failures(report, report=True):
 		from frappe.desk.query_report import run
 
 		if not frappe.db.exists("Report", report):

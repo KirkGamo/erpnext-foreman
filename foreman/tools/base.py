@@ -61,11 +61,14 @@ def resolve_report(name: str) -> str:
 	return choice
 
 
-def no_permission(label: str) -> ToolError:
+def no_permission(label: str, *, report: bool = False) -> ToolError:
+	what = f"run the {label} report" if report else f"read {label}"
 	return ToolError(
-		f"The user does not have permission to read {label} in ERPNext. Tell them so, and that an "
+		f"The user does not have permission to {what} in ERPNext. Tell them so, and that an "
 		"administrator can grant access if they need it. Do not try to get the same data another way.",
-		summary=_("Could not read {0}: no permission").format(_(label)),
+		summary=(
+			_("Could not run {0}: no permission") if report else _("Could not read {0}: no permission")
+		).format(_(label)),
 	)
 
 
@@ -75,13 +78,13 @@ def require_read(doctype: str) -> None:
 
 
 @contextmanager
-def expected_failures(label: str) -> Iterator[None]:
+def expected_failures(label: str, *, report: bool = False) -> Iterator[None]:
 	"""Turn Frappe's expected errors into results the model can act on (section 1.2, rule 4)."""
 	try:
 		yield
 	except frappe.PermissionError as error:
 		frappe.clear_messages()
-		raise no_permission(label) from error
+		raise no_permission(label, report=report) from error
 	except frappe.DoesNotExistError as error:
 		frappe.clear_messages()
 		raise ToolError(

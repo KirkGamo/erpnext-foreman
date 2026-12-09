@@ -274,7 +274,7 @@ def get_record(tool_input: GetRecordInput, ctx: ToolContext) -> ToolResult:
 			columns = [df.fieldname for df in child_meta.fields if df.in_list_view]
 			columns += [key for key in CHILD_KEYS if child_meta.has_field(key) and key not in columns]
 			tables[table.fieldname] = {
-				"label": table.label,
+				"label": table.label or frappe.unscrub(table.fieldname),
 				"rows": [
 					compact_row({column: row.get(column) for column in columns}) for row in rows[:TABLE_ROWS]
 				],
