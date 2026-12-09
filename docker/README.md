@@ -14,13 +14,17 @@ Run every command below from the repository root in PowerShell. Compose reads `d
 
 ## Configure
 
-Copy the example environment file and add your Anthropic API key. The two passwords default to `admin` and are only applied when the site and database are first created. Those defaults are for a local demo; set your own before sharing or hosting the stack.
+Copy the example environment file and add your Anthropic API key. The Administrator and database passwords default to `admin` and are only applied when the site and database are first created. The demo users' password, `DEMO_USER_PASSWORD`, is applied when the seed creates them. Those defaults are for a local demo; set your own before sharing or hosting the stack.
 
 ```powershell
 Copy-Item docker/.env.example docker/.env
 ```
 
-The stack also starts without `docker/.env`; Foreman then has no API key.
+For the alternative model provider, also set `GEMINI_API_KEY`. Compose passes both keys only to the backend and the two worker services.
+
+The stack also starts without `docker/.env`; Foreman then has no API key. If you keep the env file somewhere else, pass it by path on every command, for example `docker compose --env-file path/to/.env -f docker/compose.yaml up -d --build`; variables the file does not set keep their defaults.
+
+The site is published on 127.0.0.1 only, so other machines on your network cannot reach it.
 
 A variable set in your shell wins over `docker/.env`. If `ANTHROPIC_API_KEY` is already set in the terminal you run Compose from, that key is the one the stack uses.
 
@@ -30,9 +34,9 @@ A variable set in your shell wins over `docker/.env`. If `ANTHROPIC_API_KEY` is 
 docker compose -f docker/compose.yaml up -d --build
 ```
 
-This builds the image, starts MariaDB and Redis, creates the site, then starts the web, realtime and worker services. Expect about three minutes on a machine that already has the base images, longer if Docker has to pull them first. The command returns once the site is ready.
+This builds the image, starts MariaDB and Redis, creates the site, seeds the demo data (see [Demo data](#demo-data)), then starts the web, realtime and worker services. Expect about four minutes, about one of them for the seed, on a machine that already has the base images, longer if Docker has to pull them first. The command returns once the site is ready.
 
-Open http://foreman.localhost:8080 and sign in as `Administrator` with the `ADMIN_PASSWORD` value (default `admin`). The setup wizard and demo data are not part of this stack yet.
+Open http://foreman.localhost:8080 and sign in as `Administrator` with the `ADMIN_PASSWORD` value (default `admin`), or as one of the [demo users](#demo-users).
 
 Check that every service is up:
 
@@ -41,6 +45,57 @@ docker compose -f docker/compose.yaml ps -a
 ```
 
 `configurator` and `create-site` are one-off jobs and should show `Exited (0)`; the rest should be `Up`.
+
+## Demo data
+
+On the first start, `create-site` runs the seed for the fictional company Tasman Ridge Structures Ltd (abbreviation TRS). It completes ERPNext's setup wizard (New Zealand, NZD, the New Zealand chart of accounts, fiscal years from 1 April), sets the site to Pacific/Auckland time, dd-mm-yyyy dates and Monday weeks, and creates:
+
+- GST 15% sales and purchase templates (`NZ GST 15% - TRS`), and the cost centres Fabrication, Construction and Overheads (ERPNext's "Main" is renamed to Overheads, which is the company default)
+- invoice totals to the cent, with no separate rounded total
+- a workshop calendar of weekends (`TRS Workshop Calendar`), used by the company and the workstations
+- the warehouses Raw Steel Yard, Fabrication WIP, Finished Goods and Consumables Store (all ending ` - TRS`)
+- 46 items with lead times: steel sections such as `310UB40`, plate, purlins and girts, fasteners such as `FAS-M20-60`, paint, consumables, fabricated assemblies such as the `PF-18` portal frame, and services
+- workstations, operations and a submitted default BOM for each of the eight assemblies
+- 8 suppliers and 8 customers with addresses, contacts, payment terms, supplier links and supplier prices
+- opening stock dated about six months ago, with some `310UB40` already cut and on the workshop floor
+- four demo users
+
+The seed runs only when the site has no snapshot yet (see below), so later starts skip it. To start without demo data, set `FOREMAN_AUTO_SEED=0` in `docker/.env` before the first start. A failed seed stops the stack like a failed migration; read the reason with `docker compose -f docker/compose.yaml logs create-site`.
+
+### Demo users
+
+Every demo user signs in with the `DEMO_USER_PASSWORD` value from `docker/.env` (see `docker/.env.example` for the default). All four have the Foreman User role.
+
+| User                               | Email                                   | Roles                                                                                                                          |
+| ---------------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Andrew Mackay, managing director   | `andrew.mackay@tasmanridge.example.com` | System Manager and the manager and user roles for accounts, selling, buying, stock, items, manufacturing, projects and quality |
+| Kiri Hemara, project manager       | `kiri.hemara@tasmanridge.example.com`   | Projects Manager, Projects User, Sales User, Purchase User, Stock User, Manufacturing User                                     |
+| Priya Sharma, purchasing officer   | `priya.sharma@tasmanridge.example.com`  | Purchase Manager, Purchase User, Purchase Master Manager, Stock User, Item Manager                                             |
+| Sione Tupou, shop floor supervisor | `sione.tupou@tasmanridge.example.com`   | Manufacturing User, Stock User only; the Accounts, Selling, Buying and CRM modules are hidden                                  |
+
+### Seeding by hand
+
+The seed is safe to run again: it creates only what is missing and says "Nothing to do" when everything is in place.
+
+```powershell
+docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-seed
+```
+
+`bench --site foreman.localhost execute foreman.demo.seed.run` does the same. Add `--snapshot` to `foreman-seed` to take a fresh snapshot even when nothing changed.
+
+A site that already has a snapshot does not seed again on `up`, so seed steps added by a later change only run when you run `foreman-seed` by hand (it then takes a new snapshot).
+
+### Resetting to the seeded state
+
+After a seed that changed something, the seed saves a database snapshot to `sites/foreman.localhost/private/foreman-snapshot/seeded.sql.gz`, with a list of the tables it holds beside it, on the `sites` volume, so it survives restarts and rebuilds. To throw away everything done since, for example before a rehearsal:
+
+```powershell
+docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-reset
+```
+
+It shows how old the snapshot is (and warns when it is more than seven days old, because the story dates such as overdue invoices drift), then asks for confirmation; add `--yes` to skip the question, which non-interactive runs (`exec -T`, scripts) need. It restores the snapshot, empties any table created after it, then migrates in case the code changed since the snapshot was taken. This takes about 30 seconds; if the code has not changed, `foreman-reset --skip-migrate` takes about 15 seconds. Everyone is signed out; sign in again afterwards.
+
+The reset replaces the whole database, so it only runs on a site that `create-site` marked as the demo site (`foreman_demo_site` in its site config) and that has the Tasman Ridge company. If a reset is interrupted, run it again: it starts from the snapshot each time.
 
 ## After changing the code
 
@@ -100,7 +155,7 @@ docker compose -f docker/compose.yaml up -d
 
 ## Full reset
 
-This deletes the site, the database and the logs. The next `up` creates a fresh site.
+This deletes the site, the database, the seed snapshot and the logs. The next `up` creates a fresh site and seeds it again. To get back to the seeded state without rebuilding the site, use `foreman-reset` instead (see [Resetting to the seeded state](#resetting-to-the-seeded-state)).
 
 ```powershell
 docker compose -f docker/compose.yaml down -v
