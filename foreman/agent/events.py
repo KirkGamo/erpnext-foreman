@@ -1,0 +1,97 @@
+"""Realtime events pushed to the panel (docs/contracts.md section 4).
+
+Builds event payloads only. Publishing them belongs to the Frappe side, so this module stays
+importable without Frappe.
+"""
+
+from datetime import UTC, datetime
+from typing import Any, Final
+
+EVENT_NAME: Final = "foreman_event"
+EVENT_VERSION: Final = 1
+
+TURN_STARTED: Final = "turn_started"
+TEXT_DELTA: Final = "text_delta"
+TURN_COMPLETED: Final = "turn_completed"
+
+EVENT_TYPES: Final = frozenset({TURN_STARTED, TEXT_DELTA, TURN_COMPLETED})
+
+ENVELOPE_KEYS: Final = ("v", "session", "turn", "seq", "type")
+
+
+def iso_utc(moment: datetime) -> str:
+	"""Format a time as ISO 8601 in UTC with millisecond precision, e.g. `2026-12-10T03:14:00.000Z`."""
+	if moment.tzinfo is None:
+		raise ValueError("moment must be timezone-aware")
+	return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def empty_usage() -> dict[str, int]:
+	return {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
+
+
+class TurnEvents:
+	"""Numbers the events of one turn and wraps each in the contract envelope.
+
+	`seq` starts at 1 and rises by 1 for every event built, so a client can spot a gap.
+	"""
+
+	def __init__(self, session: str, turn: str) -> None:
+		if not session or not turn:
+			raise ValueError("session and turn are required")
+		self.session = session
+		self.turn = turn
+		self.last_seq = 0
+
+	def build(self, event_type: str, **fields: Any) -> dict[str, Any]:
+		if event_type not in EVENT_TYPES:
+			raise ValueError(f"unknown event type: {event_type}")
+		clash = set(fields) & set(ENVELOPE_KEYS)
+		if clash:
+			raise ValueError(f"fields overwrite the envelope: {sorted(clash)}")
+		self.last_seq += 1
+		return {
+			"v": EVENT_VERSION,
+			"session": self.session,
+			"turn": self.turn,
+			"seq": self.last_seq,
+			"type": event_type,
+			**fields,
+		}
+
+	def turn_started(
+		self,
+		*,
+		client_ref: str,
+		user_text: str,
+		page: dict[str, Any] | None,
+		started_at: datetime,
+		server_now: datetime,
+	) -> dict[str, Any]:
+		return self.build(
+			TURN_STARTED,
+			client_ref=client_ref,
+			user_text=user_text,
+			page=page,
+			started_at=iso_utc(started_at),
+			server_now=iso_utc(server_now),
+		)
+
+	def text_delta(self, text: str) -> dict[str, Any]:
+		return self.build(TEXT_DELTA, text=text)
+
+	def turn_completed(
+		self,
+		*,
+		text: str,
+		ended_at: datetime,
+		refs: list[dict[str, Any]] | None = None,
+		usage: dict[str, int] | None = None,
+	) -> dict[str, Any]:
+		return self.build(
+			TURN_COMPLETED,
+			text=text,
+			refs=refs or [],
+			usage=usage or empty_usage(),
+			ended_at=iso_utc(ended_at),
+		)
