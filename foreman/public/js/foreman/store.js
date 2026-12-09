@@ -166,9 +166,8 @@ export function retry(turn) {
 // Send again a message that never reached the server.
 export function resend(turn) {
 	if (turns.is_busy(state)) return;
-	const index = state.turns.indexOf(turn);
-	if (index !== -1) state.turns.splice(index, 1);
-	send(turn.user_text);
+	const args = turns.start_resend(state, turn, { now: Date.now() });
+	if (args) post_message(turn, args);
 }
 
 export function stop() {

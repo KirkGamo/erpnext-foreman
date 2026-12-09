@@ -124,6 +124,17 @@ export function start_retry(state, turn, { client_ref, now }) {
 	return { retry_of: turn.retry_of, client_ref };
 }
 
+// Send again a message that never got an answer from the server. The client_ref stays the same,
+// so if the first request did arrive, the server returns the turn it already started.
+export function start_resend(state, turn, { now }) {
+	if (!turn || turn.status !== "rejected" || !turn.error?.resend) return null;
+	Object.assign(turn, { status: "sending", error: null, last_event_at: now });
+	state.composer_error = null;
+	const args = { text: turn.user_text, client_ref: turn.client_ref };
+	if (turn.page) args.page = JSON.stringify(turn.page);
+	return args;
+}
+
 export function can_retry(turn) {
 	return Boolean(turn && turn.status === "failed" && turn.turn && turn.error?.retryable);
 }

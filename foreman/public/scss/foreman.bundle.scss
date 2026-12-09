@@ -388,11 +388,8 @@ $fm-wide-min: 1200px;
 	margin-top: 12px;
 }
 
-.fm-md p,
-.fm-md ul,
-.fm-md ol,
-.fm-md pre,
-.fm-md blockquote {
+// Desk's own margins are cleared without outranking the spacing rule below.
+.fm-md :where(p, ul, ol, pre, blockquote, table) {
 	margin: 0;
 }
 

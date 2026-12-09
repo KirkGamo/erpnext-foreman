@@ -424,6 +424,36 @@ test("a message that never reached the server can be sent again", () => {
 	turns.fail_send(state, turn, "Couldn't send your message. Try again.");
 	assert.equal(turn.status, "rejected");
 	assert.equal(turns.failure_view(turn.error).resend, true);
+	// Sent again with the same client_ref, so the server can recognise a repeat.
+	const args = turns.start_resend(state, turn, { now: 5 });
+	assert.deepEqual(args, { text: "Hi", client_ref: "fm-1" });
+	assert.equal(turn.status, "sending");
+	assert.equal(state.turns.length, 1);
+});
+
+test("activity labels, summaries and filters stay plain strings for text interpolation", () => {
+	const nasty = '<img src=x onerror="alert(1)">';
+	const entries = [
+		{
+			call_id: "a",
+			state: "done",
+			label: `Checking stock for ${nasty}`,
+			summary: `Checked stock for ${nasty}`,
+			trace: {
+				doctype: nasty,
+				filters: [`Item is ${nasty}`],
+				row_count: 1,
+				total_count: null,
+			},
+		},
+		{ call_id: "b", state: "running", label: `Reading ${nasty}` },
+	];
+	assert.equal(collapsed_line(entries).label, `Reading ${nasty}`);
+	assert.equal(collapsed_line(entries.slice(0, 1)).label, `Checked stock for ${nasty}`);
+	const [row] = trace_entries(entries);
+	assert.equal(row.summary, `Checked stock for ${nasty}`);
+	assert.equal(row.record_type, nasty);
+	assert.deepEqual(row.filters, [`Item is ${nasty}`]);
 });
 
 const SESSION_PAYLOAD = {

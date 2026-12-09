@@ -96,6 +96,22 @@ test("a table is named by the line above it and numbers are right-aligned", () =
 	);
 });
 
+test("a real answer: units in headings, decimals, thousands and a code in backticks", () => {
+	const html = render(
+		"You have 90 m of 310UB40 on hand.\n\nItem code `STL-310UB40`.\n\n" +
+			"| Warehouse | Actual Quantity (Metre) | Valuation Rate (NZD) | Stock Value (NZD) |\n" +
+			"|---|---|---|---|\n" +
+			"| Raw Steel Yard - TRS | 78.0 | 147.46 | 11,501.88 |\n"
+	);
+	assert.match(html, /<code>STL-310UB40<\/code>/);
+	assert.match(html, /<th scope="col" class="fm-num">Actual Quantity \(Metre\)<\/th>/);
+	assert.match(html, /<th scope="col" class="fm-num">Stock Value \(NZD\)<\/th>/);
+	assert.match(
+		html,
+		/<td>Raw Steel Yard - TRS<\/td><td class="fm-num">78\.0<\/td><td class="fm-num">147\.46<\/td><td class="fm-num">11,501\.88<\/td>/
+	);
+});
+
 test("explicit column alignment wins over detection", () => {
 	const html = render("| Code | Qty |\n|:--|:--|\n| A | 12 |");
 	assert.match(html, /<td class="is-text">12<\/td>/);
