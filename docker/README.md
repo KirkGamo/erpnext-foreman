@@ -20,7 +20,7 @@ Copy the example environment file and add your Anthropic API key. The Administra
 Copy-Item docker/.env.example docker/.env
 ```
 
-For the alternative model provider, also set `GEMINI_API_KEY`. Compose passes both keys only to the backend and the two worker services.
+For the alternative model provider, also set `GEMINI_API_KEY`. Compose passes both keys only to the backend and to `queue-foreman`, the worker that runs Foreman's turns on their own `foreman` queue so an answer never waits behind ERPNext's long jobs; the other two workers never see them.
 
 The stack also starts without `docker/.env`; Foreman then has no API key. If you keep the env file somewhere else, pass it by path on every command, for example `docker compose --env-file path/to/.env -f docker/compose.yaml up -d --build`; variables the file does not set keep their defaults.
 

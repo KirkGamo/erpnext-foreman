@@ -42,6 +42,8 @@ services:
         # would call the public site name, which does not resolve inside the network.
         bench set-config -g webserver_host "$$WEBSERVER_HOST"
         bench set-config -gp webserver_port "$$WEBSERVER_PORT"
+        # Declares Foreman's own queue, which the queue-foreman worker serves.
+        bench set-config -gp workers '{"foreman": {"timeout": 300}}'
     environment:
       DB_HOST: db
       DB_PORT: "3306"
@@ -177,13 +179,20 @@ services:
     command: ["bench", "worker", "--queue", "short,default"]
     environment:
       <<: *redis-env
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
 
   queue-long:
     <<: [*app, *after-site]
     restart: unless-stopped
     command: ["bench", "worker", "--queue", "long,default,short"]
+    environment:
+      <<: *redis-env
+
+  # Runs Foreman's turns, so a chat answer never waits behind ERPNext's long jobs. Only this worker
+  # and the backend get the model keys.
+  queue-foreman:
+    <<: [*app, *after-site]
+    restart: unless-stopped
+    command: ["bench", "worker", "--queue", "foreman"]
     environment:
       <<: *redis-env
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}

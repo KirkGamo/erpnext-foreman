@@ -1,5 +1,6 @@
 """An in-memory `Store` that keeps the rules of docs/contracts.md section 3 the real one must keep."""
 
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -55,7 +56,9 @@ class MemoryStore:
 		]
 
 	def append_message(self, session_id: str, turn_id: str, message: Message, meta: MessageMeta) -> str:
-		self.messages.append(StoredMessage(session_id, turn_id, message, meta))
+		# Kept as JSON text and read back, as the real store does, so anything lost on the way shows.
+		stored = Message.from_dict(json.loads(json.dumps(message.to_dict())))
+		self.messages.append(StoredMessage(session_id, turn_id, stored, meta))
 		return f"msg_{len(self.messages)}"
 
 	def finish_turn(self, turn_id: str, result: TurnResult) -> bool:

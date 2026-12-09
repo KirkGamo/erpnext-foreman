@@ -54,8 +54,19 @@ def test_states_the_guardrails() -> None:
 		"lacks permission",
 		"New Zealand English",
 		"never send email",
+		"Do not calculate: never add, multiply or subtract figures yourself",
+		"Use the totals the tools return",
+		"Markdown table only when there are several rows",
+		"unit once, in the column heading",
+		"Never write a tool's name (the words joined by underscores)",
 	):
 		assert rule in prompt
+
+
+def test_names_no_tool_the_registry_lacks() -> None:
+	prompt = build_system_prompt(USER).lower()
+	for planned in ("shortages", "project health", "overdue receivables"):
+		assert planned not in prompt
 
 
 def test_holds_nothing_that_changes_during_a_conversation() -> None:

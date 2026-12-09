@@ -23,6 +23,7 @@ from foreman.agent.llm import (
 	ToolResultBlock,
 	Usage,
 )
+from foreman.agent.retry import with_retries
 from foreman.agent.tooling import ToolSchema, canonical_json
 
 DEFAULT_MODEL: Final = "claude-opus-5-5"
@@ -33,10 +34,6 @@ DEFAULT_BASE_URL: Final = "https://api.anthropic.com"
 MAX_OUTPUT_TOKENS: Final = 64_000
 # On a policy decline the API reruns the request on a fallback model it picks for the decline's category.
 FALLBACK_BETA: Final = "server-side-fallback-2026-07-01"
-MAX_RETRIES: Final = 2
-RETRY_BACKOFF_SECONDS: Final = (0.5, 1.0)
-# Waits are cut into slices this long so a Stop press is noticed quickly.
-WAIT_SLICE_SECONDS: Final = 0.25
 
 _STOP_REASONS: Final[dict[str, StopReason]] = {
 	"end_turn": "end_turn",
@@ -130,32 +127,16 @@ class AnthropicClient:
 		# `on_reset` is never needed here: the API never withdraws content it has streamed. A fallback
 		# model taking over mid-reply continues from the partial text, which stays part of the answer.
 		params = self.request_params(system=system, messages=messages, tools=tools)
-		deadline = None if timeout is None else self._monotonic() + timeout
 		forwarded: list[str] = []
-		retries = 0
-		while True:
-			left = None if deadline is None else deadline - self._monotonic()
-			try:
-				return self._stream_once(params, left, forwarded, on_text, should_stop)
-			except (LLMUnavailable, LLMRateLimited) as error:
-				# Text already on the user's screen cannot be taken back, so no retry after it.
-				if forwarded or retries >= MAX_RETRIES:
-					raise
-				wait = getattr(error, "retry_after", None) or RETRY_BACKOFF_SECONDS[retries]
-				if deadline is not None and wait >= deadline - self._monotonic():
-					raise
-				if not self._wait(wait, should_stop):
-					return AssistantTurn("", (), "stopped", Usage(), self.model, None)
-				retries += 1
-
-	def _wait(self, seconds: float, should_stop: Callable[[], bool]) -> bool:
-		"""Sleep in short slices. Returns False when Stop was pressed or the deadline passed meanwhile."""
-		end = self._monotonic() + seconds
-		while (left := end - self._monotonic()) > 0:
-			if should_stop():
-				return False
-			self._sleep(min(WAIT_SLICE_SECONDS, left))
-		return not should_stop()
+		turn = with_retries(
+			lambda left: self._stream_once(params, left, forwarded, on_text, should_stop),
+			timeout=timeout,
+			has_output=lambda: bool(forwarded),
+			should_stop=should_stop,
+			sleep=self._sleep,
+			monotonic=self._monotonic,
+		)
+		return turn or AssistantTurn("", (), "stopped", Usage(), self.model, None)
 
 	def _stream_once(
 		self,

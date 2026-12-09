@@ -115,7 +115,7 @@ The model is always given the whole registry, in registration order. Tools are n
 
 ## 2. LLM client
 
-`foreman/agent/llm.py`. Provider-neutral, so the loop does not know which model is behind it. `AnthropicClient` lives in `foreman/agent/anthropic_client.py`, so the SDK stays out of the neutral module.
+`foreman/agent/llm.py`. Provider-neutral, so the loop does not know which model is behind it. `AnthropicClient` lives in `foreman/agent/anthropic_client.py`, so the SDK stays out of the neutral module. `OpenAICompatibleClient` in `foreman/agent/openai_client.py` speaks the chat-completions protocol over plain `httpx`; a `Provider` profile holds what differs between providers (base URL, default model and effort, accepted `reasoning_effort` values, output limit, schema keywords to strip, refusal reasons, daily quota reset). `GEMINI` is the first profile; `GENERIC` covers any other endpoint, such as a local Ollama server.
 
 ```python
 class LLMClient(Protocol):
@@ -153,14 +153,15 @@ class AssistantTurn:
 
 - **The request prefix never changes within a session.** `system` and `tools` are byte-identical on every call of a session, and earlier messages are never edited, reordered or dropped. Current Claude models bind each reasoning block to everything before it and reject a request whose earlier content has changed; an unchanged prefix is also what makes prompt caching work.
 - **Replay is verbatim.** When an assistant message has `raw`, the client sends it back exactly as the provider returned it, including any reasoning blocks. `blocks` is the neutral form used by the loop, tests and the transcript.
+- **Provider fields live in `raw`.** Anything the neutral form has no place for stays in `raw` as it arrived, in the same order. Gemini puts a thought signature on the first tool call of a reply (`extra_content.google.thought_signature`) and refuses the next request if it does not come back unchanged. It also puts one at message level (`extra_content`) on a text-only reply; that goes back too, and Gemini accepts it. Nothing between the client and the store may drop, rename or reorder fields of `raw`. A client given an assistant message whose `raw` came from another kind of client rebuilds it from `blocks`.
 - **Tool results travel together.** All results for one assistant message go back in a single user message, in the order the calls were made.
 - **Requests are always well formed.** Roles alternate, starting with a user message, and every tool call has its result in the next message. The loop guarantees this by replaying only turns that completed (see 3.3).
 - **Withdrawing text.** If a provider replaces a reply it had started, the client calls `on_reset` and then forwards the replacement through `on_text`. Text passed to `on_text` before a reset is not part of the reply. The Anthropic API never does this: streamed content is never invalidated, and a fallback model that takes over mid-reply continues from the partial text. The contract stays for other providers.
 - **Stop reasons.** The client maps the provider's reason onto the six values above. Anything it does not recognise, including a context-window overflow, is `other`. `stopped` means `should_stop()` returned true and the client closed the stream. Server-side tools are not used, so a paused turn is not expected and maps to `other`.
-- **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`; a request the provider refuses because of its configuration (key, permissions, model name) raises `LLMNotConfigured`, which carries no key or request headers. The client does its own bounded retries first, only before the first text has been forwarded through `on_text`, and only while the wait fits in the time left in `timeout`. It waits in short slices and checks `should_stop` between them.
+- **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`; a request the provider refuses because of its configuration (key, permissions, model name) raises `LLMNotConfigured`, which carries no key or request headers. The client does its own bounded retries first, only before the first text has been forwarded through `on_text`, and only while the wait leaves at least 10 seconds of the time left in `timeout`. It waits in short slices and checks `should_stop` between them, and never waits more than 60 seconds. A rate limit the provider marks as a daily quota (Gemini names the quota hit, such as `GenerateRequestsPerDayPerProjectPerModel-FreeTier`) is not retried: `retry_after` is then the time until the quota resets, midnight Pacific time for Gemini, so the turn ends `rate_limited` at once. A request the provider turns down for a reason retrying will not fix (any other HTTP 400, such as a history it no longer accepts) raises `ProviderError`, which carries the provider's explanation and no key; the loop logs it and the turn ends `internal`. A session whose stored `raw` the provider rejects cannot recover: every later request sends the same history, so the user needs a new conversation.
 - **Output limit.** Clients ask for a generous output limit (about 64,000 tokens with streaming), so a cut-off reply is rare.
-- **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout. `AnthropicClient` asks for summarised thinking so that events keep arriving while the model thinks; the summaries are never shown.
-- Implementations: `AnthropicClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode). A client for OpenAI-compatible endpoints can be added without touching the loop.
+- **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout. `AnthropicClient` asks for summarised thinking so that events keep arriving while the model thinks; the summaries are never shown. Gemini sends nothing while it thinks, so `OpenAICompatibleClient` reads the response on a thread of its own and checks `should_stop` at least every 0.25 seconds; that thread never calls back into the loop.
+- Implementations: `AnthropicClient`, `OpenAICompatibleClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode).
 
 ## 3. Agent loop and storage
 
@@ -211,7 +212,7 @@ class Limits:
 - `append_message` and `finish_turn` commit before they return, so anything an event refers to is already readable by `get_session`.
 - `append_message` stores an assistant message's `raw` exactly as given, keys in the order received, and `load_history` returns it the same way. The store must not sort its keys or re-serialise it in another form.
 - `load_history` returns the messages of **completed** turns only, in order. A turn that failed, was stopped, or is still running contributes nothing. The loop keeps the current turn's own messages in memory and sends them after the history.
-- `finish_turn` records how the turn ended (`TurnResult`: status, answer text, refs, error code, `retryable`, token usage, `ended_at` and the final `activity` entries). It changes a turn only from `Running`, under the session's row lock, and returns whether it did; a turn already marked failed stays failed. When it returns false the loop sends no terminal event, and the `TurnOutcome` it returns has `finished` set to false.
+- `finish_turn` records how the turn ended (`TurnResult`: status, answer text, refs, error code, `retryable`, token usage, `ended_at`, the final `activity` entries, and `retry_after`: for a turn that ended `rate_limited`, the seconds until the provider takes requests again when it said, otherwise None; the Frappe side words the failure from it). It changes a turn only from `Running`, under the session's row lock, and returns whether it did; a turn already marked failed stays failed. When it returns false the loop sends no terminal event, and the `TurnOutcome` it returns has `finished` set to false.
 - `MessageMeta` is the stop reason, model and token usage of a message. `ActionOutcome` is an action id, its status and one line describing what happened. `TurnOutcome` is the `TurnResult` the loop passed to `finish_turn`.
 - Tokens read from the prompt cache do not count towards `max_turn_tokens`; every round resends the history, and counting it again each time would trip the ceiling on ordinary work. The ceiling is checked before each tool round, so a finished answer is never thrown away.
 
@@ -260,7 +261,7 @@ actions since your last reply:
 | Reply cut off (`max_tokens`) | `truncated` | no |
 | Model declined (`refusal`) | `refused` | no |
 | Provider unreachable | `model_unreachable` | yes |
-| Provider rate limit | `rate_limited` | yes |
+| Provider rate limit | `rate_limited` | yes, unless `retry_after` is 3600 seconds or more (a used-up daily quota) |
 | Provider refused the key, its permissions or the model | `not_configured` | no |
 | Unexpected error, stop reason `other`, or a final reply with no visible text | `internal` | yes |
 
@@ -462,11 +463,12 @@ All in module **Foreman**.
 | Field | Type | Default |
 |---|---|---|
 | `enabled` | Check | 1 |
-| `provider` | Select: Anthropic, OpenAI-compatible, Scripted | Anthropic |
-| `model` | Data | `claude-opus-5-5` |
-| `effort` | Select: low, medium, high | medium |
-| `api_key` | Password | empty; falls back to the `ANTHROPIC_API_KEY` environment variable |
-| `base_url` | Data | empty; used by the OpenAI-compatible provider |
+| `provider` | Select: `gemini`, `anthropic`, `openai_compatible`, `scripted` | `gemini` |
+| `model` | Data | empty, meaning the provider's default: `gemini-3.5-flash-lite` for `gemini`, `claude-opus-5-5` for `anthropic`; `openai_compatible` needs one |
+| `effort` | Select: low, medium, high | low |
+| `api_key` | Password | empty; falls back to the `GEMINI_API_KEY` environment variable for `gemini` and `ANTHROPIC_API_KEY` for `anthropic`. Optional for `openai_compatible`; `scripted` needs none |
+| `base_url` | Data | empty; required by `openai_compatible`, and otherwise overrides the provider's own endpoint |
+| `anthropic_fallbacks` | Check | 1; lets the Anthropic API rerun a policy decline on a fallback model |
 | `max_tool_rounds` | Int | 12 |
 | `turn_timeout_seconds` | Int | 90 |
 | `max_turn_tokens` | Int | 500000 |
@@ -477,19 +479,25 @@ All in module **Foreman**.
 
 `effort` offers three levels on purpose; the higher levels some models accept are slower than a chat panel should be.
 
+The provider values are written as they are stored, not in sentence case, because they are identifiers that also appear in site configuration. `scripted` plays recorded replies and calls no model; its script comes from the site config key `foreman_script`. A session pins the provider and the model it resolved when it began.
+
 **Foreman Allowed DocType** (child table): `document_type` (Link to DocType), `allow_create`, `allow_update`, `allow_submit` (Check). A row allows reading.
 
 **Foreman Allowed Report** (child table): `report` (Link to Report).
 
-**Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (Long Text), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count` (completed turns), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
+**Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (permission level 1, so only a System Manager reads it in Desk or through `/api/resource`), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count` (completed turns), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
 
-**Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`.
+**Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`, `last_seq` (Int: the `seq` of the turn's last event, which `get_session` returns once the live snapshot has expired).
 
 **Foreman Chat Message**: what the model is sent. One row per message in the history. `session`, `turn`, `position` (order within the session), `role` (user, assistant), `payload` (JSON: the neutral blocks and, for assistant messages, the provider's raw form), `stop_reason`, `model`, `input_tokens`, `output_tokens`.
 
 **Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
 
 **Foreman Tool Log**: `session`, `turn`, `call_id`, `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
+
+Every field on these five doctypes that holds text a user or the model wrote, or JSON, is of fieldtype Code with the XSS filter off: `system_prompt`, `user_text`, `answer_text`, `page`, `activity`, `refs`, `error_message`, `payload`, `preview`, `error`, `input`, `summary` and `outcome`. Code is stored as the bytes written, so a message's `raw` round-trips exactly, and Desk escapes it on display in the form, list and report views. Long Text, Small Text and JSON fields are shown as HTML in list and report view, so none of these doctypes uses them. "JSON" above describes the content, not the fieldtype. The short Data fields (`title`, `client_ref`, `tool_name` and the like) keep the XSS filter, which sanitises them on save, and Desk escapes Data on display.
+
+Turns run on their own RQ queue, `foreman`, declared under `workers` in the common site config and served by a dedicated worker, so an answer never waits behind ERPNext's long jobs. The job's timeout is the turn timeout plus 45 seconds, below the dead-turn threshold of the turn timeout plus 60 seconds in 5.1.
 
 Foreman Action and Foreman Tool Log together are the audit trail: every read, every proposal, every decision and every write, with who and when. Unexpected errors also go to ERPNext's Error Log.
 

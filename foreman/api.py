@@ -1,13 +1,38 @@
-"""Whitelisted endpoints called by the Foreman panel (docs/contracts.md section 5)."""
+"""Whitelisted endpoints called by the Foreman panel (docs/contracts.md section 5).
 
-from datetime import UTC, datetime
+A user only ever reaches their own sessions and turns: every lookup here filters on the signed-in
+user and answers `not_found` for anything else, so another user's ids cannot even be confirmed.
+"""
+
+from datetime import timedelta
 from typing import Any
 
 import frappe
 from frappe import _
 
-from foreman.access import can_use_foreman
+from foreman.access import can_use_foreman, store_writes
 from foreman.agent import messages
+from foreman.agent.events import iso_utc
+from foreman.codec import dumps, loads
+from foreman.context import system_prompt, user_context
+from foreman.failures import failure_message
+from foreman.realtime import CACHE_GRACE_SECONDS, read_snapshot, request_stop
+from foreman.settings import Config, load_config
+from foreman.starter_prompts import select_prompts
+from foreman.store import ACTION, SESSION, TURN, action_dict
+from foreman.times import from_db, to_db, utcnow
+from foreman.tools.registry import get_registry
+
+# A running turn older than its timeout plus this is dead: its worker is gone (section 5.1).
+DEAD_TURN_GRACE_SECONDS = 60
+# The worker kills a turn's job at its timeout plus this, before the turn can be called dead, so a
+# dead turn never has a live job still writing to it.
+JOB_GRACE_SECONDS = 45
+TURN_QUEUE = "foreman"
+# A send repeated with the same client_ref within this window is the same message, not a new one.
+REPLAY_WINDOW = timedelta(minutes=5)
+TITLE_LENGTH = 80
+MAX_PAGE_LENGTH = 50
 
 
 def _reject(code: str, message: str) -> dict[str, Any]:
@@ -22,54 +47,376 @@ def _require_foreman_user() -> None:
 		)
 
 
-def _new_id(prefix: str) -> str:
-	return f"{prefix}_{frappe.generate_hash(length=16)}"
+def _not_found_session() -> dict[str, Any]:
+	return _reject("not_found", _("That conversation no longer exists. Start a new one."))
+
+
+def _own(doctype: str, name: str | None, fields: list[str], *, for_update: bool = False) -> Any:
+	"""The row if it exists and belongs to the signed-in user, else None."""
+	if not name or not messages.is_token(name):
+		return None
+	row = frappe.db.get_value(doctype, name, ["name", "user", *fields], as_dict=True, for_update=for_update)
+	if not row or row.user != frappe.session.user:
+		return None
+	return row
+
+
+def closed_reason(session: Any, config: Config, fingerprint: str) -> str | None:
+	if (session.provider, session.model, session.tools_fingerprint) != (
+		config.provider,
+		config.model,
+		fingerprint,
+	):
+		return "session_closed"
+	if (session.turn_count or 0) >= config.limits.max_session_turns:
+		return "session_full"
+	return None
+
+
+def _is_dead(started_at: Any, config: Config) -> bool:
+	started = from_db(started_at)
+	limit = timedelta(seconds=config.limits.turn_timeout_seconds + DEAD_TURN_GRACE_SECONDS)
+	return started is None or utcnow() - started > limit
+
+
+def _close_dead_turn(session: str, turn: str, config: Config) -> None:
+	"""Mark a dead running turn failed so it no longer blocks its session. Caller holds the lock.
+
+	A stop is requested as well, in case its job is only late rather than gone: the loop then ends
+	without writing, and `finish_turn` refuses a turn that is no longer Running.
+	"""
+	request_stop(turn, config.limits.turn_timeout_seconds + CACHE_GRACE_SECONDS)
+	now = to_db(utcnow())
+	frappe.db.set_value(
+		TURN,
+		turn,
+		{
+			"status": "Failed",
+			"error_code": "internal",
+			"error_message": failure_message("internal"),
+			"retryable": 1,
+			"ended_at": now,
+		},
+	)
+	frappe.db.set_value(SESSION, session, "running_turn", None)
+
+
+def _messages_in_last_hour(user: str) -> int:
+	"""Turns the user started in the last hour.
+
+	Counted without a lock: two sends from the same user in the same instant can both pass at the
+	limit, so the limit can be exceeded by one. It guards cost, not security, so that is accepted.
+	"""
+	since = to_db(utcnow() - timedelta(hours=1))
+	# A retry supersedes the turn it reruns, so it does not add to the count.
+	return frappe.db.count(TURN, {"user": user, "superseded": 0, "creation": [">", since]})
+
+
+def _replayed(user: str, client_ref: str) -> Any:
+	"""The turn an earlier send with this client_ref started, if the panel sent the same POST again."""
+	since = to_db(utcnow() - REPLAY_WINDOW)
+	rows = frappe.get_all(
+		TURN,
+		filters={"user": user, "client_ref": client_ref, "creation": [">", since]},
+		fields=["name", "session"],
+		order_by="creation desc",
+		limit=1,
+	)
+	return rows[0] if rows else None
+
+
+def _latest_turn(session: str) -> Any:
+	rows = frappe.get_all(
+		TURN,
+		filters={"session": session, "superseded": 0},
+		fields=["name", "status", "error_code", "retryable", "user_text", "page"],
+		order_by="creation desc",
+		limit=1,
+	)
+	return rows[0] if rows else None
 
 
 @frappe.whitelist(methods=["POST"])
 def send_message(
-	text: str | None = None,
 	client_ref: str | None = None,
+	text: str | None = None,
 	session: str | None = None,
 	page: str | dict | None = None,
+	retry_of: str | None = None,
 ) -> dict[str, Any]:
 	"""Accept a message and queue its turn; the answer arrives as `foreman_event` realtime events."""
 	_require_foreman_user()
+	user = frappe.session.user
 
 	if not messages.is_token(client_ref):
 		frappe.throw(_("The panel sent an invalid client reference."), frappe.ValidationError)
+	if replay := _replayed(user, client_ref):
+		return {"ok": True, "session": replay.session, "turn": replay.name}
 
-	text = messages.normalise_text(text)
-	match messages.check_text(text):
-		case messages.EMPTY:
-			return _reject(messages.EMPTY, _("Type a message first."))
-		case messages.TOO_LONG:
+	config = load_config()
+	if not config.enabled:
+		return _reject(
+			"disabled", _("Foreman is turned off. An administrator can turn it on in Foreman Settings.")
+		)
+	if not config.configured:
+		return _reject(
+			"not_configured",
+			_("Foreman isn't set up yet. An administrator needs to set the model key in Foreman Settings."),
+		)
+
+	retried = None
+	if retry_of:
+		retried = _own(TURN, retry_of, ["session", "user_text", "page"])
+		if retried is None:
+			return _reject("not_found", _("That message no longer exists."))
+		session = session or retried.session
+		if session != retried.session:
+			return _reject("not_found", _("That message no longer exists."))
+		text = retried.user_text
+		clean_page = loads(retried.page)
+	else:
+		text = messages.normalise_text(text)
+		match messages.check_text(text):
+			case messages.EMPTY:
+				return _reject(messages.EMPTY, _("Type a message first."))
+			case messages.TOO_LONG:
+				return _reject(
+					messages.TOO_LONG,
+					_("That message is too long. Keep it to {0} characters or fewer.").format(
+						f"{messages.MAX_TEXT_LENGTH:,}"
+					),
+				)
+		clean_page = messages.clean_page(page)
+
+	fingerprint = get_registry().fingerprint()
+	previous_turn = None
+	if session:
+		# The session's row lock serialises this with a finishing turn and with another send.
+		row = _own(
+			SESSION,
+			session,
+			["provider", "model", "tools_fingerprint", "turn_count", "running_turn"],
+			for_update=True,
+		)
+		if row is None:
+			return _not_found_session()
+		reason = closed_reason(row, config, fingerprint)
+		if reason == "session_closed":
 			return _reject(
-				messages.TOO_LONG,
-				_("That message is too long. Keep it to {0} characters or fewer.").format(
-					f"{messages.MAX_TEXT_LENGTH:,}"
+				"session_closed",
+				_(
+					"Foreman's settings have changed since this conversation began. Start a new one to continue."
 				),
 			)
+		if reason == "session_full":
+			return _reject(
+				"session_full",
+				_(
+					"This conversation has reached its limit of {0} answers. Start a new one to continue."
+				).format(config.limits.max_session_turns),
+			)
+		if row.running_turn:
+			running = frappe.db.get_value(TURN, row.running_turn, ["status", "started_at"], as_dict=True)
+			if running and running.status == "Running":
+				if not _is_dead(running.started_at, config):
+					return _reject(
+						"busy",
+						_("Foreman is still working on your last message. Wait for it, or press Stop."),
+					)
+				with store_writes():
+					_close_dead_turn(session, row.running_turn, config)
+		latest = _latest_turn(session)
+		if retried is not None:
+			if (
+				latest is None
+				or latest.name != retried.name
+				or latest.status != "Failed"
+				or not latest.retryable
+			):
+				return _reject("not_retryable", _("That message can't be retried. Send it again instead."))
+		elif latest is not None and latest.status == "Failed":
+			previous_turn = latest.error_code or "internal"
+	elif retried is not None:
+		return _not_found_session()
 
-	# Sessions are not stored yet, so an unknown id cannot be told apart from a real one; only its
-	# shape is checked. The session doctype will turn this into a lookup that can say `not_found`.
-	# An empty value means no session, as form encoding cannot send a null.
-	if session and not messages.is_token(session):
-		return _reject("not_found", _("That conversation no longer exists. Start a new one."))
+	if retried is None and _messages_in_last_hour(user) >= config.messages_per_hour:
+		return _reject(
+			"hourly_limit",
+			_("You've reached the limit of {0} messages an hour. Wait a little before sending more.").format(
+				config.messages_per_hour
+			),
+		)
 
-	session = session or _new_id("ses")
-	turn = _new_id("turn")
+	now = utcnow()
+	with store_writes():
+		if not session:
+			context = user_context(user)
+			session = (
+				frappe.get_doc(
+					{
+						"doctype": SESSION,
+						"title": " ".join(text.split())[:TITLE_LENGTH],
+						"user": user,
+						"status": "Open",
+						"provider": config.provider,
+						"model": config.model,
+						"system_prompt": system_prompt(context),
+						"tools_fingerprint": fingerprint,
+						"last_message_at": to_db(now),
+					}
+				)
+				.insert(ignore_permissions=True)
+				.name
+			)
+		if retried is not None:
+			frappe.db.set_value(TURN, retried.name, "superseded", 1)
+		turn = (
+			frappe.get_doc(
+				{
+					"doctype": TURN,
+					"session": session,
+					"user": user,
+					"status": "Running",
+					"client_ref": client_ref,
+					"user_text": text,
+					"page": dumps(clean_page) if clean_page else None,
+					"started_at": to_db(now),
+				}
+			)
+			.insert(ignore_permissions=True)
+			.name
+		)
+		frappe.db.set_value(SESSION, session, {"running_turn": turn, "last_message_at": to_db(now)})
+
 	frappe.enqueue(
-		"foreman.jobs.run_echo_turn",
-		queue="long",
-		timeout=300,
+		"foreman.jobs.run_turn_job",
+		queue=TURN_QUEUE,
+		timeout=config.limits.turn_timeout_seconds + JOB_GRACE_SECONDS,
 		# The job must not start before this request's transaction is committed.
 		enqueue_after_commit=True,
 		session=session,
 		turn=turn,
-		client_ref=client_ref,
-		user_text=text,
-		page=messages.clean_page(page),
-		started_at=datetime.now(UTC).isoformat(),
+		previous_turn=previous_turn,
 	)
 	return {"ok": True, "session": session, "turn": turn}
+
+
+@frappe.whitelist(methods=["POST"])
+def stop_turn(turn: str | None = None) -> dict[str, Any]:
+	_require_foreman_user()
+	row = _own(TURN, turn, ["status"])
+	if row is None:
+		return _reject("not_found", _("That message no longer exists."))
+	if row.status == "Running":
+		config = load_config()
+		request_stop(row.name, config.limits.turn_timeout_seconds + CACHE_GRACE_SECONDS)
+	return {"ok": True, "turn": row.name}
+
+
+def _turn_payload(row: Any, config: Config) -> dict[str, Any]:
+	status = row.status.lower()
+	text = row.answer_text or ""
+	activity = loads(row.activity, []) or []
+	error = None
+	last_seq = row.last_seq or 0
+	if row.status == "Running":
+		if _is_dead(row.started_at, config):
+			# Closed for real by the next send_message; shown as failed now so the panel moves on.
+			status = "failed"
+			error = {"code": "internal", "message": failure_message("internal"), "retryable": True}
+		snapshot = read_snapshot(row.name)
+		if snapshot:
+			text, activity, last_seq = snapshot["text"], snapshot["activity"], snapshot["last_seq"]
+	elif row.status == "Failed":
+		error = {
+			"code": row.error_code or "internal",
+			"message": row.error_message or failure_message(row.error_code),
+			"retryable": bool(row.retryable),
+		}
+	started_at, ended_at = from_db(row.started_at), from_db(row.ended_at)
+	return {
+		"turn": row.name,
+		"status": status,
+		"started_at": iso_utc(started_at) if started_at else None,
+		"ended_at": iso_utc(ended_at) if ended_at else None,
+		"user_text": row.user_text,
+		"page": loads(row.page),
+		"activity": activity,
+		"text": text,
+		"refs": loads(row.refs, []) or [],
+		"error": error,
+		"last_seq": last_seq,
+	}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_session(session: str | None = None) -> dict[str, Any]:
+	_require_foreman_user()
+	row = _own(SESSION, session, ["title", "status", "provider", "model", "tools_fingerprint", "turn_count"])
+	if row is None:
+		return _not_found_session()
+	config = load_config()
+	turns = frappe.get_all(
+		TURN,
+		filters={"session": row.name, "superseded": 0},
+		fields=[
+			"name",
+			"status",
+			"started_at",
+			"ended_at",
+			"user_text",
+			"page",
+			"activity",
+			"answer_text",
+			"refs",
+			"error_code",
+			"error_message",
+			"retryable",
+			"last_seq",
+		],
+		order_by="creation asc",
+	)
+	actions = [
+		action_dict(doc)
+		for doc in frappe.get_all(
+			ACTION, filters={"session": row.name}, fields=["*"], order_by="creation asc"
+		)
+	]
+	return {
+		"ok": True,
+		"server_now": iso_utc(utcnow()),
+		"session": {
+			"session": row.name,
+			"title": row.title,
+			"status": (row.status or "Open").lower(),
+			"closed_reason": closed_reason(row, config, get_registry().fingerprint()),
+		},
+		"turns": [_turn_payload(turn, config) for turn in turns],
+		"actions": actions,
+	}
+
+
+@frappe.whitelist(methods=["GET"])
+def list_sessions(start: int = 0, page_length: int = 20) -> dict[str, Any]:
+	_require_foreman_user()
+	rows = frappe.get_all(
+		SESSION,
+		filters={"user": frappe.session.user},
+		fields=["name", "title", "last_message_at"],
+		order_by="last_message_at desc",
+		limit_start=max(0, start),
+		limit_page_length=min(max(1, page_length), MAX_PAGE_LENGTH),
+	)
+	sessions = []
+	for row in rows:
+		last = from_db(row.last_message_at)
+		sessions.append(
+			{"session": row.name, "title": row.title, "last_message_at": iso_utc(last) if last else None}
+		)
+	return {"ok": True, "sessions": sessions}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_starter_prompts(page: str | dict | None = None) -> dict[str, Any]:
+	_require_foreman_user()
+	return {"ok": True, "prompts": select_prompts(frappe.get_roles(), messages.clean_page(page))}

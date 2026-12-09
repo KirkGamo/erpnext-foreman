@@ -1,0 +1,272 @@
+"""The loop's `Store` on Frappe (docs/contracts.md section 3).
+
+Only Foreman's own code writes these doctypes, so this module sets aside doctype permissions for
+them alone (section 7). Every method that records something the panel can see commits before it
+returns: an event never refers to a row `get_session` cannot read yet, and a worker that dies
+leaves a turn still marked Running, which the dead-turn rule closes later.
+"""
+
+from datetime import datetime
+from typing import Any
+
+import frappe
+
+from foreman.access import store_writes
+from foreman.agent.events import iso_utc
+from foreman.agent.llm import Message
+from foreman.agent.loop import ActionOutcome, MessageMeta, ToolLogEntry, TurnResult
+from foreman.codec import decode_message, dumps, encode_message, loads
+from foreman.failures import failure_message
+from foreman.realtime import TurnLive, stop_requested
+from foreman.times import from_db, to_db, utcnow
+
+SESSION = "Foreman Chat Session"
+TURN = "Foreman Chat Turn"
+MESSAGE = "Foreman Chat Message"
+ACTION = "Foreman Action"
+TOOL_LOG = "Foreman Tool Log"
+
+# Doctype option to wire value (section "Conventions": sentence case on the doctype, snake case on
+# the wire).
+ACTION_STATUS = {
+	"Pending": "pending",
+	"Executed": "executed",
+	"Discarded": "discarded",
+	"Expired": "expired",
+	"Failed": "failed",
+	"Draft discarded": "draft_discarded",
+}
+REPORTED_STATUSES = ("Executed", "Discarded", "Failed", "Draft discarded", "Expired")
+
+
+def completed_turns(session_id: str) -> list[str]:
+	return frappe.get_all(
+		TURN,
+		filters={"session": session_id, "status": "Completed", "superseded": 0},
+		order_by="started_at asc",
+		pluck="name",
+	)
+
+
+def action_status(status: str, expires_at: datetime | None, now: datetime | None = None) -> str:
+	"""A pending action past its expiry is expired whenever it is read (section 4.1)."""
+	if status == "Pending" and expires_at is not None and expires_at <= (now or utcnow()):
+		return "expired"
+	return ACTION_STATUS.get(status, status.lower().replace(" ", "_"))
+
+
+def action_dict(doc: Any) -> dict[str, Any]:
+	"""A Foreman Action row in the shape of section 4.1."""
+	preview = loads(doc.preview, {}) or {}
+	expires_at = from_db(doc.expires_at)
+	decided_at = from_db(doc.decided_at)
+	status = action_status(doc.status, expires_at)
+	result = None
+	if doc.result_doctype and doc.result_name:
+		result = {
+			"doctype": doc.result_doctype,
+			"name": doc.result_name,
+			"title": None,
+			"status": None,
+			"indicator": None,
+		}
+	return {
+		**preview,
+		"id": doc.name,
+		"turn": doc.turn,
+		"call_id": doc.call_id,
+		"status": status,
+		"kind": (doc.kind or preview.get("kind") or "").lower() or None,
+		"doctype": doc.reference_doctype or preview.get("doctype"),
+		"expires_at": iso_utc(expires_at) if expires_at else None,
+		"decided_at": iso_utc(decided_at) if decided_at else None,
+		"doc": result,
+		"message": doc.error if status == "failed" else None,
+	}
+
+
+def _outcome_line(row: Any) -> str:
+	"""How the context block tells the model what became of a proposal. Not translated: the model
+	reads it, not the user."""
+	target = f"{row.result_doctype} {row.result_name}" if row.result_name else row.reference_doctype
+	match row.status:
+		case "Executed":
+			verb = {"Update": "updated", "Submit": "submitted"}.get(row.kind, "created")
+			suffix = "" if row.kind == "Submit" else " as a draft"
+			return f"approved: {verb} {target}{suffix}"
+		case "Discarded":
+			return "discarded by the user"
+		case "Expired":
+			return "expired before the user decided"
+		case "Failed":
+			return f"failed: {row.error or 'the document no longer matched the proposal'}"
+		case "Draft discarded":
+			return f"approved, then the user deleted the draft {target}"
+	return row.status.lower()
+
+
+class FrappeStore:
+	def __init__(self, live: TurnLive) -> None:
+		self.live = live
+
+	def load_history(self, session_id: str) -> list[Message]:
+		turns = completed_turns(session_id)
+		if not turns:
+			return []
+		payloads = frappe.get_all(
+			MESSAGE,
+			filters={"session": session_id, "turn": ["in", turns]},
+			order_by="position asc",
+			pluck="payload",
+		)
+		return [decode_message(payload) for payload in payloads]
+
+	def append_message(self, session_id: str, turn_id: str, message: Message, meta: MessageMeta) -> str:
+		last = frappe.get_all(
+			MESSAGE, filters={"session": session_id}, order_by="position desc", limit=1, pluck="position"
+		)
+		with store_writes():
+			doc = frappe.get_doc(
+				{
+					"doctype": MESSAGE,
+					"session": session_id,
+					"turn": turn_id,
+					"position": (last[0] if last else 0) + 1,
+					"role": message.role,
+					"payload": encode_message(message),
+					"stop_reason": meta.stop_reason,
+					"model": meta.model,
+					"input_tokens": meta.usage.input_tokens,
+					"output_tokens": meta.usage.output_tokens,
+				}
+			).insert(ignore_permissions=True)
+		frappe.db.commit()
+		return doc.name
+
+	def finish_turn(self, turn_id: str, result: TurnResult) -> bool:
+		session_id = frappe.db.get_value(TURN, turn_id, "session")
+		if not session_id:
+			return False
+		# The session's row lock serialises this with `send_message` and the dead-turn rule.
+		session = frappe.db.get_value(
+			SESSION,
+			session_id,
+			[
+				"running_turn",
+				"turn_count",
+				"input_tokens",
+				"output_tokens",
+				"cache_read_tokens",
+				"cache_write_tokens",
+			],
+			as_dict=True,
+			for_update=True,
+		)
+		status = frappe.db.get_value(TURN, turn_id, "status", for_update=True)
+		if status != "Running":
+			frappe.db.commit()
+			return False
+		completed = result.status == "completed"
+		# The terminal event is worded by the emitter, which sees only the event.
+		self.live.retry_after = result.retry_after
+		frappe.db.set_value(
+			TURN,
+			turn_id,
+			{
+				"status": "Completed" if completed else "Failed",
+				"answer_text": result.text,
+				"activity": dumps(list(result.activity)),
+				"refs": dumps(list(result.refs)),
+				"error_code": result.error_code,
+				"error_message": None
+				if completed
+				else failure_message(result.error_code, result.retry_after),
+				"retryable": int(result.retryable),
+				"ended_at": to_db(result.ended_at),
+				"input_tokens": result.usage.input_tokens,
+				"output_tokens": result.usage.output_tokens,
+				# The terminal event goes out next, with the following number.
+				"last_seq": self.live.snapshot["last_seq"] + 1,
+			},
+		)
+		usage = result.usage
+		updates: dict[str, Any] = {
+			"last_message_at": to_db(result.ended_at),
+			"input_tokens": (session.input_tokens or 0) + usage.input_tokens,
+			"output_tokens": (session.output_tokens or 0) + usage.output_tokens,
+			"cache_read_tokens": (session.cache_read_tokens or 0) + usage.cache_read_tokens,
+			"cache_write_tokens": (session.cache_write_tokens or 0) + usage.cache_write_tokens,
+		}
+		if session.running_turn == turn_id:
+			updates["running_turn"] = None
+		if completed:
+			updates["turn_count"] = (session.turn_count or 0) + 1
+		frappe.db.set_value(SESSION, session_id, updates)
+		frappe.db.commit()
+		return True
+
+	def take_action_outcomes(self, session_id: str, turn_id: str) -> list[ActionOutcome]:
+		rows = frappe.get_all(
+			ACTION,
+			filters={"session": session_id},
+			fields=[
+				"name",
+				"status",
+				"kind",
+				"expires_at",
+				"reported_in_turn",
+				"reference_doctype",
+				"result_doctype",
+				"result_name",
+				"error",
+			],
+			order_by="creation asc",
+		)
+		if not rows:
+			return []
+		completed = set(completed_turns(session_id))
+		now = utcnow()
+		outcomes = []
+		for row in rows:
+			if row.status == "Pending":
+				expires_at = from_db(row.expires_at)
+				if expires_at is None or expires_at > now:
+					continue
+				frappe.db.set_value(ACTION, row.name, "status", "Expired")
+				row.status = "Expired"
+			if row.status not in REPORTED_STATUSES or row.reported_in_turn in completed:
+				continue
+			frappe.db.set_value(ACTION, row.name, "reported_in_turn", turn_id)
+			outcomes.append(ActionOutcome(row.name, ACTION_STATUS[row.status], _outcome_line(row)))
+		frappe.db.commit()
+		return outcomes
+
+	def log_tool_call(self, entry: ToolLogEntry) -> None:
+		with store_writes():
+			frappe.get_doc(
+				{
+					"doctype": TOOL_LOG,
+					"session": entry.session_id,
+					"turn": entry.turn_id,
+					"call_id": entry.call_id,
+					"user": entry.user,
+					"tool_name": entry.tool_name,
+					"input": dumps(entry.input),
+					"summary": entry.summary,
+					"outcome": entry.outcome,
+					"row_count": entry.row_count,
+					"is_error": int(entry.is_error),
+					"duration_ms": entry.duration_ms,
+				}
+			).insert(ignore_permissions=True)
+		frappe.db.commit()
+
+	def log_error(self, title: str, detail: str) -> None:
+		frappe.log_error(title=title[:140], message=detail)
+		frappe.db.commit()
+
+	def is_stop_requested(self, turn_id: str) -> bool:
+		return stop_requested(turn_id)
+
+	def get_action(self, action_id: str) -> dict[str, Any]:
+		return action_dict(frappe.get_doc(ACTION, action_id))

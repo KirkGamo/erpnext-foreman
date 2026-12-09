@@ -8,9 +8,10 @@ requires-python = ">=3.14,<3.15"
 readme = "README.md"
 dynamic = ["version"]
 # frappe and erpnext are installed and managed by bench; their versions are declared below.
-# pydantic and tzdata match the pins in Frappe v16, so bench resolves them to the versions it already has.
+# httpx, pydantic and tzdata match the pins in Frappe v16, so bench resolves them to the versions it already has.
 dependencies = [
     "anthropic~=2.18.0",
+    "httpx~=0.28.1",
     "pydantic~=2.12.5",
     "tzdata~=2026.5",
 ]
@@ -56,4 +57,6 @@ exclude = ["*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# tests/live calls real providers; it runs only when named, e.g. `pytest tests/live`.
+norecursedirs = [".*", "*.egg", "build", "dist", "node_modules", "venv", "live"]
 pythonpath = ["."]
