@@ -26,3 +26,6 @@ class Emitter:
 
 	def turn_completed(self, **fields: Any) -> None:
 		self.publish(self.events.turn_completed(**fields))
+
+	def turn_failed(self, **fields: Any) -> None:
+		self.publish(self.events.turn_failed(**fields))

@@ -74,6 +74,28 @@ def test_turn_completed_defaults_to_no_refs_and_zero_usage() -> None:
 	assert event["ended_at"] == "2026-12-10T03:14:00.000Z"
 
 
+def test_turn_failed_carries_the_contract_fields() -> None:
+	turn = make_turn()
+	turn.text_delta("hello ")
+	event = turn.turn_failed(
+		code="internal",
+		message="Foreman hit an unexpected error and stopped. Try again.",
+		retryable=True,
+		text="hello ",
+		ended_at=STARTED,
+	)
+	fields = {key: value for key, value in event.items() if key not in events.ENVELOPE_KEYS}
+	assert event["type"] == "turn_failed"
+	assert event["seq"] == 2
+	assert fields == {
+		"code": "internal",
+		"message": "Foreman hit an unexpected error and stopped. Try again.",
+		"retryable": True,
+		"text": "hello ",
+		"ended_at": "2026-12-10T03:14:00.000Z",
+	}
+
+
 def test_unknown_event_type_is_refused_without_using_a_seq() -> None:
 	turn = make_turn()
 	with pytest.raises(ValueError):

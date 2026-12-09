@@ -13,8 +13,9 @@ EVENT_VERSION: Final = 1
 TURN_STARTED: Final = "turn_started"
 TEXT_DELTA: Final = "text_delta"
 TURN_COMPLETED: Final = "turn_completed"
+TURN_FAILED: Final = "turn_failed"
 
-EVENT_TYPES: Final = frozenset({TURN_STARTED, TEXT_DELTA, TURN_COMPLETED})
+EVENT_TYPES: Final = frozenset({TURN_STARTED, TEXT_DELTA, TURN_COMPLETED, TURN_FAILED})
 
 ENVELOPE_KEYS: Final = ("v", "session", "turn", "seq", "type")
 
@@ -93,5 +94,24 @@ class TurnEvents:
 			text=text,
 			refs=refs or [],
 			usage=usage or empty_usage(),
+			ended_at=iso_utc(ended_at),
+		)
+
+	def turn_failed(
+		self,
+		*,
+		code: str,
+		message: str,
+		retryable: bool,
+		text: str,
+		ended_at: datetime,
+	) -> dict[str, Any]:
+		"""`text` is what the panel keeps of the streamed answer; `message` is ready to show."""
+		return self.build(
+			TURN_FAILED,
+			code=code,
+			message=message,
+			retryable=retryable,
+			text=text,
 			ended_at=iso_utc(ended_at),
 		)

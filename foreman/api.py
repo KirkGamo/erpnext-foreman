@@ -36,7 +36,7 @@ def send_message(
 	"""Accept a message and queue its turn; the answer arrives as `foreman_event` realtime events."""
 	_require_foreman_user()
 
-	if not messages.is_valid_client_ref(client_ref):
+	if not messages.is_token(client_ref):
 		frappe.throw(_("The panel sent an invalid client reference."), frappe.ValidationError)
 
 	text = messages.normalise_text(text)
@@ -46,7 +46,7 @@ def send_message(
 		case messages.TOO_LONG:
 			return _reject(
 				messages.TOO_LONG,
-				_("That message is too long. Keep it under {0} characters.").format(
+				_("That message is too long. Keep it to {0} characters or fewer.").format(
 					f"{messages.MAX_TEXT_LENGTH:,}"
 				),
 			)

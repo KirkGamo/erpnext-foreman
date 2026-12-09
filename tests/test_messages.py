@@ -1,16 +1,22 @@
+import json
+
 import pytest
 
-from foreman.agent.echo import chunk_text
+from foreman.agent.echo import MAX_CHUNKS, chunk_text
 from foreman.agent.messages import (
 	EMPTY,
 	MAX_PAGE_VALUE_LENGTH,
 	MAX_TEXT_LENGTH,
+	MAX_TOKEN_LENGTH,
 	TOO_LONG,
 	check_text,
 	clean_page,
-	is_valid_client_ref,
+	is_token,
 	normalise_text,
 )
+
+PAGE_FIELDS = ("view", "doctype", "docname", "route")
+NOT_STRINGS = [["form"], {"view": "form"}, 7, None]
 
 
 @pytest.mark.parametrize("raw", [None, "", "   ", "\n\t ", 42])
@@ -35,14 +41,14 @@ def test_inner_line_breaks_are_kept() -> None:
 	assert normalise_text("  first line\nsecond line \n") == "first line\nsecond line"
 
 
-@pytest.mark.parametrize("ref", ["c1", "fm-1734000000000-k3j2", "a" * 64])
-def test_valid_client_refs(ref: str) -> None:
-	assert is_valid_client_ref(ref)
+@pytest.mark.parametrize("value", ["c1", "fm-1734000000000-k3j2", "ses_0123abcd", "a" * MAX_TOKEN_LENGTH])
+def test_valid_tokens(value: str) -> None:
+	assert is_token(value)
 
 
-@pytest.mark.parametrize("ref", [None, "", "a" * 65, "has space", "line\nbreak", 7])
-def test_invalid_client_refs(ref: object) -> None:
-	assert not is_valid_client_ref(ref)
+@pytest.mark.parametrize("value", [None, "", "a" * (MAX_TOKEN_LENGTH + 1), "has space", "line\nbreak", 7])
+def test_invalid_tokens(value: object) -> None:
+	assert not is_token(value)
 
 
 def test_page_keeps_only_page_context_fields() -> None:
@@ -50,23 +56,23 @@ def test_page_keeps_only_page_context_fields() -> None:
 		"view": "form",
 		"doctype": "Project",
 		"docname": "PROJ-0003",
-		"route": "/app/project/PROJ-0003",
+		"route": "/desk/project/PROJ-0003",
 		"secret": "x",
 	}
 	assert clean_page(page) == {
 		"view": "form",
 		"doctype": "Project",
 		"docname": "PROJ-0003",
-		"route": "/app/project/PROJ-0003",
+		"route": "/desk/project/PROJ-0003",
 	}
 
 
 def test_page_accepts_json() -> None:
-	assert clean_page('{"view": "list", "doctype": "Item", "route": "/app/item"}') == {
+	assert clean_page('{"view": "list", "doctype": "Item", "route": "/desk/item"}') == {
 		"view": "list",
 		"doctype": "Item",
 		"docname": None,
-		"route": "/app/item",
+		"route": "/desk/item",
 	}
 
 
@@ -78,6 +84,23 @@ def test_unusable_page_is_none(page: object) -> None:
 def test_unknown_view_becomes_other_and_long_values_are_cut() -> None:
 	cleaned = clean_page({"view": "<script>", "doctype": "D" * 1000, "docname": 3})
 	assert cleaned == {"view": "other", "doctype": "D" * MAX_PAGE_VALUE_LENGTH, "docname": None, "route": ""}
+
+
+@pytest.mark.parametrize("field", PAGE_FIELDS)
+@pytest.mark.parametrize("value", NOT_STRINGS, ids=["list", "dict", "int", "none"])
+def test_non_string_values_never_raise(field: str, value: object) -> None:
+	page = {"view": "form", "doctype": "Project", "docname": "PROJ-0003", "route": "/desk/project/PROJ-0003"}
+	page[field] = value
+	expected = {
+		"view": "form",
+		"doctype": "Project",
+		"docname": "PROJ-0003",
+		"route": "/desk/project/PROJ-0003",
+	}
+	expected[field] = {"view": "other", "route": ""}.get(field)
+	assert clean_page(page) == expected
+	# The endpoint receives the page as JSON.
+	assert clean_page(json.dumps(page)) == expected
 
 
 def test_chunks_join_back_to_the_text() -> None:
@@ -101,6 +124,21 @@ def test_empty_text_has_no_chunks() -> None:
 	assert chunk_text("") == []
 
 
-def test_chunk_size_must_be_positive() -> None:
+def test_long_text_is_capped_and_the_last_chunk_takes_the_rest() -> None:
+	text = " ".join(f"w{i}" for i in range(500))
+	chunks = chunk_text(text)
+	assert len(chunks) == MAX_CHUNKS
+	assert chunks[0] == "w0 w1 "
+	assert chunks[-1].startswith("w78 ") and chunks[-1].endswith("w499")
+	assert "".join(chunks) == text
+
+
+def test_text_at_the_cap_is_not_merged() -> None:
+	text = " ".join(f"w{i}" for i in range(MAX_CHUNKS * 2))
+	assert chunk_text(text)[-1] == f"w{MAX_CHUNKS * 2 - 2} w{MAX_CHUNKS * 2 - 1}"
+
+
+@pytest.mark.parametrize("kwargs", [{"words_per_chunk": 0}, {"max_chunks": 0}])
+def test_chunk_limits_must_be_positive(kwargs: dict) -> None:
 	with pytest.raises(ValueError):
-		chunk_text("a", words_per_chunk=0)
+		chunk_text("a", **kwargs)

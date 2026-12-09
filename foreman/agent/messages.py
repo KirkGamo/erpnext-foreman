@@ -4,7 +4,7 @@ import json
 from typing import Any, Final
 
 MAX_TEXT_LENGTH: Final = 4000
-MAX_CLIENT_REF_LENGTH: Final = 64
+MAX_TOKEN_LENGTH: Final = 64
 MAX_PAGE_VALUE_LENGTH: Final = 240
 
 PAGE_VIEWS: Final = frozenset({"form", "list", "workspace", "other"})
@@ -27,16 +27,11 @@ def check_text(text: str) -> str | None:
 	return None
 
 
-def is_valid_client_ref(client_ref: object) -> bool:
-	"""A client reference is a short printable token the panel generated; it is echoed back verbatim."""
-	return is_token(client_ref)
-
-
 def is_token(value: object) -> bool:
-	"""A short printable identifier with no whitespace, as used for client references and session ids."""
+	"""A short printable identifier with no whitespace, such as a client reference or a session id."""
 	return (
 		isinstance(value, str)
-		and 0 < len(value) <= MAX_CLIENT_REF_LENGTH
+		and 0 < len(value) <= MAX_TOKEN_LENGTH
 		and value.isprintable()
 		and not any(ch.isspace() for ch in value)
 	)
@@ -45,7 +40,8 @@ def is_token(value: object) -> bool:
 def clean_page(page: object) -> dict[str, Any] | None:
 	"""Reduce a page context (a dict or its JSON) to the PageContext fields, or None if it is unusable.
 
-	The page comes from the browser, so only known keys survive and every value is a bounded string.
+	The page comes from the browser, so only known keys survive, `view` is one of the known views,
+	and every other value is a bounded string or None.
 	"""
 	if isinstance(page, str):
 		if not page.strip():
@@ -65,7 +61,7 @@ def clean_page(page: object) -> dict[str, Any] | None:
 
 	view = page.get("view")
 	return {
-		"view": view if view in PAGE_VIEWS else "other",
+		"view": view if isinstance(view, str) and view in PAGE_VIEWS else "other",
 		"doctype": text("doctype"),
 		"docname": text("docname"),
 		"route": text("route") or "",
