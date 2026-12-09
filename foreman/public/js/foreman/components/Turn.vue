@@ -16,6 +16,16 @@
 			:streaming="open"
 			:id_prefix="id_prefix"
 		/>
+		<ProposalDocket
+			v-for="action in turn.actions"
+			:key="action.id"
+			:action="action"
+			:request="requests[action.id] || null"
+			:error="errors[action.id] || null"
+			:clock_offset="clock_offset"
+			@decide="(decision) => $emit('decide', decision)"
+			@change="$emit('change')"
+		/>
 		<TurnNotice
 			v-if="turn.error"
 			:error="turn.error"
@@ -31,18 +41,23 @@
 import { is_open_turn, is_quiet } from "../turns.js";
 import ActivityLine from "./ActivityLine.vue";
 import AnswerText from "./Answer.vue";
+import ProposalDocket from "./Docket.vue";
 import TurnNotice from "./TurnNotice.vue";
 
 export default {
 	name: "ConversationTurn",
-	components: { ActivityLine, AnswerText, TurnNotice },
+	components: { ActivityLine, AnswerText, ProposalDocket, TurnNotice },
 	props: {
 		turn: { type: Object, required: true },
 		now: { type: Number, required: true },
 		busy: { type: Boolean, default: false },
 		latest: { type: Boolean, default: false },
+		// Decisions on their way and refusals, by action id (turns.js), and the server clock offset.
+		requests: { type: Object, default: () => ({}) },
+		errors: { type: Object, default: () => ({}) },
+		clock_offset: { type: Number, default: 0 },
 	},
-	emits: ["retry", "resend"],
+	emits: ["retry", "resend", "decide", "change"],
 	computed: {
 		open() {
 			return is_open_turn(this.turn);

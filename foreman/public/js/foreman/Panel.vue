@@ -29,10 +29,15 @@
 				:configured="configured"
 				:now="ui.now"
 				:busy="busy"
+				:requests="state.action_requests"
+				:errors="state.action_errors"
+				:clock_offset="state.clock_offset"
 				@prompt="send_prompt"
 				@retry="retry_turn"
 				@resend="resend_turn"
 				@jumped="focus_input"
+				@decide="decide"
+				@change="focus_input"
 			/>
 			<div class="sr-only" role="status">{{ spoken }}</div>
 			<ClosedNotice
@@ -200,6 +205,21 @@ export default {
 			store.resend(turn);
 			this.$refs.list.to_bottom();
 			this.focus_input();
+		},
+		// Sign-off moves focus to the receipt (Docket.vue); a discarded docket becomes a line, so
+		// focus goes back to the composer.
+		decide({ id, kind }) {
+			const calls = {
+				confirm: store.confirm_action,
+				discard: store.discard_action,
+				discard_draft: store.discard_draft,
+			};
+			const pending = calls[kind] && calls[kind](id);
+			if (pending && kind !== "confirm") {
+				pending.then((done) => {
+					if (done) this.focus_input();
+				});
+			}
 		},
 		start_new() {
 			store.new_conversation();

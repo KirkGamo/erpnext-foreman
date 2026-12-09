@@ -25,8 +25,13 @@
 					:now="now"
 					:busy="busy"
 					:latest="index === turns.length - 1"
+					:requests="requests"
+					:errors="errors"
+					:clock_offset="clock_offset"
 					@retry="(t) => $emit('retry', t)"
 					@resend="(t) => $emit('resend', t)"
+					@decide="(decision) => $emit('decide', decision)"
+					@change="$emit('change')"
 				/>
 			</div>
 		</div>
@@ -53,8 +58,11 @@ export default {
 		configured: { type: Boolean, default: true },
 		now: { type: Number, required: true },
 		busy: { type: Boolean, default: false },
+		requests: { type: Object, default: () => ({}) },
+		errors: { type: Object, default: () => ({}) },
+		clock_offset: { type: Number, default: 0 },
 	},
-	emits: ["prompt", "retry", "resend", "jumped"],
+	emits: ["prompt", "retry", "resend", "jumped", "decide", "change"],
 	data() {
 		return { pinned: true };
 	},
