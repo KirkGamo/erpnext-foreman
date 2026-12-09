@@ -16,6 +16,8 @@ from foreman.demo.records import ensure, update_doc, update_single
 from foreman.demo.runner import Tally
 
 LOGO = "/assets/foreman/images/tasman-ridge-wordmark.svg"
+# The mark alone, square, for the favicon and the splash screen.
+MARK = "/assets/foreman/images/tasman-ridge-mark.svg"
 APP_NAME = "Tasman Ridge"
 WORKSPACE = "Tasman Ridge"
 MODULE = "Foreman"
@@ -42,7 +44,7 @@ def set_branding(ctx: SeedContext, tally: Tally) -> None:
 	update_single(
 		tally,
 		"Website Settings",
-		{"app_name": APP_NAME, "app_logo": LOGO, "splash_image": LOGO, "favicon": LOGO},
+		{"app_name": APP_NAME, "app_logo": LOGO, "splash_image": MARK, "favicon": MARK},
 	)
 	ensure(
 		tally,
@@ -105,11 +107,23 @@ def number_cards(ctx: SeedContext) -> list[tuple[str, dict]]:
 		),
 		(
 			"Items below reorder level",
-			{"type": "Custom", "method": f"{CARDS_MODULE}.items_below_reorder", "color": "Yellow"},
+			# Frappe shows a custom card to a user who is not a System Manager only if they can
+			# read its document type.
+			{
+				"type": "Custom",
+				"method": f"{CARDS_MODULE}.items_below_reorder",
+				"document_type": "Bin",
+				"color": "Yellow",
+			},
 		),
 		(
 			"Projects at risk",
-			{"type": "Custom", "method": f"{CARDS_MODULE}.projects_at_risk", "color": "Red"},
+			{
+				"type": "Custom",
+				"method": f"{CARDS_MODULE}.projects_at_risk",
+				"document_type": "Project",
+				"color": "Red",
+			},
 		),
 	]
 
@@ -167,14 +181,11 @@ SHORTCUTS = [
 def create_home_workspace(ctx: SeedContext, tally: Tally) -> None:
 	cards = []
 	for label, values in number_cards(ctx):
-		cards.append(
-			ensure(
-				tally,
-				"Number Card",
-				{"label": label},
-				{"label": label, "is_public": 1, "module": MODULE, **values},
-			)
-		)
+		values = {"label": label, "is_public": 1, "module": MODULE, **values}
+		card = ensure(tally, "Number Card", {"label": label}, values)
+		# A card from an earlier seed takes the current definition.
+		update_doc(tally, "Number Card", card, values)
+		cards.append(card)
 	chart_names = []
 	for name, values in charts(ctx):
 		chart_names.append(
