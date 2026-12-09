@@ -11,11 +11,18 @@ EVENT_NAME: Final = "foreman_event"
 EVENT_VERSION: Final = 1
 
 TURN_STARTED: Final = "turn_started"
+ACTIVITY: Final = "activity"
 TEXT_DELTA: Final = "text_delta"
+TEXT_RESET: Final = "text_reset"
+ACTION_PROPOSED: Final = "action_proposed"
 TURN_COMPLETED: Final = "turn_completed"
 TURN_FAILED: Final = "turn_failed"
 
-EVENT_TYPES: Final = frozenset({TURN_STARTED, TEXT_DELTA, TURN_COMPLETED, TURN_FAILED})
+EVENT_TYPES: Final = frozenset(
+	{TURN_STARTED, ACTIVITY, TEXT_DELTA, TEXT_RESET, ACTION_PROPOSED, TURN_COMPLETED, TURN_FAILED}
+)
+
+ACTIVITY_STATES: Final = frozenset({"running", "done", "error"})
 
 ENVELOPE_KEYS: Final = ("v", "session", "turn", "seq", "type")
 
@@ -78,8 +85,44 @@ class TurnEvents:
 			server_now=iso_utc(server_now),
 		)
 
+	def activity(
+		self,
+		*,
+		call_id: str,
+		state: str,
+		label: str,
+		summary: str | None = None,
+		trace: dict[str, Any] | None = None,
+		refs: list[dict[str, Any]] | None = None,
+	) -> dict[str, Any]:
+		"""A tool started (`running`) or finished (`done` or `error`).
+
+		`summary`, `trace` and `refs` belong to a finished tool only, so a running entry leaves them out.
+		"""
+		if state not in ACTIVITY_STATES:
+			raise ValueError(f"unknown activity state: {state}")
+		if state == "running":
+			return self.build(ACTIVITY, call_id=call_id, state=state, label=label)
+		return self.build(
+			ACTIVITY,
+			call_id=call_id,
+			state=state,
+			label=label,
+			summary=summary or "",
+			trace=trace,
+			refs=refs or [],
+		)
+
 	def text_delta(self, text: str) -> dict[str, Any]:
 		return self.build(TEXT_DELTA, text=text)
+
+	def text_reset(self, text: str) -> dict[str, Any]:
+		"""`text` replaces the answer shown so far: the text of the earlier rounds, often empty."""
+		return self.build(TEXT_RESET, text=text)
+
+	def action_proposed(self, action: dict[str, Any]) -> dict[str, Any]:
+		"""`action` is the docket in the shape of docs/contracts.md section 4.1."""
+		return self.build(ACTION_PROPOSED, action=action)
 
 	def turn_completed(
 		self,

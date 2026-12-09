@@ -115,7 +115,7 @@ The model is always given the whole registry, in registration order. Tools are n
 
 ## 2. LLM client
 
-`foreman/agent/llm.py`. Provider-neutral, so the loop does not know which model is behind it.
+`foreman/agent/llm.py`. Provider-neutral, so the loop does not know which model is behind it. `AnthropicClient` lives in `foreman/agent/anthropic_client.py`, so the SDK stays out of the neutral module.
 
 ```python
 class LLMClient(Protocol):
@@ -128,6 +128,7 @@ class LLMClient(Protocol):
         on_text: Callable[[str], None],
         on_reset: Callable[[], None],
         should_stop: Callable[[], bool],
+        timeout: float | None = None,  # seconds left before the turn's deadline
     ) -> AssistantTurn: ...
 
 @dataclass(frozen=True)
@@ -146,7 +147,7 @@ class AssistantTurn:
     raw: JsonValue                             # stored and replayed verbatim on later calls
 ```
 
-`ToolResultBlock` is `(call_id, content: JsonValue, is_error: bool)`.
+`ToolResultBlock` is `(call_id, content: JsonValue, is_error: bool)`. The client raises `LLMUnavailable`, `LLMRateLimited` or `LLMNotConfigured` (see 2.1).
 
 ### 2.1 Rules
 
@@ -154,11 +155,11 @@ class AssistantTurn:
 - **Replay is verbatim.** When an assistant message has `raw`, the client sends it back exactly as the provider returned it, including any reasoning blocks. `blocks` is the neutral form used by the loop, tests and the transcript.
 - **Tool results travel together.** All results for one assistant message go back in a single user message, in the order the calls were made.
 - **Requests are always well formed.** Roles alternate, starting with a user message, and every tool call has its result in the next message. The loop guarantees this by replaying only turns that completed (see 3.3).
-- **Withdrawing text.** If the provider replaces a reply it had started (for example a fallback model taking over after a refusal mid-stream), the client calls `on_reset` and then forwards the replacement through `on_text`. Text passed to `on_text` before a reset is not part of the reply.
+- **Withdrawing text.** If a provider replaces a reply it had started, the client calls `on_reset` and then forwards the replacement through `on_text`. Text passed to `on_text` before a reset is not part of the reply. The Anthropic API never does this: streamed content is never invalidated, and a fallback model that takes over mid-reply continues from the partial text. The contract stays for other providers.
 - **Stop reasons.** The client maps the provider's reason onto the six values above. Anything it does not recognise, including a context-window overflow, is `other`. `stopped` means `should_stop()` returned true and the client closed the stream. Server-side tools are not used, so a paused turn is not expected and maps to `other`.
-- **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`. The client does its own bounded retries first, and never retries after text has been forwarded through `on_text`.
+- **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`; a request the provider refuses because of its configuration (key, permissions, model name) raises `LLMNotConfigured`, which carries no key or request headers. The client does its own bounded retries first, only before the first text has been forwarded through `on_text`, and only while the wait fits in the time left in `timeout`. It waits in short slices and checks `should_stop` between them.
 - **Output limit.** Clients ask for a generous output limit (about 64,000 tokens with streaming), so a cut-off reply is rare.
-- **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout.
+- **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout. `AnthropicClient` asks for summarised thinking so that events keep arriving while the model thinks; the summaries are never shown.
 - Implementations: `AnthropicClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode). A client for OpenAI-compatible endpoints can be added without touching the loop.
 
 ## 3. Agent loop and storage
@@ -180,32 +181,39 @@ def run_turn(
     emit: Callable[[Event], None],
     limits: Limits,
     clock: Callable[[], datetime],
+    client_ref: str = "",                # echoed in `turn_started`
+    started_at: datetime | None = None,  # when the turn was accepted; the deadline runs from it
+    previous_turn: str | None = None,    # failure code of the session's latest turn, if it did not complete and this is not its retry
 ) -> TurnOutcome
 ```
+
+`run_turn` never raises. Every failure ends the turn as described in 3.3.
 
 ```python
 class Store(Protocol):
     def load_history(self, session_id: str) -> list[Message]
     def append_message(self, session_id: str, turn_id: str, message: Message, meta: MessageMeta) -> str
-    def finish_turn(self, turn_id: str, result: TurnResult) -> None
+    def finish_turn(self, turn_id: str, result: TurnResult) -> bool
     def take_action_outcomes(self, session_id: str, turn_id: str) -> list[ActionOutcome]
     def log_tool_call(self, entry: ToolLogEntry) -> None
     def log_error(self, title: str, detail: str) -> None
     def is_stop_requested(self, turn_id: str) -> bool
+    def get_action(self, action_id: str) -> dict      # the action in the shape of 4.1, for `action_proposed`
 
 @dataclass(frozen=True)
 class Limits:
     max_tool_rounds: int = 12
     turn_timeout_seconds: int = 90
-    max_turn_tokens: int = 500_000     # output plus uncached input, summed over the rounds of one turn
+    max_turn_tokens: int = 500_000     # input plus cache write plus output, summed over the rounds of one turn
     max_session_turns: int = 40        # completed turns
 ```
 
 - `append_message` and `finish_turn` commit before they return, so anything an event refers to is already readable by `get_session`.
+- `append_message` stores an assistant message's `raw` exactly as given, keys in the order received, and `load_history` returns it the same way. The store must not sort its keys or re-serialise it in another form.
 - `load_history` returns the messages of **completed** turns only, in order. A turn that failed, was stopped, or is still running contributes nothing. The loop keeps the current turn's own messages in memory and sends them after the history.
-- `finish_turn` records how the turn ended: status, answer text, refs, error code and token usage (`TurnResult`). It changes a turn only from `Running`, under the session's row lock; a turn already marked failed stays failed.
+- `finish_turn` records how the turn ended (`TurnResult`: status, answer text, refs, error code, `retryable`, token usage, `ended_at` and the final `activity` entries). It changes a turn only from `Running`, under the session's row lock, and returns whether it did; a turn already marked failed stays failed. When it returns false the loop sends no terminal event, and the `TurnOutcome` it returns has `finished` set to false.
 - `MessageMeta` is the stop reason, model and token usage of a message. `ActionOutcome` is an action id, its status and one line describing what happened. `TurnOutcome` is the `TurnResult` the loop passed to `finish_turn`.
-- Tokens read from the prompt cache do not count towards `max_turn_tokens`; every round resends the history, and counting it again each time would trip the ceiling on ordinary work.
+- Tokens read from the prompt cache do not count towards `max_turn_tokens`; every round resends the history, and counting it again each time would trip the ceiling on ordinary work. The ceiling is checked before each tool round, so a finished answer is never thrown away.
 
 ### 3.1 The system prompt
 
@@ -239,23 +247,25 @@ actions since your last reply:
 3. Check the stop reason **before** running any tool. Tools run only when it is `tool_use`.
 4. For each tool call, in order: emit `activity` (running), run the tool, log it, emit `activity` (done or error). If a result carries `action_id`, emit `action_proposed`.
 5. Append the assistant message, then one user message holding all tool results. Repeat from step 2 while the model asks for tools and the limits allow.
-6. On `end_turn`, append the assistant message and emit `turn_completed`.
+6. On `end_turn` with visible text, append the assistant message and emit `turn_completed`.
 
 **Ending early.** Only a turn that reaches step 6 becomes part of the conversation the model sees. Every other ending is a failed turn:
 
 | Ends with | Code | `retryable` |
 |---|---|---|
 | User pressed Stop | `stopped` | no |
-| Deadline passed | `timeout` | no |
+| Deadline passed, including a provider timeout at or past the deadline | `timeout` | no |
 | Round limit reached | `tool_limit` | no |
 | Token ceiling reached | `token_limit` | no |
 | Reply cut off (`max_tokens`) | `truncated` | no |
 | Model declined (`refusal`) | `refused` | no |
 | Provider unreachable | `model_unreachable` | yes |
 | Provider rate limit | `rate_limited` | yes |
-| Unexpected error, or stop reason `other` | `internal` | yes |
+| Provider refused the key, its permissions or the model | `not_configured` | no |
+| Unexpected error, stop reason `other`, or a final reply with no visible text | `internal` | yes |
 
 - The loop calls `Store.finish_turn` with the failure and emits `turn_failed`. It runs no tool from a reply that did not end in `tool_use`.
+- An assistant message without content is never stored or sent: the API rejects it, and one in the history would make every later request in the session fail. That is why an empty final reply ends as `internal`.
 - The failed turn's messages stay in the database for the audit trail but are never sent to the model again, because `load_history` skips them. A failed turn is always the newest one, so leaving it out only shortens the tail of the history: nothing before it changes, the history still ends with a completed assistant reply, and the session is usable at once.
 - The price is that the model does not remember a stopped or failed turn. The `previous turn` line in the next context block (3.2) tells it so. Text that was streamed before the turn ended stays on the user's screen but is not in the model's history; that is intended.
 - An action proposed during a turn that later failed is still a valid proposal and can be signed off. Its outcome line describes it in full.
@@ -284,7 +294,7 @@ Realtime event name: `foreman_event`, published to the turn's user only, and onl
 | `turn_failed` | `code`, `message`, `retryable`, `text`, `ended_at` | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty for `refused` |
 | `action_updated` | `action` (see 4.1) | An action was executed, discarded, failed, or had its draft discarded |
 
-`turn_failed.code` is one of the codes in 3.3, or `not_configured`. `message` is ready to show to the user. `retryable` is as listed in 3.3.
+`turn_failed.code` is one of the codes in 3.3, which include `not_configured`. `message` is ready to show to the user. `retryable` is as listed in 3.3.
 
 **Ordering and recovery**
 
