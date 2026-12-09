@@ -18,7 +18,10 @@
   "decided_by",
   "result_doctype",
   "result_name",
+  "result_creation",
   "result_modified",
+  "draft_discarded_at",
+  "draft_discarded_by",
   "reported_in_turn",
   "error",
   "payload_section",
@@ -89,7 +92,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "Pending\nExecuted\nDiscarded\nExpired\nFailed\nDraft discarded",
+   "options": "Pending\nExecuted\nDiscarded\nExpired\nFailed\nDraft discarded\nSuperseded",
    "search_index": 1
   },
   {
@@ -115,16 +118,33 @@
    "options": "DocType"
   },
   {
+   "description": "Text, not a link: the record stays when the draft is deleted later.",
    "fieldname": "result_name",
-   "fieldtype": "Dynamic Link",
-   "label": "Result record",
-   "options": "result_doctype"
+   "fieldtype": "Data",
+   "label": "Result record"
+  },
+  {
+   "description": "When the created record was created; a different time means its name now belongs to another document.",
+   "fieldname": "result_creation",
+   "fieldtype": "Datetime",
+   "label": "Result created at"
   },
   {
    "description": "When the created record was last modified as Foreman created it; a draft changed since is not deleted.",
    "fieldname": "result_modified",
    "fieldtype": "Datetime",
    "label": "Result modified at"
+  },
+  {
+   "fieldname": "draft_discarded_at",
+   "fieldtype": "Datetime",
+   "label": "Draft discarded at"
+  },
+  {
+   "fieldname": "draft_discarded_by",
+   "fieldtype": "Link",
+   "label": "Draft discarded by",
+   "options": "User"
   },
   {
    "fieldname": "reported_in_turn",
@@ -167,7 +187,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-12 09:00:00.000000",
+ "modified": "2026-12-14 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Action",

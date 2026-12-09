@@ -272,6 +272,7 @@ def send_message(
 			)
 		if retried is not None:
 			frappe.db.set_value(TURN, retried.name, "superseded", 1)
+			writes.supersede_pending(session, retried.name)
 		turn = (
 			frappe.get_doc(
 				{
@@ -424,51 +425,40 @@ def get_starter_prompts(page: str | dict | None = None) -> dict[str, Any]:
 	return {"ok": True, "prompts": select_prompts(frappe.get_roles(), messages.clean_page(page))}
 
 
-# ---------------------------------------------------------------------------------------------
-# Signing off a proposal (section 5.1: confirm_action, discard_action, discard_draft)
+def _locked(name: str) -> Any:
+	"""The action row under its row lock. A locking read sees the latest committed row, not the
+	transaction's earlier snapshot, so every answer below is built from what is true now."""
+	return frappe.db.get_value(ACTION, name, "*", as_dict=True, for_update=True)
 
-ACTION_FIELDS = [
-	"session",
-	"turn",
-	"call_id",
-	"status",
-	"kind",
-	"tool_name",
-	"reference_doctype",
-	"expires_at",
-	"decided_at",
-	"decided_by",
-	"result_doctype",
-	"result_name",
-	"result_modified",
-	"error",
-	"payload",
-	"payload_hash",
-	"preview",
-]
+
+def _own_action(action: str | None) -> Any:
+	"""The signed-in user's action, locked. The lock serialises two decisions on the same action,
+	and a decision with the expiry sweep: the second waits, then finds the first one's outcome."""
+	if not action or not messages.is_token(action):
+		return None
+	row = _locked(action)
+	if not row or row.user != frappe.session.user:
+		return None
+	return row
+
+
+def _transition(row: Any, expected: str, values: dict[str, Any]) -> Any:
+	"""Move the action from `expected` to a new status, and return the row as it now is. The caller
+	holds the row lock and has checked the status, so the move cannot race another one."""
+	if row.status != expected:
+		raise RuntimeError(f"action {row.name} is {row.status}, not {expected}")
+	with store_writes():
+		frappe.db.set_value(ACTION, row.name, values)
+	return _locked(row.name)
 
 
 def _publish_action(row: Any) -> dict[str, Any]:
 	"""The action as the panel draws it, sent to its user once this request commits."""
-	action = action_dict(frappe.get_doc(ACTION, row.name))
+	action = action_dict(row)
 	frappe.publish_realtime(
 		EVENT_NAME, action_updated(row.session, row.turn, action), user=row.user, after_commit=True
 	)
 	return action
-
-
-def _current(row: Any) -> dict[str, Any]:
-	return action_dict(frappe.get_doc(ACTION, row.name))
-
-
-def _set_action(name: str, values: dict[str, Any]) -> None:
-	with store_writes():
-		frappe.db.set_value(ACTION, name, values)
-
-
-def _own_action(action: str | None) -> Any:
-	# The row lock serialises two sign-offs of the same action: the second waits, then finds it done.
-	return _own(ACTION, action, ACTION_FIELDS, for_update=True)
 
 
 def _action_not_found() -> dict[str, Any]:
@@ -477,18 +467,23 @@ def _action_not_found() -> dict[str, Any]:
 
 def _expired(row: Any) -> dict[str, Any]:
 	if row.status == actions.PENDING:
-		_set_action(row.name, {"status": actions.EXPIRED})
+		row = _transition(row, actions.PENDING, {"status": actions.EXPIRED})
 		action = _publish_action(row)
 	else:
-		action = _current(row)
+		action = action_dict(row)
 	return {
 		**_reject("not_pending", _("This proposal expired. Ask Foreman again for a fresh one.")),
 		"action": action,
 	}
 
 
-def _not_pending(row: Any) -> dict[str, Any]:
-	return {**_reject("not_pending", _("This proposal has already been decided.")), "action": _current(row)}
+def _not_pending(row: Any, refusal: str) -> dict[str, Any]:
+	message = (
+		_("A newer proposal replaced this one, so it can't be signed off.")
+		if refusal == "superseded"
+		else _("This proposal has already been decided.")
+	)
+	return {**_reject("not_pending", message), "action": action_dict(row)}
 
 
 def _session_closed(row: Any) -> bool:
@@ -528,11 +523,11 @@ def confirm_action(action: str | None = None, payload_hash: str | None = None) -
 	match actions.confirm_refusal(row.status, from_db(row.expires_at), now):
 		case "executed":
 			# A second click or a replayed request gets the first result.
-			return {"ok": True, "action": _current(row)}
+			return {"ok": True, "action": action_dict(row)}
 		case "expired":
 			return _expired(row)
-		case "not_pending":
-			return _not_pending(row)
+		case "not_pending" | "superseded" as refusal:
+			return _not_pending(row, refusal)
 	if _session_closed(row):
 		return _reject(
 			"session_closed",
@@ -547,12 +542,16 @@ def confirm_action(action: str | None = None, payload_hash: str | None = None) -
 			doc = writes.execute(row, _tool_context(row, now), get_registry())
 		except writes.Changed as error:
 			failure = str(error)
+		except writes.Denied as error:
+			failure = str(error)
+			code = "no_permission"
 		except writes.Rejected as error:
 			failure = _("ERPNext rejected this {0}: {1}").format(_(row.reference_doctype).lower(), str(error))
 			code = "rejected"
 	if failure is not None:
-		_set_action(
-			row.name,
+		row = _transition(
+			row,
+			actions.PENDING,
 			{
 				"status": actions.FAILED,
 				"error": failure,
@@ -561,15 +560,18 @@ def confirm_action(action: str | None = None, payload_hash: str | None = None) -
 			},
 		)
 		return {**_reject(code, failure), "action": _publish_action(row)}
-	_set_action(
-		row.name,
+	created = frappe.db.get_value(doc.doctype, doc.name, ["creation", "modified"], as_dict=True)
+	row = _transition(
+		row,
+		actions.PENDING,
 		{
 			"status": actions.EXECUTED,
 			"decided_at": to_db(now),
 			"decided_by": frappe.session.user,
 			"result_doctype": doc.doctype,
 			"result_name": doc.name,
-			"result_modified": frappe.db.get_value(doc.doctype, doc.name, "modified"),
+			"result_creation": created.creation,
+			"result_modified": created.modified,
 			"error": None,
 		},
 	)
@@ -586,24 +588,25 @@ def discard_action(action: str | None = None) -> dict[str, Any]:
 	now = utcnow()
 	match actions.discard_refusal(row.status, from_db(row.expires_at), now):
 		case "discarded":
-			return {"ok": True, "action": _current(row)}
+			return {"ok": True, "action": action_dict(row)}
 		case "expired":
 			return _expired(row)
-		case "not_pending":
-			return _not_pending(row)
-	_set_action(
-		row.name,
+		case "not_pending" | "superseded" as refusal:
+			return _not_pending(row, refusal)
+	row = _transition(
+		row,
+		actions.PENDING,
 		{"status": actions.DISCARDED, "decided_at": to_db(now), "decided_by": frappe.session.user},
 	)
 	return {"ok": True, "action": _publish_action(row)}
 
 
-def _draft_refusal_message(code: str) -> str:
-	match code:
+def _draft_refusal_message(reason: str) -> str:
+	match reason:
 		case "not_executed":
 			return _("There is no draft to discard: this proposal was not signed off.")
 		case "gone":
-			return _("The draft no longer exists.")
+			return _("This draft no longer exists.")
 		case "not_draft":
 			return _(
 				"The document is no longer a draft, so Foreman won't delete it. Cancel it in ERPNext if it "
@@ -623,22 +626,43 @@ def _draft_refusal_message(code: str) -> str:
 
 @frappe.whitelist(methods=["POST"])
 def discard_draft(action: str | None = None) -> dict[str, Any]:
-	"""Delete the draft an action created, while it is still the untouched draft Foreman wrote."""
+	"""Delete the draft an action created, while it is still the untouched draft Foreman wrote.
+
+	Refusals: `not_executed` (nothing was created), `gone` (the draft no longer exists, or its name
+	is another document's now), `not_draft` (submitted, changed or someone else's) and
+	`no_permission` (the user may not delete it in ERPNext)."""
 	_require_foreman_user()
 	row = _own_action(action)
 	if row is None:
 		return _action_not_found()
 	if row.status == actions.DRAFT_DISCARDED:
-		return {"ok": True, "action": _current(row)}
-	refusal = actions.draft_refusal(row.status, frappe.session.user, draft_state(row))
-	if refusal is not None:
-		return {**_reject("not_draft", _draft_refusal_message(refusal)), "action": _current(row)}
+		return {"ok": True, "action": action_dict(row)}
+	reason = actions.draft_refusal(row.status, frappe.session.user, draft_state(row))
+	if reason is not None:
+		return {
+			**_reject(actions.DRAFT_REFUSAL_CODES.get(reason, "not_draft"), _draft_refusal_message(reason)),
+			"action": action_dict(row),
+		}
 	try:
 		# Deleted with the user's own delete permission, which ERPNext checks again.
 		frappe.delete_doc(row.result_doctype, row.result_name)
-	except (frappe.PermissionError, frappe.ValidationError) as error:
+	except frappe.PermissionError:
+		frappe.clear_messages()
+		return {
+			**_reject("no_permission", _draft_refusal_message("no_permission")),
+			"action": action_dict(row),
+		}
+	except frappe.ValidationError as error:
 		frappe.clear_messages()
 		message = frappe.utils.strip_html(str(error)) or _("ERPNext refused to delete it.")
-		return {**_reject("not_draft", message), "action": _current(row)}
-	_set_action(row.name, {"status": actions.DRAFT_DISCARDED})
+		return {**_reject("not_draft", message), "action": action_dict(row)}
+	row = _transition(
+		row,
+		actions.EXECUTED,
+		{
+			"status": actions.DRAFT_DISCARDED,
+			"draft_discarded_at": to_db(utcnow()),
+			"draft_discarded_by": frappe.session.user,
+		},
+	)
 	return {"ok": True, "action": _publish_action(row)}
