@@ -33,6 +33,11 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint bash \
 	-v "$(host_path "$OUT"):/out" \
 	"$IMAGE" -c "
 		set -e
+		cd $BENCH/apps/foreman
+		# The app's browser dependencies (DOMPurify), as the image build installs them.
+		if [ -f package.json ]; then
+			yarn install --frozen-lockfile --non-interactive --cache-folder /tmp/yarn-cache > /tmp/yarn.log 2>&1 || { cat /tmp/yarn.log; exit 1; }
+		fi
 		cd $BENCH
 		ln -s $BENCH/assets sites/assets
 		bench build --app foreman > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
@@ -43,6 +48,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint bash \
 		cp assets/frappe/dist/css/desk.bundle.*.css /out/assets/frappe/dist/css/
 		cp assets/frappe/css/fonts/inter/InterVariable*.woff2 /out/assets/frappe/css/fonts/inter/
 		rm -f /out/assets/*/*.map /out/assets/frappe/dist/css/*.map
+		for f in /out/assets/foreman/*; do echo \"\$(basename \$f): \$(wc -c < \$f) bytes, \$(gzip -c \$f | wc -c) gzipped\"; done
 		# Relative font paths, so the page also works opened straight from disk.
 		sed -i 's|url(/assets/frappe/css/fonts/|url(../../css/fonts/|g' /out/assets/frappe/dist/css/desk.bundle.*.css
 		cd /out

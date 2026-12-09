@@ -6,6 +6,7 @@
 // Each scenario is shot in light and dark at 1440, 1024 and 390 pixels wide (SHOT_WIDTHS and
 // SHOT_THEMES override). `extra` is added to the URL hash, for example `answer:expand=3000`.
 // Scenarios replay ten times faster than recorded; SHOT_WAIT_MS is how long each page runs.
+// SHOT_EVAL is a JavaScript expression run in the page before each shot; its value is printed.
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -104,6 +105,16 @@ try {
 				await cdp.send("Page.navigate", { url: "about:blank" });
 				await cdp.send("Page.navigate", { url: `${index}#${hash}` });
 				await sleep(WAIT_MS);
+				if (process.env.SHOT_EVAL) {
+					// An expression run in the page before the shot, for checks and set-up.
+					const { result } = await cdp.send("Runtime.evaluate", {
+						expression: process.env.SHOT_EVAL,
+						awaitPromise: true,
+						returnByValue: true,
+					});
+					console.log(JSON.stringify(result.value));
+					await sleep(500);
+				}
 				const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
 				const tag = extra ? "-" + extra.split("=")[0] : "";
 				const file = join(shots, `${scenario}${tag}-${theme}-${width}.png`);
