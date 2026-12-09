@@ -55,12 +55,20 @@ def test_a_longer_rate_limit_names_the_minutes() -> None:
 	assert "in 5 minutes" in failure_message("rate_limited", 270)
 
 
-@pytest.mark.parametrize("retry_after", [3600, 7 * 3600])
-def test_a_used_up_daily_limit_says_so_without_a_clock_time(retry_after: float) -> None:
+@pytest.mark.parametrize(
+	("retry_after", "wait"),
+	[(3600, "an hour"), (5000, "an hour"), (7 * 3600 + 1000, "7 hours"), (19 * 3600, "19 hours")],
+)
+def test_a_used_up_daily_limit_gives_hours_not_a_clock_time(retry_after: float, wait: str) -> None:
 	text = failure_message("rate_limited", retry_after)
 	assert "Today's free usage limit" in text
-	assert "overnight" in text
-	assert not any(char.isdigit() for char in text)
+	assert f"resets in about {wait};" in text
+	assert "overnight" not in text
+	assert ":" not in text
+
+
+def test_a_stopped_answer_says_it_will_not_be_remembered() -> None:
+	assert "won't remember this answer" in failure_message("stopped")
 
 
 # Starter prompts

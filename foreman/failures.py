@@ -20,7 +20,7 @@ def failure_message(code: str | None, retry_after: float | None = None) -> str:
 		return _rate_limited_message(retry_after)
 	match code:
 		case "stopped":
-			return _("You stopped this answer. Nothing from it was kept in the conversation.")
+			return _("You stopped this answer. Foreman won't remember this answer in the conversation.")
 		case "timeout":
 			return _("Foreman ran out of time before it finished. Try asking for less at once.")
 		case "tool_limit":
@@ -45,10 +45,18 @@ def failure_message(code: str | None, retry_after: float | None = None) -> str:
 
 def _rate_limited_message(retry_after: float | None) -> str:
 	if retry_after is not None and retry_after >= DAILY_LIMIT_SECONDS:
+		# The provider's day ends at midnight Pacific time, which is evening in New Zealand, so the
+		# wait is given in hours rather than as "overnight" or a clock time.
+		hours = round(retry_after / 3600)
+		if hours <= 1:
+			return _(
+				"Today's free usage limit for the model is used up. It resets in about an hour; "
+				"until then an administrator can choose another model in Foreman Settings."
+			)
 		return _(
-			"Today's free usage limit for the model is used up. It resets overnight; "
+			"Today's free usage limit for the model is used up. It resets in about {0} hours; "
 			"until then an administrator can choose another model in Foreman Settings."
-		)
+		).format(hours)
 	if retry_after is not None and retry_after > 90:
 		return _("The model's usage limit was reached. Try again in {0} minutes.").format(
 			math.ceil(retry_after / 60)
