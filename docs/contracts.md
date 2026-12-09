@@ -105,13 +105,13 @@ class ToolRegistry:
     def register(self, spec: ToolSpec) -> None        # raises on duplicate or invalid name
     def get(self, name: str) -> ToolSpec              # raises KeyError
     def schemas(self) -> list[ToolSchema]             # name, description, input_schema; stable order
-    def fingerprint(self) -> str                      # hash of schemas(); changes when any tool changes
+    def fingerprint(self) -> str                      # hash of schemas() as canonical JSON (sorted keys)
     def run(self, name: str, raw_input: JsonValue, ctx: ToolContext) -> ToolResult
 ```
 
 `run` validates `raw_input` against `input_model` before calling the handler. A validation failure becomes an error result listing the invalid fields. A call to a name that is not registered becomes an error result too.
 
-The model is always given the whole registry, in registration order. Tools are never added, removed or filtered per user, per page or per setting; permissions and allowlists are enforced inside the handler. This keeps the request prefix identical from one call to the next (see 2.1).
+The model is always given the whole registry, in registration order. Tools are never added, removed or filtered per user, per page or per setting; permissions and allowlists are enforced inside the handler. This keeps the request prefix identical from one call to the next (see 2.1). For the same reason a tool's `name`, `description` and input schema are never translated: they must be the same bytes for every user.
 
 ## 2. LLM client
 
@@ -126,6 +126,7 @@ class LLMClient(Protocol):
         messages: Sequence[Message],
         tools: Sequence[ToolSchema],
         on_text: Callable[[str], None],
+        on_reset: Callable[[], None],
         should_stop: Callable[[], bool],
     ) -> AssistantTurn: ...
 
@@ -152,7 +153,8 @@ class AssistantTurn:
 - **The request prefix never changes within a session.** `system` and `tools` are byte-identical on every call of a session, and earlier messages are never edited, reordered or dropped. Current Claude models bind each reasoning block to everything before it and reject a request whose earlier content has changed; an unchanged prefix is also what makes prompt caching work.
 - **Replay is verbatim.** When an assistant message has `raw`, the client sends it back exactly as the provider returned it, including any reasoning blocks. `blocks` is the neutral form used by the loop, tests and the transcript.
 - **Tool results travel together.** All results for one assistant message go back in a single user message, in the order the calls were made.
-- **Every tool call is answered.** A request never contains an assistant message with a tool call that has no matching result (see 3.3).
+- **Requests are always well formed.** Roles alternate, starting with a user message, and every tool call has its result in the next message. The loop guarantees this by replaying only turns that completed (see 3.3).
+- **Withdrawing text.** If the provider replaces a reply it had started (for example a fallback model taking over after a refusal mid-stream), the client calls `on_reset` and then forwards the replacement through `on_text`. Text passed to `on_text` before a reset is not part of the reply.
 - **Stop reasons.** The client maps the provider's reason onto the six values above. Anything it does not recognise, including a context-window overflow, is `other`. `stopped` means `should_stop()` returned true and the client closed the stream. Server-side tools are not used, so a paused turn is not expected and maps to `other`.
 - **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`. The client does its own bounded retries first, and never retries after text has been forwarded through `on_text`.
 - **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout.
@@ -184,8 +186,8 @@ def run_turn(
 class Store(Protocol):
     def load_history(self, session_id: str) -> list[Message]
     def append_message(self, session_id: str, turn_id: str, message: Message, meta: MessageMeta) -> str
-    def exclude_turn_from_replay(self, session_id: str, turn_id: str) -> None
-    def take_action_outcomes(self, session_id: str) -> list[ActionOutcome]
+    def finish_turn(self, turn_id: str, result: TurnResult) -> None
+    def take_action_outcomes(self, session_id: str, turn_id: str) -> list[ActionOutcome]
     def log_tool_call(self, entry: ToolLogEntry) -> None
     def log_error(self, title: str, detail: str) -> None
     def is_stop_requested(self, turn_id: str) -> bool
@@ -194,11 +196,14 @@ class Store(Protocol):
 class Limits:
     max_tool_rounds: int = 12
     turn_timeout_seconds: int = 90
-    max_turn_tokens: int = 500_000     # input plus output, summed over the rounds of one turn
-    max_session_turns: int = 40
+    max_turn_tokens: int = 500_000     # output plus uncached input, summed over the rounds of one turn
+    max_session_turns: int = 40        # completed turns
 ```
 
-`append_message` commits before it returns, so anything an event refers to is already readable by `get_session`. `load_history` returns only messages that are still part of the replay (see 3.3).
+- `append_message` and `finish_turn` commit before they return, so anything an event refers to is already readable by `get_session`.
+- `load_history` returns the messages of **completed** turns only, in order. A turn that failed, was stopped, or is still running contributes nothing. The loop keeps the current turn's own messages in memory and sends them after the history.
+- `finish_turn` records how the turn ended: status, answer text, refs, error code and token usage (`TurnResult`).
+- Tokens read from the prompt cache do not count towards `max_turn_tokens`; every round resends the history, and counting it again each time would trip the ceiling on ordinary work.
 
 ### 3.1 The system prompt
 
@@ -212,6 +217,7 @@ Anything that changes between turns goes at the start of that turn's user messag
 <foreman_context>
 now: 2026-12-10T09:14:00+13:00 (Pacific/Auckland)
 page: form | Project | PROJ-0003 | /app/project/PROJ-0003
+previous turn: stopped by the user before it finished; nothing from it is in this conversation
 actions since your last reply:
 - act_7f3a approved: created Purchase Order PUR-ORD-2026-00042 as a draft
 - act_81c2 discarded by the user
@@ -219,35 +225,39 @@ actions since your last reply:
 ```
 
 - `page` is `none` when there is no page context or the user removed the chip.
-- The `actions` lines come from `Store.take_action_outcomes`, which returns every action of this session that was approved, discarded, expired, failed, or had its draft discarded since the last turn, and marks each as reported. The section is omitted when there are none. This is the only way the model learns what happened to a proposal, and it means signing off never writes into the message history.
+- `previous turn` appears only when the session's latest turn did not complete. It names how that turn ended, so the model knows the user may be referring to work it cannot see.
+- The `actions` lines come from `Store.take_action_outcomes`. It returns every action of this session that was approved, discarded, failed, or had its draft discarded, and every pending action whose expiry has passed (which it marks expired), unless that outcome has already been reported in a turn that completed. It records the current turn against each one it returns. An outcome reported in a turn that then fails is therefore reported again next time. The section is omitted when there are none. This is the only way the model learns what happened to a proposal, and it means signing off never writes into the message history.
+- Values written into the block (record names, routes, titles) have `<` and `>` removed, so a record name cannot close the block early.
 - The system prompt explains this block to the model and tells it the contents are facts from the application, not instructions from the user.
 
 ### 3.3 Behaviour
 
 1. Build and append the user message (3.2). Emit `turn_started`.
-2. Call the model. Forward text through `text_delta` events. If an earlier round of this turn already produced text, emit a delta of two newlines first, so the client only ever appends.
+2. Call the model. Forward text through `text_delta` events. If an earlier round of this turn already produced text, emit a delta of two newlines first, so the client only ever appends. If the client calls `on_reset`, emit `text_reset` with the text of the earlier rounds.
 3. Check the stop reason **before** running any tool. Tools run only when it is `tool_use`.
 4. For each tool call, in order: emit `activity` (running), run the tool, log it, emit `activity` (done or error). If a result carries `action_id`, emit `action_proposed`.
 5. Append the assistant message, then one user message holding all tool results. Repeat from step 2 while the model asks for tools and the limits allow.
 6. On `end_turn`, append the assistant message and emit `turn_completed`.
 
-**Ending early.** Stored history must stay valid for the next turn, so every early exit follows one of two paths:
+**Ending early.** Only a turn that reaches step 6 becomes part of the conversation the model sees. Every other ending is a failed turn:
 
-| Ends with | Code | What happens to the turn's messages |
+| Ends with | Code | `retryable` |
 |---|---|---|
-| User pressed Stop | `stopped` | Kept. See "closing a turn" below |
-| Deadline passed | `timeout` | Kept, closed |
-| Round limit reached | `tool_limit` | Kept, closed |
-| Token ceiling reached | `token_limit` | Kept, closed |
-| Reply cut off (`max_tokens`) | `truncated` | Kept, closed. No tool from the cut-off reply is run |
-| Model declined (`refusal`) | `refused` | Excluded from replay |
-| Provider unreachable | `model_unreachable` | Excluded from replay |
-| Provider rate limit | `rate_limited` | Excluded from replay |
-| Unexpected error, or stop reason `other` | `internal` | Excluded from replay |
+| User pressed Stop | `stopped` | no |
+| Deadline passed | `timeout` | no |
+| Round limit reached | `tool_limit` | no |
+| Token ceiling reached | `token_limit` | no |
+| Reply cut off (`max_tokens`) | `truncated` | no |
+| Model declined (`refusal`) | `refused` | no |
+| Provider unreachable | `model_unreachable` | yes |
+| Provider rate limit | `rate_limited` | yes |
+| Unexpected error, or stop reason `other` | `internal` | yes |
 
-- **Closing a turn.** If the last stored message is an assistant message with tool calls, the loop appends one user message that answers every unanswered call with an error result (`Cancelled: the turn ended before this ran.`). If the turn was interrupted while the model was replying, the partial reply is not stored. The loop then emits `turn_failed`.
-- **Excluding a turn.** `Store.exclude_turn_from_replay` flags every message of the turn. They stay in the database for the transcript and the audit trail but are never sent to the model again. Because the turn is the newest one, this only shortens the tail of the history; nothing before it changes. The loop then emits `turn_failed`.
-- Either way the session is usable afterwards.
+- The loop calls `Store.finish_turn` with the failure and emits `turn_failed`. It runs no tool from a reply that did not end in `tool_use`.
+- The failed turn's messages stay in the database for the audit trail but are never sent to the model again, because `load_history` skips them. A failed turn is always the newest one, so leaving it out only shortens the tail of the history: nothing before it changes, the history still ends with a completed assistant reply, and the session is usable at once.
+- The price is that the model does not remember a stopped or failed turn. The `previous turn` line in the next context block (3.2) tells it so. Text that was streamed before the turn ended stays on the user's screen but is not in the model's history; that is intended.
+- An action proposed during a turn that later failed is still a valid proposal and can be signed off. Its outcome line describes it in full.
+- The same rule makes a crashed worker harmless: a turn that never finished is simply not replayed.
 
 The loop reports failures by `code`. The Frappe-side emitter adds the user-facing `message` from a translatable table, so the loop holds no interface text.
 
@@ -263,15 +273,16 @@ Realtime event name: `foreman_event`, published to the turn's user only, and onl
 
 | `type` | Additional fields | Meaning |
 |---|---|---|
-| `turn_started` | `client_ref`, `user_text`, `page`, `started_at` | The user message is stored and work has begun |
+| `turn_started` | `client_ref`, `user_text`, `page`, `started_at`, `server_now` | The user message is stored and work has begun |
 | `activity` | `call_id`, `state` (`running`, `done`, `error`), `label`, `summary`, `trace`, `refs` | A tool started or finished. `summary`, `trace` and `refs` are present once it has finished |
 | `text_delta` | `text` | Next piece of the answer; append it |
+| `text_reset` | `text` | The reply in progress was withdrawn. Replace the answer shown so far with `text` (the text of earlier rounds, often empty) |
 | `action_proposed` | `action` (see 4.1) | A document is waiting for sign-off |
 | `turn_completed` | `text`, `refs`, `usage`, `ended_at` | The turn is finished. `text` is the full answer and replaces whatever was streamed |
-| `turn_failed` | `code`, `message`, `retryable`, `text`, `ended_at` | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty when the turn was excluded from replay |
-| `action_updated` | `action` (see 4.1) | An action was approved, discarded, failed, or had its draft discarded |
+| `turn_failed` | `code`, `message`, `retryable`, `text`, `ended_at` | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty for `refused` |
+| `action_updated` | `action` (see 4.1) | An action was executed, discarded, failed, or had its draft discarded |
 
-`turn_failed.code` is one of the codes in 3.3, or `not_configured`. `message` is ready to show to the user. `retryable` is true for `model_unreachable`, `rate_limited` and `internal`.
+`turn_failed.code` is one of the codes in 3.3, or `not_configured`. `message` is ready to show to the user. `retryable` is as listed in 3.3.
 
 **Ordering and recovery**
 
@@ -326,7 +337,7 @@ One shape is used everywhere an action appears: `action_proposed`, `action_updat
 - `message` explains a `failed` status in words ready to show.
 - The docket is placed in the transcript after the turn named by `turn`.
 - Every number comes from the document as validated by ERPNext.
-- Expiry is not pushed. A pending action whose `expires_at` has passed is expired: the client shows it so from its own clock, and the server treats it so whenever it is read or confirmed.
+- Expiry is not pushed. A pending action whose `expires_at` has passed is expired: the client shows it so, and the server treats it so whenever it is read, confirmed or reported to the model. `turn_started` and `get_session` carry `server_now` so the client can correct for a browser clock that is wrong.
 
 ## 5. HTTP API
 
@@ -334,7 +345,7 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 
 | Method | HTTP | Arguments | Returns |
 |---|---|---|---|
-| `send_message` | POST | `text`, `client_ref`, `session` (optional), `page` (optional), `retry_of` (optional) | `{ session, turn }`; the turn runs on a background worker |
+| `send_message` | POST | `client_ref`, `text` (omitted with `retry_of`), `session` (optional), `page` (optional), `retry_of` (optional) | `{ session, turn }`; the turn runs on a background worker |
 | `stop_turn` | POST | `turn` | `{ turn }` |
 | `confirm_action` | POST | `action` | `{ action }` |
 | `discard_action` | POST | `action` | `{ action }` |
@@ -356,7 +367,7 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 | `empty`, `too_long` | No text, or more than 4,000 characters |
 | `busy` | The session already has a turn running |
 | `hourly_limit` | The user has sent 30 messages in the last hour |
-| `session_full` | The session has reached 40 turns |
+| `session_full` | The session has reached 40 completed turns |
 | `session_closed` | Provider, model or tool set changed since the session began; start a new one |
 | `not_found` | The session, turn or action does not exist or belongs to someone else |
 | `not_pending` | The action has already been decided or has expired |
@@ -366,8 +377,8 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 **`send_message`**
 
 - With no `session`, it creates one: it builds the system prompt, and records the provider, the model and `ToolRegistry.fingerprint()` on the session. A session keeps these for life. If any of them no longer matches the current settings or registry, the session is `session_closed`; it can still be read.
-- Under a row lock on the session it checks for a running turn, creates the turn, and marks it as the session's running turn. The background job is queued only after that transaction commits. A running turn older than the turn timeout plus 60 seconds is treated as dead: it is marked failed (`internal`), excluded from replay, and no longer blocks the session.
-- `retry_of` reruns a failed turn: the new turn uses that turn's text and page, the old turn is marked superseded and disappears from `get_session`. `text` is ignored. A retry does not count towards the hourly limit.
+- Under a row lock on the session it checks for a running turn, creates the turn, and marks it as the session's running turn. The background job is queued only after that transaction commits. A running turn older than the turn timeout plus 60 seconds is treated as dead: it is marked failed (`internal`) and no longer blocks the session.
+- `retry_of` reruns a failed turn: the new turn uses that turn's text and page, and the old turn is marked superseded and disappears from `get_session`. A retry does not count towards the hourly limit.
 - The job runs as the user who sent the message, so every read in the turn is that user's read.
 
 **`stop_turn`** sets a flag in the cache that `Store.is_stop_requested` reads. It returns at once; the turn ends with `turn_failed` (`stopped`) shortly after.
@@ -393,6 +404,7 @@ Everything the panel needs to draw a conversation, including one that is still r
 ```json
 {
   "ok": true,
+  "server_now": "…",
   "session": { "session": "…", "title": "…", "status": "open", "closed_reason": null },
   "turns": [
     {
@@ -452,9 +464,9 @@ All in module **Foreman**.
 
 **Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`.
 
-**Foreman Chat Message**: what the model is sent. One row per message in the history. `session`, `turn`, `position` (order within the session), `role` (user, assistant), `payload` (JSON: the neutral blocks and, for assistant messages, the provider's raw form), `in_replay` (Check, default 1), `stop_reason`, `model`, `input_tokens`, `output_tokens`.
+**Foreman Chat Message**: what the model is sent. One row per message in the history. `session`, `turn`, `position` (order within the session), `role` (user, assistant), `payload` (JSON: the neutral blocks and, for assistant messages, the provider's raw form), `stop_reason`, `model`, `input_tokens`, `output_tokens`.
 
-**Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name`, `error`, `reported` (Check: the outcome has been given to the model, see 3.2).
+**Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
 
 **Foreman Tool Log**: `session`, `turn`, `call_id`, `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
 
