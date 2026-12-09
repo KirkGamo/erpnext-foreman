@@ -115,7 +115,7 @@ The model is always given the whole registry, in registration order. Tools are n
 
 ## 2. LLM client
 
-`foreman/agent/llm.py`. Provider-neutral, so the loop does not know which model is behind it. `AnthropicClient` lives in `foreman/agent/anthropic_client.py`, so the SDK stays out of the neutral module.
+`foreman/agent/llm.py`. Provider-neutral, so the loop does not know which model is behind it. `AnthropicClient` lives in `foreman/agent/anthropic_client.py`, so the SDK stays out of the neutral module. `OpenAICompatibleClient` in `foreman/agent/openai_client.py` speaks the chat-completions protocol over plain `httpx`; a `Provider` profile holds what differs between providers (base URL, default model and effort, accepted `reasoning_effort` values, output limit, schema keywords to strip, refusal reasons, daily quota reset). `GEMINI` is the first profile; `GENERIC` covers any other endpoint, such as a local Ollama server.
 
 ```python
 class LLMClient(Protocol):
@@ -153,14 +153,15 @@ class AssistantTurn:
 
 - **The request prefix never changes within a session.** `system` and `tools` are byte-identical on every call of a session, and earlier messages are never edited, reordered or dropped. Current Claude models bind each reasoning block to everything before it and reject a request whose earlier content has changed; an unchanged prefix is also what makes prompt caching work.
 - **Replay is verbatim.** When an assistant message has `raw`, the client sends it back exactly as the provider returned it, including any reasoning blocks. `blocks` is the neutral form used by the loop, tests and the transcript.
+- **Provider fields live in `raw`.** Anything the neutral form has no place for stays in `raw` as it arrived, in the same order. Gemini puts a thought signature on the first tool call of a reply (`extra_content.google.thought_signature`) and refuses the next request if it does not come back unchanged. It also puts one at message level (`extra_content`) on a text-only reply; that goes back too, and Gemini accepts it. Nothing between the client and the store may drop, rename or reorder fields of `raw`. A client given an assistant message whose `raw` came from another kind of client rebuilds it from `blocks`.
 - **Tool results travel together.** All results for one assistant message go back in a single user message, in the order the calls were made.
 - **Requests are always well formed.** Roles alternate, starting with a user message, and every tool call has its result in the next message. The loop guarantees this by replaying only turns that completed (see 3.3).
 - **Withdrawing text.** If a provider replaces a reply it had started, the client calls `on_reset` and then forwards the replacement through `on_text`. Text passed to `on_text` before a reset is not part of the reply. The Anthropic API never does this: streamed content is never invalidated, and a fallback model that takes over mid-reply continues from the partial text. The contract stays for other providers.
 - **Stop reasons.** The client maps the provider's reason onto the six values above. Anything it does not recognise, including a context-window overflow, is `other`. `stopped` means `should_stop()` returned true and the client closed the stream. Server-side tools are not used, so a paused turn is not expected and maps to `other`.
-- **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`; a request the provider refuses because of its configuration (key, permissions, model name) raises `LLMNotConfigured`, which carries no key or request headers. The client does its own bounded retries first, only before the first text has been forwarded through `on_text`, and only while the wait fits in the time left in `timeout`. It waits in short slices and checks `should_stop` between them.
+- **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`; a request the provider refuses because of its configuration (key, permissions, model name) raises `LLMNotConfigured`, which carries no key or request headers. The client does its own bounded retries first, only before the first text has been forwarded through `on_text`, and only while the wait leaves at least 10 seconds of the time left in `timeout`. It waits in short slices and checks `should_stop` between them, and never waits more than 60 seconds. A rate limit the provider marks as a daily quota (Gemini names the quota hit, such as `GenerateRequestsPerDayPerProjectPerModel-FreeTier`) is not retried: `retry_after` is then the time until the quota resets, midnight Pacific time for Gemini, so the turn ends `rate_limited` at once. A request the provider turns down for a reason retrying will not fix (any other HTTP 400, such as a history it no longer accepts) raises `ProviderError`, which carries the provider's explanation and no key; the loop logs it and the turn ends `internal`. A session whose stored `raw` the provider rejects cannot recover: every later request sends the same history, so the user needs a new conversation.
 - **Output limit.** Clients ask for a generous output limit (about 64,000 tokens with streaming), so a cut-off reply is rare.
-- **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout. `AnthropicClient` asks for summarised thinking so that events keep arriving while the model thinks; the summaries are never shown.
-- Implementations: `AnthropicClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode). A client for OpenAI-compatible endpoints can be added without touching the loop.
+- **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout. `AnthropicClient` asks for summarised thinking so that events keep arriving while the model thinks; the summaries are never shown. Gemini sends nothing while it thinks, so `OpenAICompatibleClient` reads the response on a thread of its own and checks `should_stop` at least every 0.25 seconds; that thread never calls back into the loop.
+- Implementations: `AnthropicClient`, `OpenAICompatibleClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode).
 
 ## 3. Agent loop and storage
 
@@ -211,7 +212,7 @@ class Limits:
 - `append_message` and `finish_turn` commit before they return, so anything an event refers to is already readable by `get_session`.
 - `append_message` stores an assistant message's `raw` exactly as given, keys in the order received, and `load_history` returns it the same way. The store must not sort its keys or re-serialise it in another form.
 - `load_history` returns the messages of **completed** turns only, in order. A turn that failed, was stopped, or is still running contributes nothing. The loop keeps the current turn's own messages in memory and sends them after the history.
-- `finish_turn` records how the turn ended (`TurnResult`: status, answer text, refs, error code, `retryable`, token usage, `ended_at` and the final `activity` entries). It changes a turn only from `Running`, under the session's row lock, and returns whether it did; a turn already marked failed stays failed. When it returns false the loop sends no terminal event, and the `TurnOutcome` it returns has `finished` set to false.
+- `finish_turn` records how the turn ended (`TurnResult`: status, answer text, refs, error code, `retryable`, token usage, `ended_at`, the final `activity` entries, and `retry_after`: for a turn that ended `rate_limited`, the seconds until the provider takes requests again when it said, otherwise None; the Frappe side words the failure from it). It changes a turn only from `Running`, under the session's row lock, and returns whether it did; a turn already marked failed stays failed. When it returns false the loop sends no terminal event, and the `TurnOutcome` it returns has `finished` set to false.
 - `MessageMeta` is the stop reason, model and token usage of a message. `ActionOutcome` is an action id, its status and one line describing what happened. `TurnOutcome` is the `TurnResult` the loop passed to `finish_turn`.
 - Tokens read from the prompt cache do not count towards `max_turn_tokens`; every round resends the history, and counting it again each time would trip the ceiling on ordinary work. The ceiling is checked before each tool round, so a finished answer is never thrown away.
 
@@ -260,7 +261,7 @@ actions since your last reply:
 | Reply cut off (`max_tokens`) | `truncated` | no |
 | Model declined (`refusal`) | `refused` | no |
 | Provider unreachable | `model_unreachable` | yes |
-| Provider rate limit | `rate_limited` | yes |
+| Provider rate limit | `rate_limited` | yes, unless `retry_after` is 3600 seconds or more (a used-up daily quota) |
 | Provider refused the key, its permissions or the model | `not_configured` | no |
 | Unexpected error, stop reason `other`, or a final reply with no visible text | `internal` | yes |
 
