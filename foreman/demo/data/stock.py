@@ -12,9 +12,10 @@ Notes for the transactions package (issue #16):
   410UB54 (144 m) and 360UB45 (180 m) also fall short of 20 PF-18 frames (248 m and 376 m) on
   purpose.
 - Server-side `set_missing_values` does not apply the default GST template. Code that creates sales
-  or purchase documents must set `taxes_and_charges` to "NZ GST 15% - TRS" and append the
-  template's rows (or call the document's own tax setter), and the seeder should check that the tax
-  on what it creates is not zero.
+  or purchase documents must set `taxes_and_charges` to "NZ GST 15% - TRS" and then call
+  `doc.append_taxes_from_master()` (on an unsaved `frappe.get_doc`, `set_taxes()` added no rows in
+  testing), and the seeder should check that the tax on what it creates is not zero. Item rates are
+  not fetched server-side either; set `rate` on each row.
 - A site that already has a snapshot does not run new seed steps on `up`; run
   `bench --site foreman.localhost foreman-seed` once after the new steps land (it snapshots again).
 """
