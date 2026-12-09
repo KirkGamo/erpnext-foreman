@@ -73,7 +73,7 @@ class ToolResult:
 class Trace:
     doctype: str | None                # record type read, or None for a report
     report: str | None
-    filters: JsonValue                 # filters as applied
+    filters: tuple[str, ...]           # filters as applied, each a short readable condition: "Status is Overdue"
     row_count: int                     # rows returned to the model
     total_count: int | None            # rows matching, when known
     list_route: str | None             # Desk route that shows the same result, e.g. "/app/sales-invoice?status=Overdue"
@@ -295,8 +295,13 @@ Realtime event name: `foreman_event`, published to the turn's user only, and onl
 
 **Display rules that need no extra data**
 
-- The collapsed activity line shows the `summary` of the only finished entry, or a count ("3 checks") when there are several. Expanding it lists every entry with its trace.
-- Document chips come from `refs` (status pill from `status` and `indicator`). "Open in list view" comes from `trace.list_route`. Tables in the answer are markdown written by the model.
+- The collapsed activity line shows the `summary` of the only finished entry. When there are several it shows the last finished entry's `summary` followed by "and N more". Expanding it lists every entry under its own `summary`, with its trace.
+- An entry whose `state` is `error` is marked with an icon and its `summary` says what failed ("Could not read sales invoices: no permission"). The explanation the user reads is ordinary answer text from the model; there is no separate error notice for a failed tool.
+- A trace shows the record type (`doctype` as ERPNext labels it, or the report name), the `filters` list, and the rows as "26 of 140" when `total_count` is known. Each entry with a `list_route` gets its own "Open in list view" link. Under the answer there is one such link, for the last entry that has a route.
+- Document chips come from `refs` (status pill from `status` and `indicator`). Status wording is shown exactly as ERPNext gives it.
+- Tables in the answer are markdown written by the model. The panel names each table for assistive technology from the line of text directly above it. Units go in their own column so figures line up.
+- Dates and amounts in structured places (action fields, receipts, traces) are formatted by the panel with the user's Desk settings. The model's own prose is shown as written.
+- The message list is a log that does not announce streamed text. The panel announces a completed answer, a proposal and a failure through a separate status region.
 
 ### 4.1 Action (the docket and its receipt)
 
@@ -326,6 +331,7 @@ One shape is used everywhere an action appears: `action_proposed`, `action_updat
   "primary_label": "Create draft purchase order",
   "expires_at": "2026-12-10T03:30:00Z",
   "decided_at": null,
+  "target": null,
   "doc": null,
   "message": null
 }
@@ -334,6 +340,8 @@ One shape is used everywhere an action appears: `action_proposed`, `action_updat
 - `status` is `pending`, `executed`, `discarded`, `expired`, `failed` or `draft_discarded`.
 - `kind` is `create`, `update` or `submit`. For `update`, each changed field also carries `previous`, so the user sees before and after.
 - `type` on a field, column or total is `text`, `number`, `currency`, `date` or `doc`. A `doc` value is `{ "doctype", "name", "title" }`.
+- A column may also carry `sub_key`, naming a second value in each row that is shown beneath the first (an item code under an item name).
+- `target` is a `DocRef` for the existing document an `update` or `submit` will act on. It is `null` for `create`.
 - `notice` carries the one-sentence warning shown for a submit.
 - `doc` is a `DocRef` for the document that was written, once there is one. `decided_at` and `doc` are what the receipt shows.
 - `message` explains a `failed` status in words ready to show.
@@ -354,7 +362,7 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 | `discard_draft` | POST | `action` | `{ action }` |
 | `get_session` | GET | `session` | see 5.2 |
 | `list_sessions` | GET | `start`, `page_length` | `{ sessions: [ { session, title, last_message_at } ] }` |
-| `get_starter_prompts` | GET | `page` (optional) | `{ prompts: [ "…" ] }` |
+| `get_starter_prompts` | GET | `page` (optional) | `{ prompts: [ { text, kind } ] }`; `kind` is `role` or `page` |
 
 `page` is a `PageContext` as JSON. The argument `action` is an action id; the returned `action` is the object in 4.1.
 

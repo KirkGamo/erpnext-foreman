@@ -1,0 +1,32 @@
+# The build context is the repository root; only the app itself belongs in the image.
+.git
+.gitattributes
+.gitignore
+.github
+.claude
+.editorconfig
+.pre-commit-config.yaml
+.prettierrc
+PLAN.md
+CLAUDE.md
+docs
+tests
+
+# Docker files and local secrets
+docker
+.dockerignore
+
+# Environments and caches
+.env
+.env.*
+.venv
+venv
+env
+uv.lock
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/*.egg-info
