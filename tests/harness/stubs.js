@@ -43,7 +43,10 @@
 			const reply = H.answer(options.method.replace("foreman.api.", ""), options.args || {});
 			return new Promise((resolve, reject) => {
 				setTimeout(
-					() => (reply === undefined ? reject(new Error("no answer")) : resolve({ message: reply })),
+					() =>
+						reply === undefined
+							? reject(new Error("no answer"))
+							: resolve({ message: reply }),
 					H.delay(reply && reply.__delay !== undefined ? reply.__delay : 150)
 				);
 			});
@@ -53,7 +56,8 @@
 	window.foreman = {
 		set_launcher_state() {
 			const button = document.getElementById("launcher");
-			if (button && foreman.panel) button.setAttribute("aria-expanded", String(foreman.panel.is_open()));
+			if (button && foreman.panel)
+				button.setAttribute("aria-expanded", String(foreman.panel.is_open()));
 		},
 		launcher_for_focus: () => document.getElementById("launcher"),
 	};

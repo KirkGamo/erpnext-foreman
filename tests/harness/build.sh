@@ -43,6 +43,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint bash \
 		cp assets/frappe/dist/css/desk.bundle.*.css /out/assets/frappe/dist/css/
 		cp assets/frappe/css/fonts/inter/InterVariable*.woff2 /out/assets/frappe/css/fonts/inter/
 		rm -f /out/assets/*/*.map /out/assets/frappe/dist/css/*.map
+		# Relative font paths, so the page also works opened straight from disk.
+		sed -i 's|url(/assets/frappe/css/fonts/|url(../../css/fonts/|g' /out/assets/frappe/dist/css/desk.bundle.*.css
 		cd /out
 		{
 			echo 'window.HARNESS_ASSETS = {'
