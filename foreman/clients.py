@@ -8,7 +8,7 @@ missing SDK or adapter fails that provider alone.
 import hashlib
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import frappe
@@ -17,11 +17,8 @@ from foreman.agent.llm import (
 	AssistantTurn,
 	LLMClient,
 	LLMNotConfigured,
-	LLMRateLimited,
-	Message,
 	ScriptedClient,
 )
-from foreman.agent.tooling import ToolSchema
 from foreman.defaults import ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, SCRIPTED
 from foreman.settings import Config
 
@@ -89,40 +86,6 @@ class PacedClient:
 			on_text(chunk)
 
 		return self.inner.stream_turn(on_text=paced, **kwargs)
-
-
-class RateLimitWatch:
-	"""Passes calls through and remembers the wait a rate limit asked for, so the failure message
-	can tell a per-minute limit from a used-up daily one."""
-
-	def __init__(self, inner: LLMClient) -> None:
-		self.inner = inner
-		self.retry_after: float | None = None
-
-	def stream_turn(
-		self,
-		*,
-		system: str,
-		messages: Sequence[Message],
-		tools: Sequence[ToolSchema],
-		on_text: Callable[[str], None],
-		on_reset: Callable[[], None],
-		should_stop: Callable[[], bool],
-		timeout: float | None = None,
-	) -> AssistantTurn:
-		try:
-			return self.inner.stream_turn(
-				system=system,
-				messages=messages,
-				tools=tools,
-				on_text=on_text,
-				on_reset=on_reset,
-				should_stop=should_stop,
-				timeout=timeout,
-			)
-		except LLMRateLimited as error:
-			self.retry_after = error.retry_after
-			raise
 
 
 def scripted_client() -> LLMClient:

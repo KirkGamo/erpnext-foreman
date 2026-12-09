@@ -46,8 +46,8 @@ def failure_message(code: str | None, retry_after: float | None = None) -> str:
 def _rate_limited_message(retry_after: float | None) -> str:
 	if retry_after is not None and retry_after >= DAILY_LIMIT_SECONDS:
 		return _(
-			"Today's usage limit for the model is used up. Try again tomorrow, "
-			"or ask an administrator to choose another model in Foreman Settings."
+			"Today's free usage limit for the model is used up. It resets overnight; "
+			"until then an administrator can choose another model in Foreman Settings."
 		)
 	if retry_after is not None and retry_after > 90:
 		return _("The model's usage limit was reached. Try again in {0} minutes.").format(

@@ -167,6 +167,8 @@ class FrappeStore:
 			frappe.db.commit()
 			return False
 		completed = result.status == "completed"
+		# The terminal event is worded by the emitter, which sees only the event.
+		self.live.retry_after = result.retry_after
 		frappe.db.set_value(
 			TURN,
 			turn_id,
@@ -178,7 +180,7 @@ class FrappeStore:
 				"error_code": result.error_code,
 				"error_message": None
 				if completed
-				else failure_message(result.error_code, self.live.retry_after),
+				else failure_message(result.error_code, result.retry_after),
 				"retryable": int(result.retryable),
 				"ended_at": to_db(result.ended_at),
 				"input_tokens": result.usage.input_tokens,

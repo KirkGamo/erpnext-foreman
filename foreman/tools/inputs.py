@@ -114,9 +114,9 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 	ToolDef(
 		name="list_records",
 		description=(
-			"List records of one type that match filters, sorted, with chosen fields; for example open "
-			"sales orders for a customer or work orders in progress. Returns at most 50 rows and how many "
-			"match in total. If a field name is wrong, the error lists the valid ones."
+			"List records of one type that match filters, sorted, with chosen fields. Use it for questions "
+			"like open sales orders for a customer or work orders in progress. Returns at most 50 rows and "
+			"how many match in total. If a field name is wrong, the error lists the valid ones."
 		),
 		input_model=ListRecordsInput,
 		activity="Listing {doctype}",
