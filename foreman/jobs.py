@@ -81,7 +81,6 @@ def run_turn_job(*, session: str, turn: str, previous_turn: str | None = None) -
 
 
 def _fail_before_start(store: FrappeStore, emit: Emitter, turn: str, session: str, detail: str) -> None:
-
 	store.log_error(f"Foreman turn {turn} could not start", detail)
 	ended: datetime = utcnow()
 	result = TurnResult(

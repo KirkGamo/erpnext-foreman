@@ -25,6 +25,12 @@ from foreman.tools.registry import get_registry
 
 # A running turn older than its timeout plus this is dead: its worker is gone (section 5.1).
 DEAD_TURN_GRACE_SECONDS = 60
+# The worker kills a turn's job at its timeout plus this, before the turn can be called dead, so a
+# dead turn never has a live job still writing to it.
+JOB_GRACE_SECONDS = 45
+TURN_QUEUE = "foreman"
+# A send repeated with the same client_ref within this window is the same message, not a new one.
+REPLAY_WINDOW = timedelta(minutes=5)
 TITLE_LENGTH = 80
 MAX_PAGE_LENGTH = 50
 
@@ -73,8 +79,13 @@ def _is_dead(started_at: Any, config: Config) -> bool:
 	return started is None or utcnow() - started > limit
 
 
-def _close_dead_turn(session: str, turn: str) -> None:
-	"""Mark a dead running turn failed so it no longer blocks its session. Caller holds the lock."""
+def _close_dead_turn(session: str, turn: str, config: Config) -> None:
+	"""Mark a dead running turn failed so it no longer blocks its session. Caller holds the lock.
+
+	A stop is requested as well, in case its job is only late rather than gone: the loop then ends
+	without writing, and `finish_turn` refuses a turn that is no longer Running.
+	"""
+	request_stop(turn, config.limits.turn_timeout_seconds + CACHE_GRACE_SECONDS)
 	now = to_db(utcnow())
 	frappe.db.set_value(
 		TURN,
@@ -91,9 +102,27 @@ def _close_dead_turn(session: str, turn: str) -> None:
 
 
 def _messages_in_last_hour(user: str) -> int:
+	"""Turns the user started in the last hour.
+
+	Counted without a lock: two sends from the same user in the same instant can both pass at the
+	limit, so the limit can be exceeded by one. It guards cost, not security, so that is accepted.
+	"""
 	since = to_db(utcnow() - timedelta(hours=1))
 	# A retry supersedes the turn it reruns, so it does not add to the count.
 	return frappe.db.count(TURN, {"user": user, "superseded": 0, "creation": [">", since]})
+
+
+def _replayed(user: str, client_ref: str) -> Any:
+	"""The turn an earlier send with this client_ref started, if the panel sent the same POST again."""
+	since = to_db(utcnow() - REPLAY_WINDOW)
+	rows = frappe.get_all(
+		TURN,
+		filters={"user": user, "client_ref": client_ref, "creation": [">", since]},
+		fields=["name", "session"],
+		order_by="creation desc",
+		limit=1,
+	)
+	return rows[0] if rows else None
 
 
 def _latest_turn(session: str) -> Any:
@@ -121,6 +150,8 @@ def send_message(
 
 	if not messages.is_token(client_ref):
 		frappe.throw(_("The panel sent an invalid client reference."), frappe.ValidationError)
+	if replay := _replayed(user, client_ref):
+		return {"ok": True, "session": replay.session, "turn": replay.name}
 
 	config = load_config()
 	if not config.enabled:
@@ -193,7 +224,7 @@ def send_message(
 						_("Foreman is still working on your last message. Wait for it, or press Stop."),
 					)
 				with store_writes():
-					_close_dead_turn(session, row.running_turn)
+					_close_dead_turn(session, row.running_turn, config)
 		latest = _latest_turn(session)
 		if retried is not None:
 			if (
@@ -259,8 +290,8 @@ def send_message(
 
 	frappe.enqueue(
 		"foreman.jobs.run_turn_job",
-		queue="long",
-		timeout=config.limits.turn_timeout_seconds + 120,
+		queue=TURN_QUEUE,
+		timeout=config.limits.turn_timeout_seconds + JOB_GRACE_SECONDS,
 		# The job must not start before this request's transaction is committed.
 		enqueue_after_commit=True,
 		session=session,
