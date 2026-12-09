@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta
 
 import frappe
 from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+from erpnext.accounts.utils import get_balance_on
 from erpnext.buying.doctype.purchase_order.purchase_order import make_purchase_invoice as invoice_from_order
 from erpnext.buying.doctype.purchase_order.purchase_order import make_purchase_receipt
 from erpnext.manufacturing.doctype.work_order.work_order import make_stock_entry
@@ -48,7 +49,9 @@ class Poster:
 		self.posted_today: dict[date, int] = {}
 		self.tax_template = require("Sales Taxes and Charges Template", ctx.named(company_data.GST_TEMPLATE))
 		self.bank = frappe.db.get_value("Company", ctx.company, "default_bank_account")
+		self.cost_of_goods = frappe.db.get_value("Company", ctx.company, "default_expense_account")
 		self.projects: dict[str, str] = {}
+		self.accounts: dict[str, str] = {}
 
 	def post_all(self, events: list[P.Event]) -> None:
 		for event in events:
@@ -68,6 +71,13 @@ class Poster:
 		if name not in self.projects:
 			self.projects[name] = project_name(name)
 		return self.projects[name]
+
+	def account(self, account_name: str) -> str:
+		if account_name not in self.accounts:
+			self.accounts[account_name] = require(
+				"Account", {"company": self.ctx.company, "account_name": account_name, "is_group": 0}
+			)
+		return self.accounts[account_name]
 
 	def posting(self, day: date) -> dict:
 		"""Posting fields for the next document of the day, a minute after the one before it."""
@@ -185,6 +195,8 @@ class Poster:
 		doc.update(self.posting(event.day))
 		self.keep_lines(doc, event.lines)
 		self.fresh_terms(doc)
+		if event.remarks:
+			doc.remarks = event.remarks
 		return self.save(doc)
 
 	def post_PaymentReceived(self, event: P.PaymentReceived) -> str:
@@ -331,6 +343,8 @@ class Poster:
 				row.update(
 					s_warehouse=self.ctx.named(store) if store else home,
 					cost_center=self.ctx.named("Construction"),
+					# Used on the job, so a cost of the goods sold, not a stock adjustment.
+					expense_account=self.cost_of_goods,
 				)
 			rows.append(row)
 		doc = frappe.get_doc(
@@ -367,8 +381,74 @@ class Poster:
 				"doctype": "Timesheet",
 				"company": self.ctx.company,
 				"parent_project": project,
-				"note": event.key,
+				"note": event.note,
 				"time_logs": logs,
 			}
 		)
 		return self.save(doc)
+
+	# Running costs and tax
+
+	def journal(
+		self, day: date, title: str, reference: str, rows: list[dict], *, opening: bool = False
+	) -> str:
+		"""A journal whose rows the bank balances. Positive amounts are debits."""
+		accounts = []
+		balance = 0.0
+		for row in rows:
+			amount = round(row["amount"], 2)
+			balance += amount
+			accounts.append(
+				{
+					"account": row["account"],
+					"cost_center": row.get("cost_center"),
+					"debit_in_account_currency": max(amount, 0),
+					"credit_in_account_currency": max(-amount, 0),
+				}
+			)
+		balance = round(balance, 2)
+		accounts.append(
+			{
+				"account": self.bank,
+				"debit_in_account_currency": max(-balance, 0),
+				"credit_in_account_currency": max(balance, 0),
+			}
+		)
+		doc = frappe.get_doc(
+			{
+				"doctype": "Journal Entry",
+				"company": self.ctx.company,
+				"voucher_type": "Opening Entry" if opening else "Bank Entry",
+				"is_opening": "Yes" if opening else "No",
+				"posting_date": day,
+				"cheque_no": reference,
+				"cheque_date": day,
+				"title": title,
+				"user_remark": title,
+				"accounts": accounts,
+			}
+		)
+		return self.save(doc)
+
+	def post_Journal(self, event: P.Journal) -> str:
+		rows = [
+			{
+				"account": self.account(account),
+				"cost_center": self.ctx.named(centre) if centre else None,
+				"amount": amount,
+			}
+			for account, centre, amount in event.lines
+		]
+		return self.journal(event.day, event.title, event.reference, rows, opening=event.opening)
+
+	def post_GstReturn(self, event: P.GstReturn) -> str:
+		"""Clear the GST owed and claimable at the period end, as the ledger has it, to the bank."""
+		rows = []
+		for account_name in (company_data.GST_SALES_ACCOUNT, company_data.GST_PURCHASE_ACCOUNT):
+			account = self.account(account_name)
+			# Debit balance positive: clearing it is a credit of the same amount.
+			balance = get_balance_on(account=account, date=event.period_end, company=self.ctx.company)
+			if balance:
+				rows.append({"account": account, "amount": -balance})
+		period = f"{event.period_end - timedelta(days=45):%B} to {event.period_end:%B %Y}"
+		return self.journal(event.day, f"GST return, {period}", f"GST-{event.period_end:%Y-%m}", rows)
