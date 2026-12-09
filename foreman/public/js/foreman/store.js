@@ -29,6 +29,7 @@ const messages = {
 	send_failed: () => __("Couldn't send your message. Try again."),
 	stalled: () => __("No reply yet. Check your connection and try again."),
 	new_conversation: () => __("New conversation started."),
+	action_failed: () => __("Couldn't reach ERPNext. Nothing was changed. Try again."),
 };
 
 let ref_counter = 0;
@@ -89,6 +90,9 @@ export const resync = client.resync;
 export const retry = client.retry;
 export const resend = client.resend;
 export const stop = client.stop;
+export const confirm_action = client.confirm;
+export const discard_action = client.discard;
+export const discard_draft = client.discard_draft;
 
 export function send(text) {
 	if (turns.is_busy(state) || state.closed || !(text || "").trim()) return false;

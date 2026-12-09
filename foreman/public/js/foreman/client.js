@@ -13,7 +13,7 @@ export const MAX_RESYNC_ATTEMPTS = 3;
 //   storage   { get(name), set(name, value) }, remembered per user
 //   now       () => milliseconds
 //   new_ref   () => a fresh client_ref
-//   messages  { send_failed, stalled, new_conversation } => text
+//   messages  { send_failed, stalled, new_conversation, action_failed } => text
 //   on_reset  called when the conversation is gone and the panel starts afresh
 export function make_client(deps) {
 	const { state, call, storage, now, new_ref, messages } = deps;
@@ -154,5 +154,43 @@ export function make_client(deps) {
 		return state.session ? resync() : Promise.resolve();
 	}
 
-	return { resync, on_event, send, retry, resend, stop, new_conversation, tick, recover };
+	// Sign off, discard, or discard the draft (contracts section 5.1). One request per action at a
+	// time; the answer, and the action_updated event that follows it, both redraw the docket.
+	const DECISIONS = {
+		confirm: "confirm_action",
+		discard: "discard_action",
+		discard_draft: "discard_draft",
+	};
+
+	function decide(action_id, kind) {
+		const method = DECISIONS[kind];
+		if (!method || !turns.find_action(state, action_id)) return null;
+		if (!turns.begin_action_request(state, action_id, kind)) return null;
+		const args = { action: action_id };
+		const found = turns.find_action(state, action_id);
+		// The sign-off names the docket on screen, so a different stored proposal is refused.
+		if (kind === "confirm" && found.action.payload_hash) {
+			args.payload_hash = found.action.payload_hash;
+		}
+		return call(method, args, "POST").then(
+			(response) =>
+				turns.finish_action_request(state, action_id, response, messages.action_failed()),
+			() => turns.finish_action_request(state, action_id, null, messages.action_failed())
+		);
+	}
+
+	return {
+		resync,
+		on_event,
+		send,
+		retry,
+		resend,
+		stop,
+		new_conversation,
+		tick,
+		recover,
+		confirm: (id) => decide(id, "confirm"),
+		discard: (id) => decide(id, "discard"),
+		discard_draft: (id) => decide(id, "discard_draft"),
+	};
 }
