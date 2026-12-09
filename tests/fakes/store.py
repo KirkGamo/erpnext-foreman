@@ -45,6 +45,7 @@ class MemoryStore:
 		self.tool_log: list[ToolLogEntry] = []
 		self.errors: list[tuple[str, str]] = []
 		self.stop_requested: set[str] = set()
+		self.finish_calls: list[str] = []
 
 	def load_history(self, session_id: str) -> list[Message]:
 		return [
@@ -57,9 +58,13 @@ class MemoryStore:
 		self.messages.append(StoredMessage(session_id, turn_id, message, meta))
 		return f"msg_{len(self.messages)}"
 
-	def finish_turn(self, turn_id: str, result: TurnResult) -> None:
+	def finish_turn(self, turn_id: str, result: TurnResult) -> bool:
 		# A turn changes only from running; one already finished keeps its first ending.
-		self.results.setdefault(turn_id, result)
+		self.finish_calls.append(turn_id)
+		if turn_id in self.results:
+			return False
+		self.results[turn_id] = result
+		return True
 
 	def take_action_outcomes(self, session_id: str, turn_id: str) -> list[ActionOutcome]:
 		taken = []

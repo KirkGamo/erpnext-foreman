@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from foreman.agent.anthropic_client import AnthropicClient
 from foreman.agent.events import ENVELOPE_KEYS
 from foreman.agent.llm import (
+	LLMNotConfigured,
 	Message,
 	ScriptedClient,
 	ScriptedTurn,
@@ -716,3 +717,123 @@ def test_event_order_and_seq_for_a_full_turn(h: Harness) -> None:
 	]
 	assert [event["seq"] for event in h.events] == list(range(1, len(h.events) + 1))
 	assert {(event["session"], event["turn"], event["v"]) for event in h.events} == {(SESSION, "turn_1", 1)}
+
+
+# Replies and requests that must never reach the history
+
+
+@pytest.mark.parametrize("chunks", [(), ("  \n",)], ids=["no text", "blank text"])
+def test_empty_final_reply_is_internal_and_never_replayed(h: Harness, chunks: tuple[str, ...]) -> None:
+	outcome = h.run(ScriptedClient([ScriptedTurn(chunks=chunks)]))
+	assert_failed(h, outcome, "internal", True, "".join(chunks))
+	assert any("empty reply" in title for title, _ in h.store.errors)
+	assert [m.role for m in h.store.turn_messages("turn_1")] == ["user"]
+	later = ScriptedClient([say("Hello.")])
+	h.run(later, turn_id="turn_2")
+	assert [m.role for m in later.requests[0].messages] == ["user"]
+
+
+def test_empty_user_text_is_refused_before_any_request(h: Harness) -> None:
+	llm = ScriptedClient([say("never")])
+	outcome = h.run(llm, user_text=" \n ")
+	assert_failed(h, outcome, "internal", True)
+	assert llm.requests == []
+	assert h.store.messages == []
+	assert h.types() == ["turn_failed"]
+
+
+def test_provider_failure_at_the_deadline_is_a_timeout(h: Harness) -> None:
+	def slow(event: dict[str, Any]) -> None:
+		if event["type"] == "text_delta":
+			h.clock.advance(91)
+
+	h.on_event = slow
+	outcome = h.run(ScriptedClient([ScriptedTurn(chunks=("Half",), error="unavailable")]))
+	assert_failed(h, outcome, "timeout", False, "Half")
+
+
+def test_not_configured_is_not_retryable(h: Harness) -> None:
+	class Unconfigured:
+		def stream_turn(self, **kwargs: Any):
+			raise LLMNotConfigured("AuthenticationError (HTTP 401)")
+
+	outcome = h.run(Unconfigured())
+	assert_failed(h, outcome, "not_configured", False)
+	assert h.store.errors[0][1] == "AuthenticationError (HTTP 401)"
+
+
+# Finishing a turn
+
+
+def test_failing_terminal_event_does_not_finish_the_turn_twice(h: Harness) -> None:
+	def refuse_terminal(event: dict[str, Any]) -> None:
+		if event["type"] in ("turn_completed", "turn_failed"):
+			raise ConnectionError("realtime is down")
+
+	h.on_event = refuse_terminal
+	outcome = h.run(ScriptedClient([say("Done.")]))
+	assert outcome.status == "completed"
+	assert h.store.finish_calls == ["turn_1"]
+	assert [e["type"] for e in h.events].count("turn_completed") == 1
+	assert h.types()[-1] == "turn_completed"
+	assert "ConnectionError" in h.store.errors[0][1]
+
+
+def test_turn_already_ended_elsewhere_sends_no_terminal_event(h: Harness) -> None:
+	elsewhere = ScriptedClient([say("Partial", stop_reason="max_tokens")])
+	h.run(elsewhere, turn_id="turn_1")
+	recorded = h.store.results["turn_1"]
+	outcome = h.run(ScriptedClient([say("Late answer.")]), turn_id="turn_1")
+	assert outcome.finished is False
+	assert outcome.status == "completed"
+	assert h.store.results["turn_1"] == recorded
+	assert "turn_completed" not in h.types()
+	assert "turn_failed" not in h.types()
+
+
+def test_store_that_cannot_finish_never_makes_run_turn_raise(h: Harness) -> None:
+	def broken(turn_id: str, result: Any) -> bool:
+		raise ConnectionError("database went away")
+
+	h.store.finish_turn = broken
+	outcome = h.run(ScriptedClient([say("Done.")]))
+	assert outcome.finished is False
+	assert "turn_completed" not in h.types()
+
+
+def test_failing_error_log_does_not_stop_the_turn_finishing(h: Harness) -> None:
+	def broken(title: str, detail: str) -> None:
+		raise ConnectionError("error log is down")
+
+	h.store.log_error = broken
+	outcome = h.run(ScriptedClient([ScriptedTurn(error="crash")]))
+	assert (outcome.status, outcome.error_code) == ("failed", "internal")
+	assert h.store.finish_calls == ["turn_1"]
+	assert h.types()[-1] == "turn_failed"
+
+
+def test_failure_inside_the_tool_round_keeps_the_audit_trail(h: Harness) -> None:
+	def missing(action_id: str) -> dict[str, Any]:
+		raise KeyError(action_id)
+
+	h.store.get_action = missing
+	order = ToolCallBlock("c1", "propose_purchase_order", {"supplier": "Pacific Fasteners", "qty": 2000})
+	outcome = h.run(ScriptedClient([use(order, text=("Preparing it.",)), say("never")]))
+	assert_failed(h, outcome, "internal", True, "Preparing it.")
+	stored = h.store.turn_messages("turn_1")
+	assert [m.role for m in stored] == ["user", "assistant"]
+	assert stored[1].blocks[-1] == order
+	assert [entry.call_id for entry in h.store.tool_log] == ["c1"]
+	assert h.store.finish_calls == ["turn_1"]
+
+
+def test_failing_event_inside_the_tool_round_keeps_the_audit_trail(h: Harness) -> None:
+	def refuse_activity(event: dict[str, Any]) -> None:
+		if event["type"] == "activity" and event["state"] == "done":
+			raise ConnectionError("realtime is down")
+
+	h.on_event = refuse_activity
+	outcome = h.run(ScriptedClient([use(call("c1")), say("never")]))
+	assert outcome.error_code == "internal"
+	assert [m.role for m in h.store.turn_messages("turn_1")] == ["user", "assistant"]
+	assert h.store.finish_calls == ["turn_1"]

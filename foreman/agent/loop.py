@@ -7,7 +7,7 @@ so the next request is always well formed.
 
 import traceback
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,6 +18,7 @@ from foreman.agent.events import TurnEvents
 from foreman.agent.llm import (
 	AssistantTurn,
 	LLMClient,
+	LLMNotConfigured,
 	LLMRateLimited,
 	LLMUnavailable,
 	Message,
@@ -47,9 +48,21 @@ REFUSED: Final = "refused"
 MODEL_UNREACHABLE: Final = "model_unreachable"
 RATE_LIMITED: Final = "rate_limited"
 INTERNAL: Final = "internal"
+NOT_CONFIGURED: Final = "not_configured"
 
 FAILURE_CODES: Final = frozenset(
-	{STOPPED, TIMEOUT, TOOL_LIMIT, TOKEN_LIMIT, TRUNCATED, REFUSED, MODEL_UNREACHABLE, RATE_LIMITED, INTERNAL}
+	{
+		STOPPED,
+		TIMEOUT,
+		TOOL_LIMIT,
+		TOKEN_LIMIT,
+		TRUNCATED,
+		REFUSED,
+		MODEL_UNREACHABLE,
+		RATE_LIMITED,
+		INTERNAL,
+		NOT_CONFIGURED,
+	}
 )
 RETRYABLE: Final = frozenset({MODEL_UNREACHABLE, RATE_LIMITED, INTERNAL})
 
@@ -64,6 +77,7 @@ PREVIOUS_TURN_ENDINGS: Final = {
 	MODEL_UNREACHABLE: "could not reach the model",
 	RATE_LIMITED: "was turned away by the model provider's rate limit",
 	INTERNAL: "failed with an unexpected error",
+	NOT_CONFIGURED: "could not reach the model because Foreman is not set up correctly",
 }
 
 Event = dict[str, Any]
@@ -73,7 +87,7 @@ Event = dict[str, Any]
 class Limits:
 	max_tool_rounds: int = 12
 	turn_timeout_seconds: int = 90
-	# Output plus uncached input, summed over the rounds of one turn.
+	# Input plus cache write plus output, summed over the rounds of one turn; reads from the cache are free.
 	max_turn_tokens: int = 500_000
 	# Completed turns. Enforced when a message is accepted, not by the loop.
 	max_session_turns: int = 40
@@ -120,6 +134,9 @@ class TurnResult:
 	ended_at: datetime
 	# The final activity entries, in the shape of the `activity` event without its envelope.
 	activity: tuple[dict[str, Any], ...] = ()
+	# False when the store did not record this ending because the turn was no longer running (or the
+	# store failed); no terminal event was sent for it then.
+	finished: bool = True
 
 
 TurnOutcome = TurnResult
@@ -130,7 +147,9 @@ class Store(Protocol):
 
 	def append_message(self, session_id: str, turn_id: str, message: Message, meta: MessageMeta) -> str: ...
 
-	def finish_turn(self, turn_id: str, result: TurnResult) -> None: ...
+	def finish_turn(self, turn_id: str, result: TurnResult) -> bool:
+		"""Record how the turn ended. Returns False, changing nothing, when it is no longer running."""
+		...
 
 	def take_action_outcomes(self, session_id: str, turn_id: str) -> list[ActionOutcome]: ...
 
@@ -283,19 +302,29 @@ class _Turn:
 		self.tool_rounds = 0
 
 	def run(self) -> TurnOutcome:
+		code: str | None
 		try:
-			return self._run()
+			self._run()
+			code = None
 		except _EndTurn as end:
-			return self._fail(end.code)
+			code = end.code
+		except LLMNotConfigured as error:
+			self._log(f"Foreman could not use the model for turn {self.turn_id}", str(error))
+			code = NOT_CONFIGURED
 		except LLMUnavailable:
-			return self._fail(MODEL_UNREACHABLE)
+			# A provider timeout that runs into the turn's deadline is the turn running out of time.
+			code = TIMEOUT if self._past_deadline() else MODEL_UNREACHABLE
 		except LLMRateLimited:
-			return self._fail(RATE_LIMITED)
+			code = RATE_LIMITED
 		except Exception:
-			self.store.log_error(f"Foreman turn {self.turn_id} failed", traceback.format_exc())
-			return self._fail(INTERNAL)
+			self._log(f"Foreman turn {self.turn_id} failed", traceback.format_exc())
+			code = INTERNAL
+		return self._finish(code)
 
-	def _run(self) -> TurnOutcome:
+	def _run(self) -> None:
+		if not self.user_text.strip():
+			self._log(f"Foreman turn {self.turn_id} has no text", "The endpoint should have refused it.")
+			raise _EndTurn(INTERNAL)
 		history = self.store.load_history(self.session_id)
 		outcomes = self.store.take_action_outcomes(self.session_id, self.turn_id)
 		context = build_context_block(
@@ -325,8 +354,9 @@ class _Turn:
 			assistant = _assistant_message(reply)
 			if reply.stop_reason != "tool_use":
 				self._append(assistant, reply)
-				return self._end_round(reply)
-			if not reply.tool_calls:
+				self._end_round(reply)
+				return
+			if assistant is None or not reply.tool_calls:
 				self._append(assistant, reply)
 				raise _EndTurn(INTERNAL)
 			if self.tool_rounds >= self.limits.max_tool_rounds:
@@ -340,7 +370,8 @@ class _Turn:
 				for call in reply.tool_calls:
 					self._check_stop()
 					results.append(self._run_tool(call))
-			except _EndTurn:
+			except Exception:
+				# Keep the audit trail whole: the tool log already names calls from this reply.
 				self._append(assistant, reply)
 				raise
 			# All results for one reply travel back together, in the order the calls were made.
@@ -349,7 +380,7 @@ class _Turn:
 			self.store.append_message(self.session_id, self.turn_id, tool_message, MessageMeta())
 			conversation += [assistant, tool_message]
 			self.tool_rounds += 1
-			if reply.text:
+			if reply.text.strip():
 				self.rounds_text.append(reply.text)
 			self.round_text = []
 
@@ -379,13 +410,16 @@ class _Turn:
 		self.round_text = []
 		self.emit(self.events.text_reset(self._earlier_text()))
 
+	def _past_deadline(self) -> bool:
+		return self.clock() >= self.deadline
+
 	def _should_stop(self) -> bool:
-		return self.store.is_stop_requested(self.turn_id) or self.clock() >= self.deadline
+		return self.store.is_stop_requested(self.turn_id) or self._past_deadline()
 
 	def _check_stop(self) -> None:
 		if self.store.is_stop_requested(self.turn_id):
 			raise _EndTurn(STOPPED)
-		if self.clock() >= self.deadline:
+		if self._past_deadline():
 			raise _EndTurn(TIMEOUT)
 
 	def _earlier_text(self) -> str:
@@ -395,24 +429,38 @@ class _Turn:
 		current = "".join(self.round_text)
 		return "\n\n".join([*self.rounds_text, current] if current else self.rounds_text)
 
-	def _append(self, message: Message, reply: AssistantTurn) -> None:
+	def _append(self, message: Message | None, reply: AssistantTurn) -> None:
+		# A reply with nothing in it is not stored: an empty assistant message can never be sent back.
+		if message is None:
+			return
 		meta = MessageMeta(stop_reason=reply.stop_reason, model=reply.model, usage=reply.usage)
 		self.store.append_message(self.session_id, self.turn_id, message, meta)
 
-	def _end_round(self, reply: AssistantTurn) -> TurnOutcome:
-		"""A reply that asked for no tools ends the turn, one way or another."""
+	def _log(self, title: str, detail: str) -> None:
+		"""Record an error without letting a failing log stop the turn from being finished."""
+		try:
+			self.store.log_error(title, detail)
+		except Exception:
+			# Nowhere left to report it; finishing the turn matters more.
+			return
+
+	def _end_round(self, reply: AssistantTurn) -> None:
+		"""A reply that asked for no tools ends the turn. Returns only when the turn completed."""
 		if reply.stop_reason == "end_turn" and not reply.tool_calls:
-			if reply.text:
-				self.rounds_text.append(reply.text)
+			if not reply.text.strip():
+				# Replaying an empty answer would make every later request in the session fail.
+				self._log(f"Foreman turn {self.turn_id} ended with an empty reply", f"model: {reply.model}")
+				raise _EndTurn(INTERNAL)
+			self.rounds_text.append(reply.text)
 			self.round_text = []
-			return self._complete()
+			return
 		if reply.stop_reason == "stopped":
 			raise _EndTurn(STOPPED if self.store.is_stop_requested(self.turn_id) else TIMEOUT)
 		if reply.stop_reason == "max_tokens":
 			raise _EndTurn(TRUNCATED)
 		if reply.stop_reason == "refusal":
 			raise _EndTurn(REFUSED)
-		self.store.log_error(
+		self._log(
 			f"Foreman turn {self.turn_id} ended with stop reason {reply.stop_reason}",
 			f"model: {reply.model}\ntool calls: {len(reply.tool_calls)}",
 		)
@@ -435,7 +483,7 @@ class _Turn:
 		try:
 			result = self.registry.run(call.name, call.input, ctx)
 		except Exception:
-			self.store.log_error(f"Foreman tool {call.name} failed", traceback.format_exc())
+			self._log(f"Foreman tool {call.name} failed", traceback.format_exc())
 			result = ToolResult(
 				content={
 					"error": "internal",
@@ -476,8 +524,14 @@ class _Turn:
 			self.emit(self.events.action_proposed(self.store.get_action(result.action_id)))
 		return ToolResultBlock(call.id, result.content, result.is_error)
 
-	def _result(self, code: str | None, text: str) -> TurnResult:
-		return TurnResult(
+	def _finish(self, code: str | None) -> TurnOutcome:
+		"""The one place a turn is finished: record it, then send the terminal event. Never raises."""
+		if code is None:
+			text = self._earlier_text()
+		else:
+			# A refusal's partial text is not an answer the user should keep.
+			text = "" if code == REFUSED else self._streamed_text()
+		result = TurnResult(
 			status="failed" if code else "completed",
 			text=text,
 			refs=tuple(self.refs.values()),
@@ -487,40 +541,43 @@ class _Turn:
 			ended_at=self.clock(),
 			activity=tuple(self.activity.values()),
 		)
-
-	def _complete(self) -> TurnOutcome:
-		result = self._result(None, self._earlier_text())
-		self.store.finish_turn(self.turn_id, result)
-		self.emit(
-			self.events.turn_completed(
-				text=result.text,
-				refs=to_json(result.refs),
-				usage=result.usage.as_dict(),
-				ended_at=result.ended_at,
-			)
-		)
+		try:
+			applied = self.store.finish_turn(self.turn_id, result)
+		except Exception:
+			self._log(f"Foreman could not finish turn {self.turn_id}", traceback.format_exc())
+			applied = False
+		if not applied:
+			# Someone else ended this turn, or the store is down: the recorded ending stands.
+			return replace(result, finished=False)
+		try:
+			if code is None:
+				event = self.events.turn_completed(
+					text=result.text,
+					refs=to_json(result.refs),
+					usage=result.usage.as_dict(),
+					ended_at=result.ended_at,
+				)
+			else:
+				# The Frappe-side emitter fills in `message` from a translatable table keyed by `code`.
+				event = self.events.turn_failed(
+					code=code,
+					message="",
+					retryable=result.retryable,
+					text=result.text,
+					ended_at=result.ended_at,
+				)
+			self.emit(event)
+		except Exception:
+			self._log(f"Foreman could not report the end of turn {self.turn_id}", traceback.format_exc())
 		return result
 
-	def _fail(self, code: str) -> TurnOutcome:
-		# A refusal's partial text is not an answer the user should keep.
-		result = self._result(code, "" if code == REFUSED else self._streamed_text())
-		self.store.finish_turn(self.turn_id, result)
-		# The Frappe-side emitter fills in `message` from a translatable table keyed by `code`.
-		self.emit(
-			self.events.turn_failed(
-				code=code,
-				message="",
-				retryable=result.retryable,
-				text=result.text,
-				ended_at=result.ended_at,
-			)
-		)
-		return result
 
-
-def _assistant_message(reply: AssistantTurn) -> Message:
-	blocks: list[TextBlock | ToolCallBlock] = [TextBlock(reply.text)] if reply.text else []
+def _assistant_message(reply: AssistantTurn) -> Message | None:
+	"""The reply in neutral form, or None when it holds neither visible text nor tool calls."""
+	blocks: list[TextBlock | ToolCallBlock] = [TextBlock(reply.text)] if reply.text.strip() else []
 	blocks.extend(reply.tool_calls)
+	if not blocks:
+		return None
 	return Message("assistant", tuple(blocks), raw=reply.raw)
 
 
