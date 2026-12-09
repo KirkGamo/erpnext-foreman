@@ -1,8 +1,16 @@
 <template>
 	<div class="fm-reply" :class="{ 'is-streaming': streaming }">
 		<!-- render_markdown escapes every piece of model text and writes only its own markup
-		     (markdown.js); record links come only from the refs the backend supplied. -->
-		<div v-if="turn.text" class="fm-md" v-html="html" @click="on_click"></div>
+		     (markdown.js); DOMPurify then holds it to the same allowlist (sanitise.js). Record
+		     links come only from the refs the backend supplied. -->
+		<div
+			v-if="turn.text"
+			ref="md"
+			class="fm-md"
+			v-html="html"
+			@click="on_click"
+			@scroll.capture="on_scroll"
+		></div>
 
 		<template v-if="finished">
 			<ul v-if="chips.length" class="fm-docs" :aria-label="__('Documents')">
@@ -31,13 +39,16 @@
 
 <script>
 import { render_markdown } from "../markdown.js";
+import { sanitise } from "../sanitise.js";
+import { ui, set_wide } from "../store.js";
 import { last_route } from "../activity.js";
 import { doc_route, pill_colour, unique_refs } from "../routes.js";
-import { icon_svg } from "../icons.js";
 import DocChip from "./DocChip.vue";
 import Icon from "./Icon.vue";
 
 const CHIP_LIMIT = 6;
+// The drawer becomes a full-screen sheet below this width (matches the stylesheet).
+const SHEET_MIN_WIDTH = 768;
 
 export default {
 	name: "AnswerText",
@@ -48,7 +59,7 @@ export default {
 		id_prefix: { type: String, required: true },
 	},
 	data() {
-		return { all_chips: false, chip_limit: CHIP_LIMIT };
+		return { ui, all_chips: false, chip_limit: CHIP_LIMIT, shown_text: this.turn.text };
 	},
 	computed: {
 		finished() {
@@ -58,13 +69,14 @@ export default {
 			return unique_refs([this.turn.refs, ...this.turn.activity.map((entry) => entry.refs)]);
 		},
 		html() {
-			return render_markdown(this.turn.text, {
-				streaming: this.streaming,
-				refs: this.refs,
-				id_prefix: this.id_prefix,
-				origin: window.location.origin,
-				chevron: icon_svg("chevron-down"),
-			});
+			return sanitise(
+				render_markdown(this.shown_text, {
+					streaming: this.streaming,
+					refs: this.refs,
+					id_prefix: this.id_prefix,
+					origin: window.location.origin,
+				})
+			);
 		},
 		chips() {
 			return unique_refs([this.turn.refs]).map((ref) => ({
@@ -83,11 +95,76 @@ export default {
 			return last_route(this.turn.activity);
 		},
 	},
+	watch: {
+		// While the answer streams it is drawn at most once a frame, however fast deltas arrive.
+		"turn.text"(text) {
+			if (!this.streaming) {
+				this.shown_text = text;
+				return;
+			}
+			if (this.frame) return;
+			this.frame = requestAnimationFrame(() => {
+				this.frame = null;
+				this.shown_text = this.turn.text;
+			});
+		},
+		streaming(now) {
+			if (!now) {
+				cancelAnimationFrame(this.frame);
+				this.frame = null;
+				this.shown_text = this.turn.text;
+			}
+		},
+		html() {
+			this.$nextTick(() => this.measure_tables());
+		},
+		"ui.wide"() {
+			this.$nextTick(() => this.measure_tables());
+		},
+	},
+	mounted() {
+		this.resize = new ResizeObserver(() => this.measure_tables());
+		this.resize.observe(this.$el);
+		this.measure_tables();
+	},
+	beforeUnmount() {
+		cancelAnimationFrame(this.frame);
+		this.resize.disconnect();
+	},
 	methods: {
-		// "Show all" under a long table is part of the rendered answer, so it is handled here.
+		// Each table box says which sides have more to scroll to (for its edge shadows), and a
+		// table wider than the standard drawer offers the wider one.
+		measure_tables() {
+			if (!this.$refs.md) return;
+			this.$refs.md.querySelectorAll(".fm-table-wrap").forEach((wrap) => {
+				this.mark_edges(wrap);
+				const actions = wrap.parentElement.nextElementSibling;
+				const widen = actions && actions.querySelector('[data-action="widen"]');
+				// The full-screen sheet below 768px has no wider width to offer.
+				const can_widen = !ui.wide && window.innerWidth >= SHEET_MIN_WIDTH;
+				if (widen) widen.hidden = !can_widen || wrap.scrollWidth <= wrap.clientWidth + 1;
+			});
+		},
+		mark_edges(wrap) {
+			const frame = wrap.parentElement;
+			const end = wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft;
+			frame.classList.toggle("has-more-start", wrap.scrollLeft > 1);
+			frame.classList.toggle("has-more-end", end > 1);
+		},
+		on_scroll(event) {
+			if (event.target.classList && event.target.classList.contains("fm-table-wrap")) {
+				this.mark_edges(event.target);
+			}
+		},
+		// "Show all" and "Wider panel" under a table are part of the rendered answer.
 		on_click(event) {
-			const button = event.target.closest('[data-action="show-all"]');
+			const button = event.target.closest("[data-action]");
 			if (!button || !this.$el.contains(button)) return;
+			if (button.dataset.action === "widen") {
+				set_wide(true);
+				return;
+			}
+			if (button.dataset.action !== "show-all") return;
 			const table = this.$el.querySelector(
 				`#${CSS.escape(button.getAttribute("aria-controls"))}`
 			);
@@ -96,7 +173,7 @@ export default {
 			table.querySelectorAll("tr[data-extra]").forEach((row) => (row.hidden = !open));
 			button.setAttribute("aria-expanded", String(open));
 			button.classList.toggle("is-open", open);
-			button.querySelector("span").textContent = open
+			button.querySelector("span:last-child").textContent = open
 				? __("Show fewer")
 				: __("Show all {0}", [button.dataset.count]);
 		},

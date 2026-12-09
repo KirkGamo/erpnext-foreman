@@ -1,5 +1,5 @@
 // The panel's templates insert HTML in three places only: the answer, which render_markdown builds
-// from escaped text, and two fixed icon strings. Everything else from the server or the model
+// from escaped text and DOMPurify then checks, and two fixed icon strings. Everything else from the server or the model
 // (activity labels and summaries, filters, record titles, notices, prompts) goes through Vue's
 // text interpolation, which escapes it. This test fails if a new `v-html` or `innerHTML` appears.
 
@@ -41,4 +41,14 @@ test("HTML is inserted only from the Markdown renderer and fixed icon strings", 
 		assert.ok(ALLOWED.includes(use) || launcher, `${use} in ${path}`);
 	}
 	assert.ok(found.some(([, use]) => use === 'v-html="html"'));
+});
+
+test("the answer's HTML passes through DOMPurify after the renderer", () => {
+	const read = (path) => readFileSync(fileURLToPath(new URL(path, ROOT)), "utf8");
+	assert.match(read("foreman/components/Answer.vue"), /return sanitise\(\s*render_markdown\(/);
+	const sanitiser = read("foreman/sanitise.js");
+	assert.match(sanitiser, /import DOMPurify from "dompurify"/);
+	assert.match(sanitiser, /ALLOWED_URI_REGEXP: DESK_HREF/);
+	const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+	assert.match(pkg.dependencies.dompurify, /^3\.4\.\d+$/);
 });

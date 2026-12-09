@@ -1,5 +1,5 @@
 <template>
-	<a class="fm-doc fm-num" :href="chip.route" :aria-label="label" :title="chip.title || null">
+	<a class="fm-doc" :href="chip.route" :aria-label="label" :title="chip.title || null">
 		{{ chip.name }}
 		<span v-if="chip.status" class="fm-pill" :data-color="chip.colour">{{ chip.status }}</span>
 	</a>
