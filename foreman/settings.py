@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 import frappe
 
-from foreman.agent.actions import CREATABLE, Caps
+from foreman.agent.actions import Caps
 from foreman.agent.loop import Limits
 from foreman.defaults import (
 	DEFAULT_DOCTYPES,
@@ -23,10 +23,9 @@ from foreman.defaults import (
 
 SETTINGS = "Foreman Settings"
 # Set once the default allowlists have been written, so a later migrate never puts back a row an
-# administrator removed.
+# administrator removed. No row is written with Allow create: writes are something an administrator
+# turns on (the demo seed does it for the demo site).
 ALLOWLISTS_SEEDED = "foreman_allowlists_seeded"
-# Set once the record types Foreman may draft have been marked Allow create, for the same reason.
-WRITES_SEEDED = "foreman_writes_seeded"
 
 
 @dataclass(frozen=True)
@@ -137,15 +136,6 @@ def ensure_defaults() -> None:
 			if report not in reports and frappe.db.exists("Report", report):
 				doc.append("allowed_reports", {"report": report})
 		frappe.db.set_default(ALLOWLISTS_SEEDED, "1")
-		changed = True
-	if not frappe.db.get_default(WRITES_SEEDED):
-		rows = {row.document_type: row for row in doc.allowed_doctypes}
-		for doctype in sorted(CREATABLE):
-			if doctype in rows:
-				rows[doctype].allow_create = 1
-			elif frappe.db.exists("DocType", doctype):
-				doc.append("allowed_doctypes", {"document_type": doctype, "allow_create": 1})
-		frappe.db.set_default(WRITES_SEEDED, "1")
 		changed = True
 	if changed:
 		doc.flags.ignore_permissions = True
