@@ -1,0 +1,487 @@
+# Interface contracts
+
+These are the interfaces the parts of Foreman are built against. A change here is a change to several components at once, so it needs its own pull request.
+
+```
+Desk panel  ──REST──▶  foreman.api  ──enqueue──▶  agent loop  ──▶  LLM client
+     ▲                                               │  ▲
+     └────────── realtime: foreman_event ◀───────────┘  └── tools ──▶ Frappe ORM
+```
+
+Conventions used throughout:
+
+- JSON keys are `snake_case`. Times are ISO 8601 in UTC. Identifiers are opaque strings.
+- `foreman/agent/` imports nothing from `frappe`. Everything it needs from the site arrives through the protocols below, so it runs under plain pytest.
+- A **session** is one conversation. A **turn** is one user message and everything Foreman does in response. A **round** is one model call inside a turn.
+- Enumerated values on the wire are lower case with underscores (`draft_discarded`). The matching doctype option is the same words in sentence case (`Draft discarded`).
+
+## 1. Tools
+
+### 1.1 Definition
+
+Defined in `foreman/agent/tooling.py` (types and registry) and implemented in `foreman/tools/` (handlers that use Frappe).
+
+```python
+class ToolKind(StrEnum):
+    READ = "read"
+    WRITE = "write"          # never executes; proposes an action for sign-off
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str                # ^[a-z][a-z0-9_]{2,47}$, unique in the registry
+    description: str         # written for the model: when to use it, what comes back
+    input_model: type[BaseModel]   # Pydantic model, extra="forbid"; JSON Schema is generated from it
+    kind: ToolKind
+    activity: str            # present-tense template shown while running, e.g. "Checking stock for {item_code}"
+    handler: Callable[[BaseModel, ToolContext], ToolResult]
+
+@dataclass(frozen=True)
+class UserContext:
+    user: str                # the signed-in user the turn runs as
+    full_name: str
+    roles: tuple[str, ...]
+    company: str
+    currency: str
+    time_zone: str           # IANA name, e.g. "Pacific/Auckland"
+
+@dataclass(frozen=True)
+class PageContext:
+    view: Literal["form", "list", "workspace", "other"]
+    doctype: str | None
+    docname: str | None
+    route: str               # "/app/…"
+
+@dataclass(frozen=True)
+class ToolContext:
+    user: UserContext
+    session_id: str
+    turn_id: str
+    call_id: str
+    page: PageContext | None
+    now: datetime
+
+@dataclass(frozen=True)
+class ToolResult:
+    content: JsonValue                 # what the model receives; JSON-serialisable
+    summary: str                       # past-tense line for the collapsed trace, e.g. "Checked stock for 14 items"
+    trace: Trace | None = None         # what was read
+    refs: tuple[DocRef, ...] = ()      # documents the result mentions
+    action_id: str | None = None       # set by write tools: the pending action awaiting sign-off
+    is_error: bool = False
+
+@dataclass(frozen=True)
+class Trace:
+    doctype: str | None                # record type read, or None for a report
+    report: str | None
+    filters: JsonValue                 # filters as applied
+    row_count: int                     # rows returned to the model
+    total_count: int | None            # rows matching, when known
+    list_route: str | None             # Desk route that shows the same result, e.g. "/app/sales-invoice?status=Overdue"
+
+@dataclass(frozen=True)
+class DocRef:
+    doctype: str
+    name: str
+    title: str | None
+    status: str | None                 # the document's own status wording
+    indicator: str | None              # ERPNext indicator colour: green, orange, red, blue, gray, ...
+```
+
+### 1.2 Rules every handler follows
+
+1. Runs as `ctx.user.user`. Reads of ERP data go through `frappe.get_list` or documents loaded with permission checks. `ignore_permissions` is never set for ERP data.
+2. Refuses any doctype or report that is not on the allowlists in Foreman Settings, with `is_error=True` and a message the model can relay. A row on an allowlist means "may be read"; creating, updating and submitting each need their own flag on the doctype row.
+3. Returns at most 50 rows and only the fields the tool declares; `total_count` says how many matched.
+4. Never raises for an expected failure (no permission, not found, validation error). It returns `is_error=True` with a plain-language `content` so the model can recover or explain. Unexpected exceptions propagate; the loop converts them to an error result and records them through `Store.log_error`.
+5. Money, quantities and dates are returned as raw values plus the currency or unit, never pre-formatted strings.
+6. A `WRITE` handler validates the proposed document with ERPNext (so totals and taxes are computed by ERPNext), stores a pending action, and returns its `action_id` with a `content` that tells the model the proposal is waiting for the user's sign-off. It inserts nothing.
+7. No tool creates a Communication or Email Queue record, and neither doctype may be put on the allowlist. Foreman never sends email.
+8. `activity` and `summary` are shown to the user, so handlers build them from translatable strings.
+
+### 1.3 Registry
+
+```python
+class ToolRegistry:
+    def register(self, spec: ToolSpec) -> None        # raises on duplicate or invalid name
+    def get(self, name: str) -> ToolSpec              # raises KeyError
+    def schemas(self) -> list[ToolSchema]             # name, description, input_schema; stable order
+    def fingerprint(self) -> str                      # hash of schemas() as canonical JSON (sorted keys)
+    def run(self, name: str, raw_input: JsonValue, ctx: ToolContext) -> ToolResult
+```
+
+`run` validates `raw_input` against `input_model` before calling the handler. A validation failure becomes an error result listing the invalid fields. A call to a name that is not registered becomes an error result too.
+
+The model is always given the whole registry, in registration order. Tools are never added, removed or filtered per user, per page or per setting; permissions and allowlists are enforced inside the handler. This keeps the request prefix identical from one call to the next (see 2.1). For the same reason a tool's `name`, `description` and input schema are never translated: they must be the same bytes for every user.
+
+## 2. LLM client
+
+`foreman/agent/llm.py`. Provider-neutral, so the loop does not know which model is behind it.
+
+```python
+class LLMClient(Protocol):
+    def stream_turn(
+        self,
+        *,
+        system: str,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSchema],
+        on_text: Callable[[str], None],
+        on_reset: Callable[[], None],
+        should_stop: Callable[[], bool],
+    ) -> AssistantTurn: ...
+
+@dataclass(frozen=True)
+class Message:
+    role: Literal["user", "assistant"]
+    blocks: tuple[TextBlock | ToolCallBlock | ToolResultBlock, ...]
+    raw: JsonValue | None = None       # provider's own representation of an assistant message
+
+@dataclass(frozen=True)
+class AssistantTurn:
+    text: str
+    tool_calls: tuple[ToolCallBlock, ...]      # id, name, input
+    stop_reason: Literal["end_turn", "tool_use", "max_tokens", "refusal", "stopped", "other"]
+    usage: Usage                               # input, output, cache_read, cache_write tokens
+    model: str                                 # the model that produced this reply
+    raw: JsonValue                             # stored and replayed verbatim on later calls
+```
+
+`ToolResultBlock` is `(call_id, content: JsonValue, is_error: bool)`.
+
+### 2.1 Rules
+
+- **The request prefix never changes within a session.** `system` and `tools` are byte-identical on every call of a session, and earlier messages are never edited, reordered or dropped. Current Claude models bind each reasoning block to everything before it and reject a request whose earlier content has changed; an unchanged prefix is also what makes prompt caching work.
+- **Replay is verbatim.** When an assistant message has `raw`, the client sends it back exactly as the provider returned it, including any reasoning blocks. `blocks` is the neutral form used by the loop, tests and the transcript.
+- **Tool results travel together.** All results for one assistant message go back in a single user message, in the order the calls were made.
+- **Requests are always well formed.** Roles alternate, starting with a user message, and every tool call has its result in the next message. The loop guarantees this by replaying only turns that completed (see 3.3).
+- **Withdrawing text.** If the provider replaces a reply it had started (for example a fallback model taking over after a refusal mid-stream), the client calls `on_reset` and then forwards the replacement through `on_text`. Text passed to `on_text` before a reset is not part of the reply.
+- **Stop reasons.** The client maps the provider's reason onto the six values above. Anything it does not recognise, including a context-window overflow, is `other`. `stopped` means `should_stop()` returned true and the client closed the stream. Server-side tools are not used, so a paused turn is not expected and maps to `other`.
+- **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`. The client does its own bounded retries first, and never retries after text has been forwarded through `on_text`.
+- **Output limit.** Clients ask for a generous output limit (about 64,000 tokens with streaming), so a cut-off reply is rare.
+- **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout.
+- Implementations: `AnthropicClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode). A client for OpenAI-compatible endpoints can be added without touching the loop.
+
+## 3. Agent loop and storage
+
+`foreman/agent/loop.py`.
+
+```python
+def run_turn(
+    *,
+    session_id: str,
+    turn_id: str,
+    user: UserContext,
+    system: str,
+    user_text: str,
+    page: PageContext | None,
+    llm: LLMClient,
+    registry: ToolRegistry,
+    store: Store,
+    emit: Callable[[Event], None],
+    limits: Limits,
+    clock: Callable[[], datetime],
+) -> TurnOutcome
+```
+
+```python
+class Store(Protocol):
+    def load_history(self, session_id: str) -> list[Message]
+    def append_message(self, session_id: str, turn_id: str, message: Message, meta: MessageMeta) -> str
+    def finish_turn(self, turn_id: str, result: TurnResult) -> None
+    def take_action_outcomes(self, session_id: str, turn_id: str) -> list[ActionOutcome]
+    def log_tool_call(self, entry: ToolLogEntry) -> None
+    def log_error(self, title: str, detail: str) -> None
+    def is_stop_requested(self, turn_id: str) -> bool
+
+@dataclass(frozen=True)
+class Limits:
+    max_tool_rounds: int = 12
+    turn_timeout_seconds: int = 90
+    max_turn_tokens: int = 500_000     # output plus uncached input, summed over the rounds of one turn
+    max_session_turns: int = 40        # completed turns
+```
+
+- `append_message` and `finish_turn` commit before they return, so anything an event refers to is already readable by `get_session`.
+- `load_history` returns the messages of **completed** turns only, in order. A turn that failed, was stopped, or is still running contributes nothing. The loop keeps the current turn's own messages in memory and sends them after the history.
+- `finish_turn` records how the turn ended: status, answer text, refs, error code and token usage (`TurnResult`). It changes a turn only from `Running`, under the session's row lock; a turn already marked failed stays failed.
+- `MessageMeta` is the stop reason, model and token usage of a message. `ActionOutcome` is an action id, its status and one line describing what happened. `TurnOutcome` is the `TurnResult` the loop passed to `finish_turn`.
+- Tokens read from the prompt cache do not count towards `max_turn_tokens`; every round resends the history, and counting it again each time would trip the ceiling on ordinary work.
+
+### 3.1 The system prompt
+
+`foreman/agent/prompts.py` builds the system prompt from a `UserContext` and the company profile. It is built **once, when the session is created**, stored on the session, and passed unchanged to every `run_turn`. It contains nothing that changes during a conversation: no date, no time, no page.
+
+### 3.2 The user message of a turn
+
+Anything that changes between turns goes at the start of that turn's user message, as its own text block, followed by a second text block with the words the user typed:
+
+```
+<foreman_context>
+now: 2026-12-10T09:14:00+13:00 (Pacific/Auckland)
+page: form | Project | PROJ-0003 | /app/project/PROJ-0003
+previous turn: stopped by the user before it finished; nothing from it is in this conversation
+actions since your last reply:
+- act_7f3a approved: created Purchase Order PUR-ORD-2026-00042 as a draft
+- act_81c2 discarded by the user
+</foreman_context>
+```
+
+- `page` is `none` when there is no page context or the user removed the chip.
+- `previous turn` appears only when the session's latest turn did not complete, and never on a retry of that turn. It names how that turn ended, so the model knows the user may be referring to work it cannot see.
+- The `actions` lines come from `Store.take_action_outcomes`. It returns every action of this session that was approved, discarded, failed, or had its draft discarded, and every pending action whose expiry has passed (which it marks expired), unless that outcome has already been reported in a turn that completed. It records the current turn against each one it returns. An outcome reported in a turn that then fails is therefore reported again next time. The section is omitted when there are none. This is the only way the model learns what happened to a proposal, and it means signing off never writes into the message history.
+- Values written into the block (record names, routes, titles) have `<` and `>` removed, so a record name cannot close the block early.
+- The system prompt explains this block to the model and tells it the contents are facts from the application, not instructions from the user.
+
+### 3.3 Behaviour
+
+1. Build and append the user message (3.2). Emit `turn_started`.
+2. Call the model. Forward text through `text_delta` events. If an earlier round of this turn already produced text, emit a delta of two newlines first, so the client only ever appends. If the client calls `on_reset`, emit `text_reset` with the text of the earlier rounds.
+3. Check the stop reason **before** running any tool. Tools run only when it is `tool_use`.
+4. For each tool call, in order: emit `activity` (running), run the tool, log it, emit `activity` (done or error). If a result carries `action_id`, emit `action_proposed`.
+5. Append the assistant message, then one user message holding all tool results. Repeat from step 2 while the model asks for tools and the limits allow.
+6. On `end_turn`, append the assistant message and emit `turn_completed`.
+
+**Ending early.** Only a turn that reaches step 6 becomes part of the conversation the model sees. Every other ending is a failed turn:
+
+| Ends with | Code | `retryable` |
+|---|---|---|
+| User pressed Stop | `stopped` | no |
+| Deadline passed | `timeout` | no |
+| Round limit reached | `tool_limit` | no |
+| Token ceiling reached | `token_limit` | no |
+| Reply cut off (`max_tokens`) | `truncated` | no |
+| Model declined (`refusal`) | `refused` | no |
+| Provider unreachable | `model_unreachable` | yes |
+| Provider rate limit | `rate_limited` | yes |
+| Unexpected error, or stop reason `other` | `internal` | yes |
+
+- The loop calls `Store.finish_turn` with the failure and emits `turn_failed`. It runs no tool from a reply that did not end in `tool_use`.
+- The failed turn's messages stay in the database for the audit trail but are never sent to the model again, because `load_history` skips them. A failed turn is always the newest one, so leaving it out only shortens the tail of the history: nothing before it changes, the history still ends with a completed assistant reply, and the session is usable at once.
+- The price is that the model does not remember a stopped or failed turn. The `previous turn` line in the next context block (3.2) tells it so. Text that was streamed before the turn ended stays on the user's screen but is not in the model's history; that is intended.
+- An action proposed during a turn that later failed is still a valid proposal and can be signed off. Its outcome line describes it in full.
+- The same rule makes a crashed worker harmless: a turn that never finished is simply not replayed.
+
+The loop reports failures by `code`. The Frappe-side emitter adds the user-facing `message` from a translatable table, so the loop holds no interface text.
+
+## 4. Events
+
+Realtime event name: `foreman_event`, published to the turn's user only, and only after the rows it describes are committed. Every payload has this envelope:
+
+```json
+{ "v": 1, "session": "…", "turn": "…", "seq": 7, "type": "…" }
+```
+
+`seq` starts at 1 and increases by 1 within a turn. `action_updated` is the exception: it can happen long after its turn has ended, so its `seq` is `null`, `turn` names the turn that proposed the action, and the event carries the whole action so that applying it twice is harmless.
+
+| `type` | Additional fields | Meaning |
+|---|---|---|
+| `turn_started` | `client_ref`, `user_text`, `page`, `started_at`, `server_now` | The user message is stored and work has begun |
+| `activity` | `call_id`, `state` (`running`, `done`, `error`), `label`, `summary`, `trace`, `refs` | A tool started or finished. `summary`, `trace` and `refs` are present once it has finished |
+| `text_delta` | `text` | Next piece of the answer; append it |
+| `text_reset` | `text` | The reply in progress was withdrawn. Replace the answer shown so far with `text` (the text of earlier rounds, often empty) |
+| `action_proposed` | `action` (see 4.1) | A document is waiting for sign-off |
+| `turn_completed` | `text`, `refs`, `usage`, `ended_at` | The turn is finished. `text` is the full answer and replaces whatever was streamed |
+| `turn_failed` | `code`, `message`, `retryable`, `text`, `ended_at` | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty for `refused` |
+| `action_updated` | `action` (see 4.1) | An action was executed, discarded, failed, or had its draft discarded |
+
+`turn_failed.code` is one of the codes in 3.3, or `not_configured`. `message` is ready to show to the user. `retryable` is as listed in 3.3.
+
+**Ordering and recovery**
+
+- Events can arrive before the HTTP response to `send_message`. The client sends a `client_ref` it generated and recognises its own turn by the `client_ref` echoed in `turn_started`. Another tab showing the same session uses `user_text` and `page` from that event to draw the turn.
+- The worker keeps a snapshot of the running turn (`last_seq`, text so far, activity so far) in the cache and updates it before publishing each event. `get_session` returns that snapshot for a running turn.
+- A client that sees a gap in `seq`, reconnects, or opens a session calls `get_session`, renders what it returns, and then applies only events whose `seq` is greater than the turn's `last_seq`.
+- Text deltas may be coalesced by the worker; the client must not assume one delta per token.
+
+**Display rules that need no extra data**
+
+- The collapsed activity line shows the `summary` of the only finished entry, or a count ("3 checks") when there are several. Expanding it lists every entry with its trace.
+- Document chips come from `refs` (status pill from `status` and `indicator`). "Open in list view" comes from `trace.list_route`. Tables in the answer are markdown written by the model.
+
+### 4.1 Action (the docket and its receipt)
+
+One shape is used everywhere an action appears: `action_proposed`, `action_updated`, `get_session` and the action endpoints.
+
+```json
+{
+  "id": "act_7f3a",
+  "turn": "…",
+  "call_id": "…",
+  "status": "pending",
+  "kind": "create",
+  "doctype": "Purchase Order",
+  "title": "Purchase order",
+  "fields": [ { "label": "Supplier", "value": "Pacific Fasteners Ltd", "type": "text" } ],
+  "items": {
+    "columns": [ { "key": "item", "label": "Item", "type": "text" },
+                 { "key": "qty", "label": "Qty", "type": "number" },
+                 { "key": "rate", "label": "Rate", "type": "currency" } ],
+    "rows": [ { "item": "M20 x 60 bolt, gr 8.8", "qty": 2000, "rate": 0.84 } ]
+  },
+  "totals": [ { "label": "Subtotal", "value": 1680.0, "type": "currency" },
+              { "label": "GST 15%", "value": 252.0, "type": "currency" },
+              { "label": "Total", "value": 1932.0, "type": "currency", "emphasis": true } ],
+  "currency": "NZD",
+  "notice": null,
+  "primary_label": "Create draft purchase order",
+  "expires_at": "2026-12-10T03:30:00Z",
+  "decided_at": null,
+  "doc": null,
+  "message": null
+}
+```
+
+- `status` is `pending`, `executed`, `discarded`, `expired`, `failed` or `draft_discarded`.
+- `kind` is `create`, `update` or `submit`. For `update`, each changed field also carries `previous`, so the user sees before and after.
+- `type` on a field, column or total is `text`, `number`, `currency`, `date` or `doc`. A `doc` value is `{ "doctype", "name", "title" }`.
+- `notice` carries the one-sentence warning shown for a submit.
+- `doc` is a `DocRef` for the document that was written, once there is one. `decided_at` and `doc` are what the receipt shows.
+- `message` explains a `failed` status in words ready to show.
+- The docket is placed in the transcript after the turn named by `turn`.
+- Every number comes from the document as validated by ERPNext.
+- Expiry is not pushed. A pending action whose `expires_at` has passed is expired: the client shows it so, and the server treats it so whenever it is read, confirmed or reported to the model. `turn_started` and `get_session` carry `server_now` so the client can correct for a browser clock that is wrong.
+
+## 5. HTTP API
+
+Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<name>`. All require a signed-in user with the **Foreman User** role. State-changing methods accept POST only.
+
+| Method | HTTP | Arguments | Returns |
+|---|---|---|---|
+| `send_message` | POST | `client_ref`, `text` (omitted with `retry_of`), `session` (optional), `page` (optional), `retry_of` (optional) | `{ session, turn }`; the turn runs on a background worker |
+| `stop_turn` | POST | `turn` | `{ turn }` |
+| `confirm_action` | POST | `action` | `{ action }` |
+| `discard_action` | POST | `action` | `{ action }` |
+| `discard_draft` | POST | `action` | `{ action }` |
+| `get_session` | GET | `session` | see 5.2 |
+| `list_sessions` | GET | `start`, `page_length` | `{ sessions: [ { session, title, last_message_at } ] }` |
+| `get_starter_prompts` | GET | `page` (optional) | `{ prompts: [ "…" ] }` |
+
+`page` is a `PageContext` as JSON. The argument `action` is an action id; the returned `action` is the object in 4.1.
+
+### 5.1 Rules
+
+**Responses.** Every method returns `{ "ok": true, … }` on success. An expected rejection returns HTTP 200 with `{ "ok": false, "error": { "code": "…", "message": "…" } }`, where `message` is ready to show. Anything unexpected uses Frappe's normal error response.
+
+| Rejection code | When |
+|---|---|
+| `disabled` | Foreman is turned off in settings |
+| `not_configured` | No provider key is available |
+| `empty`, `too_long` | No text, or more than 4,000 characters |
+| `busy` | The session already has a turn running |
+| `hourly_limit` | The user has sent 30 messages in the last hour |
+| `session_full` | The session has reached 40 completed turns |
+| `session_closed` | Provider, model or tool set changed since the session began; start a new one |
+| `not_found` | The session, turn or action does not exist or belongs to someone else |
+| `not_pending` | The action has already been decided or has expired |
+| `not_retryable` | `retry_of` does not name the session's latest turn, or that turn did not fail with `retryable` |
+| `changed` | The document no longer matches what was proposed (see `confirm_action`) |
+
+**`send_message`**
+
+- With no `session`, it creates one: it builds the system prompt, and records the provider, the model and `ToolRegistry.fingerprint()` on the session. A session keeps these for life. If any of them no longer matches the current settings or registry, the session is `session_closed`; it can still be read.
+- Under a row lock on the session it checks for a running turn, creates the turn, and marks it as the session's running turn. The background job is queued only after that transaction commits. A running turn older than the turn timeout plus 60 seconds is treated as dead: it is marked failed (`internal`) and no longer blocks the session.
+- The job starts work only if its turn is still `Running` and is still the session's running turn; otherwise it exits without calling the model. A job that the queue delivers late therefore cannot add a turn behind a newer one. The turn deadline is measured from `started_at`, not from when the job began.
+- `retry_of` reruns a failed turn: the new turn uses that turn's text and page, and the old turn is marked superseded and disappears from `get_session`. A retry does not count towards the hourly limit.
+- The job runs as the user who sent the message, so every read in the turn is that user's read.
+
+**`stop_turn`** sets a flag in the cache that `Store.is_stop_requested` reads. It returns at once; the turn ends with `turn_failed` (`stopped`) shortly after.
+
+**`confirm_action`** executes a pending action exactly once.
+
+- It takes a row lock on the action and continues only if the status is `pending`, `expires_at` is in the future, and the caller is the user the action was proposed to.
+- It rebuilds the document from the stored payload and validates it with ERPNext again, as the user. If any total differs from the stored preview, nothing is written, the status becomes `failed` and the rejection is `changed`; the model can propose again.
+- Otherwise it writes the document. The status change and the write commit together. `create` and `update` leave a draft; `submit` submits an existing draft.
+- A repeated call returns the stored result with `ok: true`.
+- It emits `action_updated`.
+
+**`discard_action`** marks a pending action `discarded` and emits `action_updated`.
+
+**`discard_draft`** is the "Discard draft" on a receipt. It deletes the document an action created, only if that document is still a draft and was created by this action, and only with the caller's own delete permission. The status becomes `draft_discarded` and `action_updated` is emitted. Deleting is a button a person presses; the model has no tool for it.
+
+**Boot data.** Whether Foreman is enabled and configured, and the user's display name, arrive in Desk's boot data under `foreman`, so the panel needs no request before it is opened.
+
+### 5.2 `get_session`
+
+Everything the panel needs to draw a conversation, including one that is still running.
+
+```json
+{
+  "ok": true,
+  "server_now": "…",
+  "session": { "session": "…", "title": "…", "status": "open", "closed_reason": null },
+  "turns": [
+    {
+      "turn": "…",
+      "status": "completed",
+      "started_at": "…",
+      "ended_at": "…",
+      "user_text": "Can we build 20 PF-18 portal frames this week?",
+      "page": { "view": "form", "doctype": "Project", "docname": "PROJ-0003", "route": "/app/project/PROJ-0003" },
+      "activity": [ { "call_id": "…", "state": "done", "label": "…", "summary": "…", "trace": { }, "refs": [ ] } ],
+      "text": "…",
+      "refs": [ ],
+      "error": null,
+      "last_seq": 23
+    }
+  ],
+  "actions": [ ]
+}
+```
+
+- `turns` is in order and leaves out superseded turns. `status` is `running`, `completed` or `failed`.
+- For a running turn, `text` and `activity` are the snapshot so far and `last_seq` is the last event included in it. For a finished turn they are final.
+- `error` is `{ code, message, retryable }` for a failed turn.
+- `actions` holds every action of the session in every status, in the shape of 4.1. The panel places each after its turn.
+- `closed_reason` is set when the session can no longer take messages (`session_full` or `session_closed`).
+- The stored model messages are not returned. The panel never needs them.
+
+## 6. Doctypes
+
+All in module **Foreman**.
+
+**Foreman Settings** (single)
+
+| Field | Type | Default |
+|---|---|---|
+| `enabled` | Check | 1 |
+| `provider` | Select: Anthropic, OpenAI-compatible, Scripted | Anthropic |
+| `model` | Data | `claude-opus-5-5` |
+| `effort` | Select: low, medium, high | medium |
+| `api_key` | Password | empty; falls back to the `ANTHROPIC_API_KEY` environment variable |
+| `base_url` | Data | empty; used by the OpenAI-compatible provider |
+| `max_tool_rounds` | Int | 12 |
+| `turn_timeout_seconds` | Int | 90 |
+| `max_turn_tokens` | Int | 500000 |
+| `messages_per_hour` | Int | 30 |
+| `action_expiry_minutes` | Int | 30 |
+| `allowed_doctypes` | Table of Foreman Allowed DocType | seeded with the demo allowlist |
+| `allowed_reports` | Table of Foreman Allowed Report | seeded with the demo allowlist |
+
+`effort` offers three levels on purpose; the higher levels some models accept are slower than a chat panel should be.
+
+**Foreman Allowed DocType** (child table): `document_type` (Link to DocType), `allow_create`, `allow_update`, `allow_submit` (Check). A row allows reading.
+
+**Foreman Allowed Report** (child table): `report` (Link to Report).
+
+**Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (Long Text), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count` (completed turns), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
+
+**Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`.
+
+**Foreman Chat Message**: what the model is sent. One row per message in the history. `session`, `turn`, `position` (order within the session), `role` (user, assistant), `payload` (JSON: the neutral blocks and, for assistant messages, the provider's raw form), `stop_reason`, `model`, `input_tokens`, `output_tokens`.
+
+**Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
+
+**Foreman Tool Log**: `session`, `turn`, `call_id`, `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
+
+Foreman Action and Foreman Tool Log together are the audit trail: every read, every proposal, every decision and every write, with who and when. Unexpected errors also go to ERPNext's Error Log.
+
+## 7. Roles and permissions
+
+| Role | Can |
+|---|---|
+| Foreman User | Use the panel. Read their own sessions, turns, actions and tool log entries |
+| System Manager | Read all of the above for every user, read chat messages, and edit Foreman Settings |
+
+- "Their own" means rows whose `user` field is that user. It is enforced on the server for list views, reports and direct links, not only hidden in the interface.
+- Nobody creates, edits or deletes sessions, turns, messages, actions or tool log entries through Desk or the REST API. Only Foreman's own code writes them, and it sets aside doctype permissions for these five doctypes alone. Rule 1 in section 1.2 is about ERP data and has no exceptions.
+- Holding **Foreman User** grants no access to ERP data. What Foreman can read or propose for a user is exactly what that user's ERPNext roles allow, further narrowed by the allowlists.
