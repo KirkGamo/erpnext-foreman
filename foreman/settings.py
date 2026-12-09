@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 import frappe
 
+from foreman.agent.actions import CREATABLE, Caps
 from foreman.agent.loop import Limits
 from foreman.defaults import (
 	DEFAULT_DOCTYPES,
@@ -24,6 +25,8 @@ SETTINGS = "Foreman Settings"
 # Set once the default allowlists have been written, so a later migrate never puts back a row an
 # administrator removed.
 ALLOWLISTS_SEEDED = "foreman_allowlists_seeded"
+# Set once the record types Foreman may draft have been marked Allow create, for the same reason.
+WRITES_SEEDED = "foreman_writes_seeded"
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,7 @@ class Config:
 	action_expiry_minutes: int
 	allowed_doctypes: dict[str, AllowedDocType]
 	allowed_reports: frozenset[str]
+	caps: Caps = field(default_factory=Caps)
 	# Never shown in a repr, so a logged config cannot leak it.
 	api_key: str = field(default="", repr=False)
 
@@ -64,6 +68,11 @@ class Config:
 
 def _int(value: object, default: int) -> int:
 	number = frappe.utils.cint(value)
+	return number if number > 0 else default
+
+
+def _float(value: object, default: float) -> float:
+	number = frappe.utils.flt(value)
 	return number if number > 0 else default
 
 
@@ -96,6 +105,12 @@ def load_config() -> Config:
 			if row.document_type and row.document_type not in NEVER_ALLOWED
 		},
 		allowed_reports=frozenset(row.report for row in doc.allowed_reports if row.report),
+		caps=Caps(
+			max_lines=_int(doc.get("max_action_lines"), Caps.max_lines),
+			max_quantity=_float(doc.get("max_action_quantity"), Caps.max_quantity),
+			max_value=_float(doc.get("max_action_value"), Caps.max_value),
+			max_per_session=_int(doc.get("max_actions_per_session"), Caps.max_per_session),
+		),
 		api_key=api_key,
 	)
 
@@ -122,6 +137,15 @@ def ensure_defaults() -> None:
 			if report not in reports and frappe.db.exists("Report", report):
 				doc.append("allowed_reports", {"report": report})
 		frappe.db.set_default(ALLOWLISTS_SEEDED, "1")
+		changed = True
+	if not frappe.db.get_default(WRITES_SEEDED):
+		rows = {row.document_type: row for row in doc.allowed_doctypes}
+		for doctype in sorted(CREATABLE):
+			if doctype in rows:
+				rows[doctype].allow_create = 1
+			elif frappe.db.exists("DocType", doctype):
+				doc.append("allowed_doctypes", {"document_type": doctype, "allow_create": 1})
+		frappe.db.set_default(WRITES_SEEDED, "1")
 		changed = True
 	if changed:
 		doc.flags.ignore_permissions = True

@@ -18,9 +18,11 @@
   "decided_by",
   "result_doctype",
   "result_name",
+  "result_modified",
   "reported_in_turn",
   "error",
   "payload_section",
+  "payload_hash",
   "payload",
   "preview"
  ],
@@ -119,6 +121,12 @@
    "options": "result_doctype"
   },
   {
+   "description": "When the created record was last modified as Foreman created it; a draft changed since is not deleted.",
+   "fieldname": "result_modified",
+   "fieldtype": "Datetime",
+   "label": "Result modified at"
+  },
+  {
    "fieldname": "reported_in_turn",
    "fieldtype": "Link",
    "label": "Reported in turn",
@@ -137,6 +145,13 @@
    "label": "Proposal"
   },
   {
+   "description": "SHA-256 of the document as it was shown to the user.",
+   "fieldname": "payload_hash",
+   "fieldtype": "Data",
+   "label": "Payload hash",
+   "length": 64
+  },
+  {
    "fieldname": "payload",
    "fieldtype": "Code",
    "label": "Document to write",
@@ -152,7 +167,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-11 09:00:00.000000",
+ "modified": "2026-12-12 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Action",
