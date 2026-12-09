@@ -1,6 +1,8 @@
 # Running Foreman locally
 
-The Compose stack runs ERPNext v16.63.0 with the `foreman` app baked into a local image (`foreman-erpnext:dev`). It creates one site, `foreman.localhost`, with ERPNext and Foreman installed, and serves it at http://localhost:8080.
+The Compose stack runs ERPNext v16.63.0 with the `foreman` app baked into a local image (`foreman-erpnext:dev`). It creates one site, `foreman.localhost`, with ERPNext and Foreman installed, and serves it at http://foreman.localhost:8080. Browsers resolve `*.localhost` to your own machine, so no hosts entry is needed.
+
+Use that address, not `localhost:8080`: Desk loads at both, but live updates only connect when the address matches the site name.
 
 Run every command below from the repository root in PowerShell. Compose reads `docker/.env` if it exists.
 
@@ -12,13 +14,15 @@ Run every command below from the repository root in PowerShell. Compose reads `d
 
 ## Configure
 
-Copy the example environment file and add your Anthropic API key. The other values default to `admin` and are only applied when the site and database are first created.
+Copy the example environment file and add your Anthropic API key. The two passwords default to `admin` and are only applied when the site and database are first created. Those defaults are for a local demo; set your own before sharing or hosting the stack.
 
 ```powershell
 Copy-Item docker/.env.example docker/.env
 ```
 
 The stack also starts without `docker/.env`; Foreman then has no API key.
+
+A variable set in your shell wins over `docker/.env`. If `ANTHROPIC_API_KEY` is already set in the terminal you run Compose from, that key is the one the stack uses.
 
 ## First start
 
@@ -28,7 +32,7 @@ docker compose -f docker/compose.yaml up -d --build
 
 This builds the image, starts MariaDB and Redis, creates the site, then starts the web, realtime and worker services. Expect about three minutes on a machine that already has the base images, longer if Docker has to pull them first. The command returns once the site is ready.
 
-Open http://localhost:8080 and sign in as `Administrator` with the `ADMIN_PASSWORD` value (default `admin`). The setup wizard and demo data are not part of this stack yet.
+Open http://foreman.localhost:8080 and sign in as `Administrator` with the `ADMIN_PASSWORD` value (default `admin`). The setup wizard and demo data are not part of this stack yet.
 
 Check that every service is up:
 
@@ -45,6 +49,8 @@ The app's code and built assets are part of the image, not mounted from your che
 ```powershell
 docker compose -f docker/compose.yaml up -d --build
 ```
+
+If the migration fails, the web and worker services stay down so that new code is never served against an old schema. Read the reason with `docker compose -f docker/compose.yaml logs create-site`, fix it and run the command again.
 
 To run the migration again by hand:
 

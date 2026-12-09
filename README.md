@@ -12,7 +12,7 @@ A demo ERPNext v16 site for a fictional steel fabrication and construction compa
 
 ## Run it locally
 
-With Docker Desktop installed, run this from the repository root, then open http://localhost:8080:
+With Docker Desktop installed, run this from the repository root, then open http://foreman.localhost:8080:
 
 ```powershell
 docker compose -f docker/compose.yaml up -d --build
