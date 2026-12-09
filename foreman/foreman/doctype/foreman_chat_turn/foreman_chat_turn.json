@@ -1,0 +1,196 @@
+{
+ "actions": [],
+ "creation": "2026-12-10 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "session",
+  "user",
+  "status",
+  "started_at",
+  "ended_at",
+  "turn_column",
+  "client_ref",
+  "superseded",
+  "retryable",
+  "error_code",
+  "error_message",
+  "last_seq",
+  "text_section",
+  "user_text",
+  "answer_text",
+  "page",
+  "activity_section",
+  "activity",
+  "refs",
+  "usage_section",
+  "input_tokens",
+  "usage_column",
+  "output_tokens"
+ ],
+ "fields": [
+  {
+   "fieldname": "session",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Session",
+   "options": "Foreman Chat Session",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "User",
+   "options": "User",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "default": "Running",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Running\nCompleted\nFailed",
+   "search_index": 1
+  },
+  {
+   "fieldname": "started_at",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Started at"
+  },
+  {
+   "fieldname": "ended_at",
+   "fieldtype": "Datetime",
+   "label": "Ended at"
+  },
+  {
+   "fieldname": "turn_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "client_ref",
+   "fieldtype": "Data",
+   "label": "Client reference",
+   "length": 64
+  },
+  {
+   "fieldname": "superseded",
+   "fieldtype": "Check",
+   "label": "Superseded by a retry"
+  },
+  {
+   "fieldname": "retryable",
+   "fieldtype": "Check",
+   "label": "Retryable"
+  },
+  {
+   "fieldname": "error_code",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Error code"
+  },
+  {
+   "fieldname": "error_message",
+   "fieldtype": "Code",
+   "label": "Error message",
+   "ignore_xss_filter": 1
+  },
+  {
+   "fieldname": "last_seq",
+   "fieldtype": "Int",
+   "label": "Last event"
+  },
+  {
+   "fieldname": "text_section",
+   "fieldtype": "Section Break",
+   "label": "Conversation"
+  },
+  {
+   "fieldname": "user_text",
+   "fieldtype": "Code",
+   "ignore_xss_filter": 1,
+   "label": "User text"
+  },
+  {
+   "fieldname": "answer_text",
+   "fieldtype": "Code",
+   "ignore_xss_filter": 1,
+   "label": "Answer"
+  },
+  {
+   "fieldname": "page",
+   "fieldtype": "Code",
+   "label": "Page",
+   "ignore_xss_filter": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "activity_section",
+   "fieldtype": "Section Break",
+   "label": "Activity"
+  },
+  {
+   "fieldname": "activity",
+   "fieldtype": "Code",
+   "label": "Activity",
+   "ignore_xss_filter": 1
+  },
+  {
+   "fieldname": "refs",
+   "fieldtype": "Code",
+   "label": "Documents mentioned",
+   "ignore_xss_filter": 1
+  },
+  {
+   "fieldname": "usage_section",
+   "fieldtype": "Section Break",
+   "label": "Usage"
+  },
+  {
+   "fieldname": "input_tokens",
+   "fieldtype": "Int",
+   "label": "Input tokens"
+  },
+  {
+   "fieldname": "usage_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "output_tokens",
+   "fieldtype": "Int",
+   "label": "Output tokens"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-11 09:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Foreman",
+ "name": "Foreman Chat Turn",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Foreman User"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

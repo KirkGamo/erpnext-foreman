@@ -1,0 +1,110 @@
+{
+ "actions": [],
+ "creation": "2026-12-10 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "session",
+  "turn",
+  "position",
+  "role",
+  "message_column",
+  "stop_reason",
+  "model",
+  "input_tokens",
+  "output_tokens",
+  "payload_section",
+  "payload"
+ ],
+ "fields": [
+  {
+   "fieldname": "session",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Session",
+   "options": "Foreman Chat Session",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "turn",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Turn",
+   "options": "Foreman Chat Turn",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "position",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Position"
+  },
+  {
+   "fieldname": "role",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Role",
+   "options": "user\nassistant"
+  },
+  {
+   "fieldname": "message_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "stop_reason",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Stop reason"
+  },
+  {
+   "fieldname": "model",
+   "fieldtype": "Data",
+   "label": "Model"
+  },
+  {
+   "fieldname": "input_tokens",
+   "fieldtype": "Int",
+   "label": "Input tokens"
+  },
+  {
+   "fieldname": "output_tokens",
+   "fieldtype": "Int",
+   "label": "Output tokens"
+  },
+  {
+   "fieldname": "payload_section",
+   "fieldtype": "Section Break",
+   "label": "Payload"
+  },
+  {
+   "description": "The message exactly as the model is sent it, provider form included.",
+   "fieldname": "payload",
+   "fieldtype": "Code",
+   "ignore_xss_filter": 1,
+   "label": "Payload"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-11 09:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Foreman",
+ "name": "Foreman Chat Message",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}
