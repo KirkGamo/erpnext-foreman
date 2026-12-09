@@ -34,6 +34,7 @@ def check_story(ctx: SeedContext, tally: Tally) -> None:
 		check_work_orders,
 		check_bolt_prices,
 		check_orders_due,
+		check_bank,
 		check_310ub40,
 		check_taxes,
 		check_prompt_drafts,
@@ -154,17 +155,30 @@ def check_work_orders(ctx: SeedContext) -> list[str]:
 
 
 def check_bolt_prices(ctx: SeedContext) -> list[str]:
-	rates = frappe.get_all(
-		"Purchase Order Item",
-		filters={"item_code": history_data.M20, "docstatus": 1},
-		fields=["rate", "parent"],
-		order_by="creation desc",
+	orders = frappe.get_all(
+		"Purchase Order",
+		filters=[
+			["Purchase Order", "docstatus", "=", 1],
+			["Purchase Order", "company", "=", ctx.company],
+			["Purchase Order Item", "item_code", "=", history_data.M20],
+		],
+		fields=["name", "supplier"],
+		order_by="transaction_date desc, creation desc",
+		distinct=True,
 		limit=2,
 	)
+	rates = [
+		flt(
+			frappe.db.get_value(
+				"Purchase Order Item", {"parent": order.name, "item_code": history_data.M20}, "rate"
+			)
+		)
+		for order in orders
+	]
 	problems = []
-	if [flt(row.rate) for row in rates] != [history_data.M20_NEW_RATE, history_data.M20_OLD_RATE]:
-		problems.append(f"the last two orders for {history_data.M20} are at {[row.rate for row in rates]}")
-	suppliers = {frappe.db.get_value("Purchase Order", row.parent, "supplier") for row in rates}
+	if rates != [history_data.M20_NEW_RATE, history_data.M20_OLD_RATE]:
+		problems.append(f"the last two orders for {history_data.M20} are at {rates}")
+	suppliers = {order.supplier for order in orders}
 	if suppliers != {history_data.M20_SUPPLIER}:
 		problems.append(f"the last two orders are from {sorted(suppliers)}")
 	supplier_price = frappe.db.get_value(
@@ -189,19 +203,29 @@ def check_bolt_prices(ctx: SeedContext) -> list[str]:
 
 
 def check_orders_due(ctx: SeedContext) -> list[str]:
-	monday = P.week_days(ctx.today)[0]
+	# "This week" as the Foreman tools read it: today through the next seven days.
 	due = frappe.get_all(
 		"Purchase Order",
 		filters={
 			"company": ctx.company,
 			"docstatus": 1,
 			"per_received": ("<", 100),
-			"schedule_date": ("between", (monday, monday + timedelta(days=6))),
+			"schedule_date": ("between", (ctx.today, ctx.today + timedelta(days=7))),
 		},
 		pluck="name",
 	)
 	if not 3 <= len(due) <= 4:
 		return [f"{len(due)} purchase orders are due this week and not received, not 3 or 4"]
+	return []
+
+
+def check_bank(ctx: SeedContext) -> list[str]:
+	from erpnext.accounts.utils import get_balance_on
+
+	bank = frappe.db.get_value("Company", ctx.company, "default_bank_account")
+	balance = flt(get_balance_on(account=bank, date=ctx.today, company=ctx.company))
+	if balance <= 0:
+		return [f"the bank is overdrawn at {balance:,.2f}"]
 	return []
 
 
