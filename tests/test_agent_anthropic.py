@@ -8,9 +8,16 @@ import anthropic
 import httpx2
 import pytest
 
-from foreman.agent.anthropic_client import FALLBACK_BETA, MAX_OUTPUT_TOKENS, AnthropicClient
+from foreman.agent.anthropic_client import (
+	FALLBACK_BETA,
+	MAX_OUTPUT_TOKENS,
+	WAIT_SLICE_SECONDS,
+	AnthropicClient,
+	to_api_message,
+)
 from foreman.agent.llm import (
 	AssistantTurn,
+	LLMNotConfigured,
 	LLMRateLimited,
 	LLMUnavailable,
 	Message,
@@ -19,7 +26,13 @@ from foreman.agent.llm import (
 	ToolResultBlock,
 	Usage,
 )
+from foreman.agent.loop import Limits, run_turn
+from foreman.agent.tooling import ToolRegistry, UserContext
+from tests.fakes.store import FakeClock, MemoryStore
 
+LOOP_USER = UserContext(
+	"jo@example.com", "Jo Bloggs", ("Stock User",), "Tasman Ridge", "NZD", "Pacific/Auckland"
+)
 TOOLS = [
 	{
 		"name": "get_stock",
@@ -121,16 +134,36 @@ def error_response(status: int, error_type: str, headers: dict[str, str] | None 
 	)
 
 
-def make_client(api: FakeAPI, **kwargs: Any) -> AnthropicClient:
+class FakeTime:
+	"""`sleep` moves `monotonic` on instead of waiting."""
+
+	def __init__(self) -> None:
+		self.now = 0.0
+		self.slept: list[float] = []
+
+	def monotonic(self) -> float:
+		return self.now
+
+	def sleep(self, seconds: float) -> None:
+		self.slept.append(seconds)
+		self.now += seconds
+
+
+def make_client(api: FakeAPI, clock: FakeTime | None = None, **kwargs: Any) -> AnthropicClient:
+	clock = clock or FakeTime()
 	http_client = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(api))
-	return AnthropicClient(api_key="test-key", max_retries=0, http_client=http_client, **kwargs)
+	return AnthropicClient(
+		api_key="test-key", http_client=http_client, sleep=clock.sleep, monotonic=clock.monotonic, **kwargs
+	)
 
 
 class Calls:
-	def __init__(self, stop_after_text: int | None = None) -> None:
+	def __init__(self, stop_after_text: int | None = None, stop_after_checks: int | None = None) -> None:
 		self.text: list[str] = []
 		self.resets = 0
+		self.checks = 0
 		self.stop_after_text = stop_after_text
+		self.stop_after_checks = stop_after_checks
 
 	def on_text(self, text: str) -> None:
 		self.text.append(text)
@@ -139,6 +172,9 @@ class Calls:
 		self.resets += 1
 
 	def should_stop(self) -> bool:
+		self.checks += 1
+		if self.stop_after_checks is not None and self.checks > self.stop_after_checks:
+			return True
 		return self.stop_after_text is not None and len(self.text) >= self.stop_after_text
 
 
@@ -172,7 +208,7 @@ def test_request_uses_adaptive_thinking_caching_and_fallbacks() -> None:
 		{"type": "text", "text": "You are Foreman.", "cache_control": {"type": "ephemeral"}}
 	]
 	assert body["tools"] == TOOLS
-	assert body["thinking"] == {"type": "adaptive"}
+	assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
 	assert body["output_config"] == {"effort": "low"}
 	assert body["cache_control"] == {"type": "ephemeral"}
 	assert body["fallbacks"] == "default"
@@ -192,11 +228,23 @@ def test_request_uses_adaptive_thinking_caching_and_fallbacks() -> None:
 	assert headers["x-stainless-timeout"] == "42.0"
 
 
-def test_fallbacks_can_be_turned_off() -> None:
+@pytest.mark.parametrize(
+	("kwargs", "sent"),
+	[
+		({}, True),
+		({"fallbacks": False}, False),
+		({"base_url": "https://api.anthropic.com/"}, True),
+		({"base_url": "https://llm-proxy.example.test"}, False),
+		({"base_url": "https://llm-proxy.example.test", "fallbacks": True}, True),
+	],
+)
+def test_fallbacks_follow_the_setting_and_the_host(kwargs: dict[str, Any], sent: bool) -> None:
 	api = FakeAPI(stream_response(message_start(), *text_block(0, "Hi"), *ending("end_turn")))
-	call(make_client(api, fallbacks=False))
-	assert "fallbacks" not in api.body
-	assert "anthropic-beta" not in api.requests[-1].headers
+	call(make_client(api, **kwargs))
+	assert ("fallbacks" in api.body) is sent
+	assert (api.requests[-1].headers.get("anthropic-beta") == FALLBACK_BETA) is sent
+	if "base_url" in kwargs:
+		assert api.requests[-1].url.host == httpx2.URL(kwargs["base_url"]).host
 
 
 def test_request_is_the_same_bytes_for_the_same_conversation() -> None:
@@ -342,44 +390,318 @@ def test_mid_reply_fallback_keeps_the_text_and_drops_the_declined_reasoning() ->
 	]
 
 
-def test_rate_limit_is_raised_with_retry_after() -> None:
-	api = FakeAPI(error_response(429, "rate_limit_error", {"retry-after": "7"}))
+def ok() -> httpx2.Response:
+	return stream_response(message_start(), *text_block(0, "Hi"), *ending("end_turn"))
+
+
+def run_loop(client: AnthropicClient, store: MemoryStore, turn_id: str):
+	return run_turn(
+		session_id="ses_1",
+		turn_id=turn_id,
+		user=LOOP_USER,
+		system="You are Foreman.",
+		user_text="Stock of M20?",
+		page=None,
+		llm=client,
+		registry=ToolRegistry(),
+		store=store,
+		emit=lambda event: None,
+		limits=Limits(),
+		clock=FakeClock(),
+	)
+
+
+# Errors and retries
+
+
+def test_rate_limit_then_success_retries_after_the_wait() -> None:
+	clock = FakeTime()
+	api = FakeAPI(error_response(429, "rate_limit_error", {"retry-after": "1"}), ok())
+	reply, _ = call(make_client(api, clock), timeout=30.0)
+	assert reply.text == "Hi"
+	assert len(api.requests) == 2
+	assert sum(clock.slept) == pytest.approx(1.0)
+	assert max(clock.slept) <= WAIT_SLICE_SECONDS
+
+
+def test_rate_limit_longer_than_the_time_left_fails_at_once() -> None:
+	clock = FakeTime()
+	api = FakeAPI(error_response(429, "rate_limit_error", {"retry-after": "120"}), ok())
 	with pytest.raises(LLMRateLimited) as raised:
-		call(make_client(api))
-	assert raised.value.retry_after == 7.0
+		call(make_client(api, clock), timeout=30.0)
+	assert raised.value.retry_after == 120.0
+	assert clock.slept == []
+	assert len(api.requests) == 1
+
+
+def test_backoff_longer_than_the_time_left_fails_at_once() -> None:
+	clock = FakeTime()
+	api = FakeAPI(error_response(529, "overloaded_error"), ok())
+	with pytest.raises(LLMUnavailable):
+		call(make_client(api, clock), timeout=0.4)
+	assert clock.slept == []
 
 
 @pytest.mark.parametrize(("status", "error_type"), [(500, "api_error"), (529, "overloaded_error")])
-def test_server_errors_are_unavailable(status: int, error_type: str) -> None:
+def test_server_errors_are_retried(status: int, error_type: str) -> None:
+	api = FakeAPI(error_response(status, error_type), ok())
+	reply, _ = call(make_client(api))
+	assert reply.text == "Hi"
+	assert len(api.requests) == 2
+
+
+def test_retries_are_bounded() -> None:
+	clock = FakeTime()
+	api = FakeAPI(*(error_response(529, "overloaded_error") for _ in range(3)))
 	with pytest.raises(LLMUnavailable):
-		call(make_client(FakeAPI(error_response(status, error_type))))
+		call(make_client(api, clock))
+	assert len(api.requests) == 3
+	assert sum(clock.slept) == pytest.approx(0.5 + 1.0)
+
+
+def test_stop_during_the_wait_ends_as_stopped() -> None:
+	clock = FakeTime()
+	api = FakeAPI(error_response(529, "overloaded_error"), ok())
+	reply, _ = call(make_client(api, clock), calls=Calls(stop_after_checks=1))
+	assert reply.stop_reason == "stopped"
+	assert reply.text == ""
+	assert len(api.requests) == 1
+	assert clock.slept == [WAIT_SLICE_SECONDS]
+
+
+def test_no_retry_after_text_was_forwarded() -> None:
+	api = FakeAPI(
+		stream_response(
+			message_start(), *text_block(0, "Partial"), error={"type": "overloaded_error", "message": "busy"}
+		),
+		ok(),
+	)
+	calls = Calls()
+	with pytest.raises(LLMUnavailable):
+		call(make_client(api), calls=calls)
+	assert calls.text == ["Partial"]
+	assert len(api.requests) == 1
 
 
 def test_connection_failure_is_unavailable() -> None:
 	def refuse() -> httpx2.Response:
 		raise httpx2.ConnectError("no route to host")
 
+	api = FakeAPI(refuse, refuse, refuse)
 	with pytest.raises(LLMUnavailable):
-		call(make_client(FakeAPI(refuse)))
+		call(make_client(api))
+	assert len(api.requests) == 3
 
 
-def test_error_in_the_middle_of_the_stream_is_unavailable() -> None:
-	api = FakeAPI(
-		stream_response(
-			message_start(), *text_block(0, "Partial"), error={"type": "overloaded_error", "message": "busy"}
-		)
-	)
-	calls = Calls()
-	with pytest.raises(LLMUnavailable):
-		call(make_client(api), calls=calls)
-	assert calls.text == ["Partial"]
+@pytest.mark.parametrize(
+	("status", "error_type"),
+	[(401, "authentication_error"), (403, "permission_error"), (404, "not_found_error")],
+)
+def test_configuration_errors_are_not_configured(status: int, error_type: str) -> None:
+	api = FakeAPI(error_response(status, error_type), ok())
+	with pytest.raises(LLMNotConfigured) as raised:
+		call(make_client(api))
+	assert len(api.requests) == 1
+	assert "test-key" not in str(raised.value)
+	assert raised.value.__suppress_context__
+
+
+def test_not_configured_ends_the_turn_without_logging_the_key() -> None:
+	store = MemoryStore()
+	outcome = run_loop(make_client(FakeAPI(error_response(401, "authentication_error"))), store, "turn_1")
+	assert (outcome.error_code, outcome.retryable) == ("not_configured", False)
+	assert store.errors
+	assert all("test-key" not in title + detail for title, detail in store.errors)
 
 
 def test_a_bad_request_is_not_disguised_as_an_outage() -> None:
+	api = FakeAPI(error_response(400, "invalid_request_error"), ok())
 	with pytest.raises(anthropic.BadRequestError):
-		call(make_client(FakeAPI(error_response(400, "invalid_request_error"))))
+		call(make_client(api))
+	assert len(api.requests) == 1
 
 
 def test_api_key_is_required() -> None:
 	with pytest.raises(ValueError):
 		AnthropicClient(api_key="")
+
+
+# Thinking
+
+
+def summarised_thinking(index: int, *pieces: str) -> list[dict[str, Any]]:
+	deltas = [{"type": "thinking_delta", "thinking": piece} for piece in pieces]
+	return block(
+		index,
+		{"type": "thinking", "thinking": "", "signature": ""},
+		*deltas,
+		{"type": "signature_delta", "signature": "sig-t"},
+	)
+
+
+def test_thinking_is_never_forwarded_and_stays_in_raw() -> None:
+	api = FakeAPI(
+		stream_response(
+			message_start(),
+			*summarised_thinking(0, "Looking at ", "stock."),
+			*text_block(1, "12."),
+			*ending("end_turn"),
+		)
+	)
+	reply, calls = call(make_client(api))
+	assert calls.text == ["12."]
+	assert reply.raw[0] == {"type": "thinking", "thinking": "Looking at stock.", "signature": "sig-t"}
+
+
+def test_stop_is_checked_while_the_model_thinks() -> None:
+	api = FakeAPI(
+		stream_response(
+			message_start(),
+			*summarised_thinking(0, "one", "two", "three", "four"),
+			*text_block(1, "never"),
+			*ending("end_turn"),
+		)
+	)
+	reply, calls = call(make_client(api), calls=Calls(stop_after_checks=4))
+	assert reply.stop_reason == "stopped"
+	assert calls.text == []
+
+
+# Empty replies
+
+
+@pytest.mark.parametrize("content", [[], thinking_block(0, "sig-only")], ids=["no blocks", "thinking only"])
+def test_reply_with_no_text_maps_to_an_empty_turn(content: list[dict[str, Any]]) -> None:
+	api = FakeAPI(stream_response(message_start(), *content, *ending("end_turn")))
+	reply, _ = call(make_client(api))
+	assert reply.text == ""
+	assert reply.tool_calls == ()
+	assert reply.stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize("content", [[], thinking_block(0, "sig-only")], ids=["no blocks", "thinking only"])
+def test_empty_final_reply_fails_the_turn_and_is_never_replayed(content: list[dict[str, Any]]) -> None:
+	api = FakeAPI(stream_response(message_start(), *content, *ending("end_turn")), ok())
+	client = make_client(api)
+	store = MemoryStore()
+	first = run_loop(client, store, "turn_1")
+	assert (first.status, first.error_code) == ("failed", "internal")
+	assert any("empty reply" in title for title, _ in store.errors)
+	assert [m.role for m in store.turn_messages("turn_1")] == ["user"]
+	second = run_loop(client, store, "turn_2")
+	assert second.status == "completed"
+	sent = api.body["messages"]
+	assert [m["role"] for m in sent] == ["user"]
+	assert all(m["content"] for m in sent)
+
+
+@pytest.mark.parametrize(
+	"message",
+	[
+		Message("assistant", ()),
+		Message("assistant", (), raw=[]),
+		Message("assistant", (TextBlock("  "),)),
+		Message("user", (TextBlock(""),)),
+	],
+)
+def test_empty_messages_are_never_sent(message: Message) -> None:
+	with pytest.raises(ValueError):
+		to_api_message(message)
+
+
+# Fallbacks and usage
+
+
+def test_fallback_before_any_output() -> None:
+	api = FakeAPI(
+		stream_response(
+			message_start(model="claude-opus-5"),
+			*block(
+				0,
+				{"type": "fallback", "from": {"model": "claude-opus-5-5"}, "to": {"model": "claude-opus-5"}},
+			),
+			*text_block(1, "Hello"),
+			*ending("end_turn"),
+		)
+	)
+	reply, calls = call(make_client(api))
+	assert calls.text == ["Hello"]
+	assert calls.resets == 0
+	assert reply.model == "claude-opus-5"
+	assert reply.raw == [
+		{"type": "fallback", "from": {"model": "claude-opus-5-5"}, "to": {"model": "claude-opus-5"}},
+		{"type": "text", "text": "Hello"},
+	]
+
+
+def test_usage_after_a_fallback_sums_every_attempt() -> None:
+	iterations = [
+		{"type": "message", "model": "claude-opus-5-5", "input_tokens": 100, "output_tokens": 7},
+		{
+			"type": "fallback_message",
+			"model": "claude-opus-5",
+			"input_tokens": 120,
+			"output_tokens": 30,
+			"cache_read_input_tokens": 4,
+			"cache_creation_input_tokens": 9,
+		},
+	]
+	delta = {
+		"type": "message_delta",
+		"delta": {"stop_reason": "end_turn", "stop_sequence": None},
+		"usage": {"output_tokens": 30, "iterations": iterations},
+	}
+	api = FakeAPI(stream_response(message_start(), *text_block(0, "Hi"), delta, {"type": "message_stop"}))
+	reply, _ = call(make_client(api))
+	assert reply.usage == Usage(input_tokens=220, output_tokens=37, cache_read_tokens=4, cache_write_tokens=9)
+
+
+# Tool input the model got wrong
+
+
+def test_tool_input_that_cannot_be_parsed_raises() -> None:
+	api = FakeAPI(
+		stream_response(
+			message_start(),
+			*block(
+				0,
+				{"type": "tool_use", "id": "t1", "name": "get_stock", "input": {}},
+				{"type": "input_json_delta", "partial_json": "{]]nonsense"},
+			),
+			*ending("tool_use"),
+		)
+	)
+	with pytest.raises(ValueError):
+		call(make_client(api))
+
+
+def test_unparseable_tool_input_ends_the_turn_as_internal() -> None:
+	bad = block(
+		0,
+		{"type": "tool_use", "id": "t1", "name": "get_stock", "input": {}},
+		{"type": "input_json_delta", "partial_json": "{]]nonsense"},
+	)
+	store = MemoryStore()
+	outcome = run_loop(
+		make_client(FakeAPI(stream_response(message_start(), *bad, *ending("tool_use")))), store, "t"
+	)
+	assert (outcome.error_code, outcome.retryable) == ("internal", True)
+	assert "ValueError" in store.errors[0][1]
+	assert store.tool_log == []
+
+
+def test_cut_off_tool_input_reaches_the_tools_as_an_empty_object() -> None:
+	api = FakeAPI(
+		stream_response(
+			message_start(),
+			*block(
+				0,
+				{"type": "tool_use", "id": "t1", "name": "get_stock", "input": {}},
+				{"type": "input_json_delta", "partial_json": '{"item_code": "M2'},
+			),
+			*ending("tool_use"),
+		)
+	)
+	reply, _ = call(make_client(api))
+	# The registry's validation turns this into an error result the model can correct.
+	assert reply.tool_calls == (ToolCallBlock("t1", "get_stock", {}),)

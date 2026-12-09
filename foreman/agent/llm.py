@@ -133,6 +133,11 @@ class LLMUnavailable(Exception):
 	"""The provider could not be reached or failed after the client's own retries."""
 
 
+class LLMNotConfigured(Exception):
+	"""The provider turned the request away because of its configuration: the key, its permissions or
+	the model name. Retrying will not help until someone changes the settings."""
+
+
 class LLMRateLimited(Exception):
 	"""The provider is rate limiting us. `retry_after` is in seconds, when the provider said."""
 
