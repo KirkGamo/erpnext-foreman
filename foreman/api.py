@@ -53,7 +53,8 @@ def send_message(
 
 	# Sessions are not stored yet, so an unknown id cannot be told apart from a real one; only its
 	# shape is checked. The session doctype will turn this into a lookup that can say `not_found`.
-	if session is not None and not messages.is_token(session):
+	# An empty value means no session, as form encoding cannot send a null.
+	if session and not messages.is_token(session):
 		return _reject("not_found", _("That conversation no longer exists. Start a new one."))
 
 	session = session or _new_id("ses")

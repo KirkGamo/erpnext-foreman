@@ -35,4 +35,3 @@ def run_echo_turn(
 		time.sleep(ECHO_PAUSE_SECONDS)
 		emit.text_delta(piece)
 	emit.turn_completed(text=user_text, ended_at=datetime.now(UTC))
-	frappe.logger("foreman").info(f"echo turn {turn} of session {session} sent {emit.events.last_seq} events")

@@ -179,21 +179,17 @@ export default {
 			const turn = add_local_turn(text);
 			this.draft = "";
 			nextTick(() => this.autosize());
-			frappe
-				.call({
-					method: "foreman.api.send_message",
-					type: "POST",
-					args: {
-						text,
-						client_ref: turn.client_ref,
-						session: state.session,
-						page: JSON.stringify(current_page()),
-					},
-				})
-				.then(
-					(r) => accept_response(turn, r && r.message),
-					() => fail_turn(turn)
-				);
+			const args = {
+				text,
+				client_ref: turn.client_ref,
+				page: JSON.stringify(current_page()),
+			};
+			// Left out until there is one: form encoding would send null as an empty string.
+			if (state.session) args.session = state.session;
+			frappe.call({ method: "foreman.api.send_message", type: "POST", args }).then(
+				(r) => accept_response(turn, r && r.message),
+				() => fail_turn(turn)
+			);
 		},
 	},
 };
