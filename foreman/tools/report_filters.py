@@ -25,6 +25,7 @@ class ReportFilter:
 	doctype: str | None = None
 	options: tuple[str, ...] = ()
 	example: str = ""
+	required: bool = False
 
 
 def _company() -> ReportFilter:
@@ -71,7 +72,7 @@ REPORT_FILTERS: dict[str, tuple[ReportFilter, ...]] = {
 		ReportFilter("item_group", "link", "Item Group"),
 	),
 	"BOM Stock Analysis": (
-		ReportFilter("bom", "link", "BOM"),
+		ReportFilter("bom", "link", "BOM", required=True),
 		ReportFilter("warehouse", "link", "Warehouse", example="Raw Steel Yard"),
 		ReportFilter("qty_to_make", "number", example="20"),
 		ReportFilter("show_exploded_view", "check"),
@@ -131,7 +132,8 @@ def describe(spec: ReportFilter) -> str:
 		case _:
 			kind = "a number"
 	example = f", e.g. {spec.example}" if spec.example else ""
-	return f"{spec.fieldname} ({kind}{example})"
+	required = ", required" if spec.required else ""
+	return f"{spec.fieldname} ({kind}{example}{required})"
 
 
 def accepted_text(specs: Sequence[ReportFilter]) -> str:

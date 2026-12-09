@@ -197,6 +197,52 @@ def test_status_choices_are_matched_and_listed(reports: types.ModuleType) -> Non
 		reports.normalise_filters("Sales Order Analysis", {"status": "Overdue"}, CTX)
 
 
+def test_a_missing_required_filter_is_named(reports: types.ModuleType) -> None:
+	with pytest.raises(ToolError, match="BOM Stock Analysis needs bom"):
+		reports.normalise_filters("BOM Stock Analysis", {"qty_to_make": 20}, CTX)
+
+
+@pytest.fixture
+def runnable(reports: types.ModuleType, stub: types.ModuleType, monkeypatch: pytest.MonkeyPatch):
+	stub.local.foreman_config = SimpleNamespace(allowed_reports={"Stock Balance"}, allowed_doctypes=set())
+	stub.db = SimpleNamespace(
+		get_value=lambda *args, **kwargs: SimpleNamespace(
+			is_standard="Yes", report_type="Script Report", disabled=0
+		)
+	)
+	stub.clear_messages = lambda: None
+	query_report = types.ModuleType("frappe.desk.query_report")
+	desk = types.ModuleType("frappe.desk")
+	desk.query_report = query_report
+	monkeypatch.setitem(sys.modules, "frappe.desk", desk)
+	monkeypatch.setitem(sys.modules, "frappe.desk.query_report", query_report)
+	return query_report
+
+
+def test_a_report_that_crashes_on_its_filters_becomes_a_correctable_error(
+	reports: types.ModuleType, runnable: types.ModuleType
+) -> None:
+	def crash(*args: object, **kwargs: object) -> None:
+		raise AttributeError("'str' object has no attribute 'get'")
+
+	runnable.run = crash
+	ctx = SimpleNamespace(user=SimpleNamespace(company="TRS", currency="NZD"))
+	tool_input = reports.RunReportInput(report="stock balance", filters={"item_code": "310UB40"})
+	with pytest.raises(ToolError) as caught:
+		reports.run_report(tool_input, ctx)
+	assert "could not run with these filters (AttributeError)" in caught.value.message
+	assert "It accepts: company" in caught.value.message
+
+
+def test_a_custom_report_is_not_run(reports: types.ModuleType, runnable: types.ModuleType, stub) -> None:
+	stub.db.get_value = lambda *args, **kwargs: SimpleNamespace(
+		is_standard="No", report_type="Report Builder", disabled=0
+	)
+	ctx = SimpleNamespace(user=SimpleNamespace(company="TRS", currency="NZD"))
+	with pytest.raises(ToolError, match="custom report"):
+		reports.run_report(reports.RunReportInput(report="Stock Balance"), ctx)
+
+
 def test_an_unlisted_report_still_checks_dates(reports: types.ModuleType) -> None:
 	assert reports.normalise_filters("Custom Thing", {"x": 1}, CTX) == {"x": 1}
 	with pytest.raises(ToolError, match="YYYY-MM-DD"):

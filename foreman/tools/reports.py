@@ -102,6 +102,12 @@ def normalise_filters(report: str, given: dict[str, Any], ctx: ToolContext) -> d
 			f"{error} {report} accepts: {accepted_text(specs)}.",
 			summary=_("Could not run {0}: a filter was not valid").format(_(report)),
 		) from error
+	missing = [spec.fieldname for spec in specs if spec.required and is_empty(filters.get(spec.fieldname))]
+	if missing:
+		raise ToolError(
+			f"{report} needs {', '.join(missing)}. It accepts: {accepted_text(specs)}.",
+			summary=_("Could not run {0}: a filter is missing").format(_(report)),
+		)
 	if report in ("Accounts Receivable", "Accounts Payable") and filters.get("party"):
 		filters["party_type"] = "Customer" if report == "Accounts Receivable" else "Supplier"
 	return filters
