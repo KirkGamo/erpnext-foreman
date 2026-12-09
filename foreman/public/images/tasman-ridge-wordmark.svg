@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 48" width="240" height="48" role="img" aria-label="Tasman Ridge Structures">
+	<rect x="0" y="0" width="48" height="48" rx="6" fill="#27313B"/>
+	<path d="M8 36 L20 16 L27 27 L32 20 L40 36 Z" fill="#F2C230"/>
+	<rect x="8" y="38" width="32" height="3" fill="#EEF1F4"/>
+	<text x="58" y="25" font-family="Inter, system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="1.5" fill="#27313B">TASMAN RIDGE</text>
+	<text x="58" y="41" font-family="Inter, system-ui, sans-serif" font-size="11" font-weight="500" letter-spacing="4" fill="#5B6B7A">STRUCTURES</text>
+</svg>
