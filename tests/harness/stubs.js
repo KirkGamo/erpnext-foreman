@@ -20,7 +20,18 @@
 	}
 
 	window.__ = format;
-	window.format_number = (value) => Number(value).toLocaleString("en-NZ");
+	window.format_number = (value, format, decimals) =>
+		Number(value).toLocaleString("en-NZ", {
+			minimumFractionDigits: decimals ?? 0,
+			maximumFractionDigits: decimals ?? 3,
+		});
+	// Desk formats money and dates by the site's settings; the demo site uses NZD and dd-mm-yyyy.
+	window.format_currency = (value) =>
+		"$" +
+		Number(value).toLocaleString("en-NZ", {
+			minimumFractionDigits: 2,
+			maximumFractionDigits: 2,
+		});
 
 	window.frappe = {
 		boot: { foreman: { enabled: true, configured: true, user_name: "Hana Kereama" } },
@@ -31,6 +42,13 @@
 			return node;
 		},
 		get_route: () => H.route || [],
+		datetime: {
+			str_to_user(value) {
+				const [date, time] = String(value).split(" ");
+				const [y, m, d] = date.split("-");
+				return [d, m, y].join("-") + (time ? " " + time.slice(0, 5) : "");
+			},
+		},
 		realtime: {
 			socket: { connected: true, on() {} },
 			on(name, handler) {

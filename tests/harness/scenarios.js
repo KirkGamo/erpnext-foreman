@@ -81,10 +81,7 @@
 					out.push([wait, env("text_reset", { text: step[2] })]);
 					break;
 				case "action":
-					out.push([
-						wait,
-						env("action_proposed", { action: { id: "act_7f3a", status: "pending" } }),
-					]);
+					out.push([wait, env("action_proposed", { action: { ...step[2], turn } })]);
 					break;
 				case "completed":
 					out.push([
@@ -246,13 +243,13 @@
 		{ text: "Have bolt prices from Pacific Fasteners gone up?", kind: "role" },
 	];
 
-	function session_payload(turns, closed_reason = null) {
+	function session_payload(turns, closed_reason = null, actions = []) {
 		return {
 			ok: true,
 			server_now: new Date().toISOString(),
 			session: { session: SESSION, title: "Stock", status: "open", closed_reason },
 			turns,
-			actions: [],
+			actions,
 		};
 	}
 
@@ -317,6 +314,171 @@
 		refs: [],
 		last_seq: 3,
 	};
+
+	// -----------------------------------------------------------------------------------------
+	// Proposals (docs/contracts.md section 4.1), as the server sends them for demo prompts 6 and 7
+
+	const Q_ORDER = "Order 2,000 M20 bolts from our usual supplier at the last price.";
+	const ORDER_TEXT =
+		"A purchase order for 2,000 M20 x 60 bolts from Pacific Fasteners Ltd, $7,176.00 including GST, " +
+		"is waiting for your sign-off below. The bolts are already below their reorder level.";
+	const ORDER_TURN_ID = "turn_4444444444444444";
+	const in_minutes = (minutes) => new Date(Date.now() + minutes * 60000).toISOString();
+	const PO_ACTION = {
+		id: "act_7f3a0000000000aa",
+		turn: ORDER_TURN_ID,
+		call_id: "c1",
+		status: "pending",
+		kind: "create",
+		doctype: "Purchase Order",
+		title: "Purchase order",
+		noun: "purchase order",
+		fields: [
+			{
+				label: "Supplier",
+				value: {
+					doctype: "Supplier",
+					name: "Pacific Fasteners Ltd",
+					title: "Pacific Fasteners Ltd",
+				},
+				type: "doc",
+			},
+			{ label: "Required by", value: "2026-12-12", type: "date" },
+			{ label: "Deliver to", value: "Consumables Store - TRS", type: "text" },
+		],
+		items: {
+			columns: [
+				{ key: "item", label: "Item", type: "text", sub_key: "code" },
+				{ key: "qty", label: "Qty", type: "number", unit_key: "unit" },
+				{ key: "rate", label: "Rate", type: "currency" },
+			],
+			rows: [
+				{
+					item: "M20 x 60 bolt, grade 8.8",
+					code: "FAS-M20-60",
+					qty: 2000,
+					unit: "",
+					rate: 3.12,
+					amount: 6240,
+				},
+			],
+		},
+		totals: [
+			{ label: "Subtotal", value: 6240, type: "currency" },
+			{ label: "GST 15%", value: 936, type: "currency" },
+			{ label: "Total", value: 7176, type: "currency", emphasis: true },
+		],
+		currency: "NZD",
+		notice: null,
+		primary_label: "Create draft purchase order",
+		done_label: "Draft purchase order created",
+		assumptions: [],
+		warnings: [
+			"M20 x 60 bolt, grade 8.8 (FAS-M20-60) is below its reorder level: 306 on hand, -174 projected, against a level of 500.",
+		],
+		payload_hash: "9".repeat(64),
+		expires_at: in_minutes(30),
+		decided_at: null,
+		decided_by: null,
+		target: null,
+		doc: null,
+		can_discard_draft: false,
+		message: null,
+	};
+	const PO_DOC = {
+		doctype: "Purchase Order",
+		name: "PUR-ORD-2026-00041",
+		title: null,
+		status: "Draft",
+		indicator: "red",
+	};
+	const PO_EXECUTED = {
+		...PO_ACTION,
+		status: "executed",
+		decided_at: new Date().toISOString(),
+		decided_by: USER,
+		doc: PO_DOC,
+		can_discard_draft: true,
+	};
+	const QUOTE_ACTION = {
+		...PO_ACTION,
+		id: "act_9c1b0000000000bb",
+		doctype: "Quotation",
+		title: "Quotation",
+		noun: "quotation",
+		primary_label: "Create draft quotation",
+		done_label: "Draft quotation created",
+		fields: [
+			{
+				label: "Customer",
+				value: {
+					doctype: "Customer",
+					name: "Coastal Developments Ltd",
+					title: "Coastal Developments Ltd",
+				},
+				type: "doc",
+			},
+			{ label: "Valid until", value: "2027-01-09", type: "date" },
+		],
+		items: {
+			columns: PO_ACTION.items.columns,
+			rows: [
+				{
+					item: "Portal frame, 18 m span",
+					code: "PF-18",
+					qty: 12,
+					unit: "",
+					rate: 11950,
+				},
+				{
+					item: "Delivery, truck and trailer",
+					code: "SVC-DELIVERY",
+					qty: 1,
+					unit: "",
+					rate: 650,
+				},
+			],
+		},
+		totals: [
+			{ label: "Subtotal", value: 144050, type: "currency" },
+			{ label: "GST 15%", value: 21607.5, type: "currency" },
+			{ label: "Total", value: 165657.5, type: "currency", emphasis: true },
+		],
+		warnings: [],
+	};
+	const ORDER_TURN = {
+		turn: ORDER_TURN_ID,
+		status: "completed",
+		started_at: "2026-12-10T01:20:00.000Z",
+		ended_at: "2026-12-10T01:20:30.000Z",
+		user_text: Q_ORDER,
+		page: PAGE,
+		activity: [
+			{
+				call_id: "c1",
+				state: "done",
+				label: "Preparing a purchase order",
+				summary: "Prepared a purchase order for your sign-off",
+				trace: null,
+				refs: [],
+			},
+		],
+		text: ORDER_TEXT,
+		refs: [],
+		error: null,
+		last_seq: 5,
+	};
+	const QUOTE_TURN = {
+		...ORDER_TURN,
+		user_text: "Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.",
+		activity: [{ ...ORDER_TURN.activity[0], label: "Preparing a quotation" }],
+		text:
+			"A quotation for Coastal Developments Ltd for 12 PF-18 portal frames and delivery, " +
+			"$165,657.50 including GST and valid for 30 days, is waiting for your sign-off below.",
+	};
+	const docket_session = (turn, action) => [session_payload([turn], null, [action])];
+	const STALE =
+		"Prices or defaults have changed since this proposal: FAS-M20-60 rate 3.12 is now 3.4. Nothing was created. Ask Foreman for a fresh proposal.";
 
 	// -----------------------------------------------------------------------------------------
 	// Scenarios. `ask` is typed and sent on load; `send` answers send_message; `retry` answers
@@ -657,27 +819,86 @@
 				3
 			).concat(script(RUNNING_TURN.turn, "", [["text", 2000, "Not this week.", 1]], 7)),
 		},
-		"action-ignored": {
-			label: "An action_proposed event is ignored",
-			ask: "Order 2,000 M20 bolts from our usual supplier at the last price",
+		docket: {
+			label: "Docket: a purchase order waiting for sign-off",
+			ask: Q_ORDER,
 			send: {
 				response: OK,
 				steps: [
-					["started", 300],
+					["started", 300, Q_ORDER],
+					["run", 3000, "c1", "Preparing a purchase order"],
 					[
-						"text",
-						6000,
-						"Pacific Fasteners Ltd at **$0.84** each, the price on their last order.",
-						2,
+						"done",
+						2500,
+						"c1",
+						"Preparing a purchase order",
+						"Prepared a purchase order for your sign-off",
 					],
-					["action", 300],
-					[
-						"completed",
-						300,
-						"Pacific Fasteners Ltd at **$0.84** each, the price on their last order.",
-						[],
-					],
+					["action", 100, PO_ACTION],
+					["text", 2000, ORDER_TEXT, 2],
+					["completed", 300, ORDER_TEXT, []],
 				],
+			},
+			confirm: { ok: true, action: { ...PO_EXECUTED, turn: T } },
+			discard: { ok: true, action: { ...PO_ACTION, turn: T, status: "discarded" } },
+		},
+		"docket-quotation": {
+			label: "Docket: a quotation, restored from get_session",
+			stored: true,
+			get_session: docket_session(QUOTE_TURN, { ...QUOTE_ACTION, turn: ORDER_TURN_ID }),
+		},
+		receipt: {
+			label: "Receipt: draft created, with Discard draft",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, PO_EXECUTED),
+			discard_draft: { ok: true, action: { ...PO_EXECUTED, status: "draft_discarded" } },
+		},
+		"receipt-refused": {
+			label: "Receipt: the draft was changed, so it is not deleted",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, PO_EXECUTED),
+			discard_draft: {
+				ok: false,
+				error: {
+					code: "not_draft",
+					message:
+						"The draft has been changed since Foreman created it, so Foreman won't delete it. Delete it in ERPNext if you no longer need it.",
+				},
+				action: { ...PO_EXECUTED, can_discard_draft: false },
+			},
+		},
+		discarded: {
+			label: "Docket discarded",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, { ...PO_ACTION, status: "discarded" }),
+		},
+		"draft-discarded": {
+			label: "Draft discarded",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, { ...PO_EXECUTED, status: "draft_discarded" }),
+		},
+		"docket-expired": {
+			label: "Docket expired",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, { ...PO_ACTION, expires_at: in_minutes(-1) }),
+		},
+		"docket-stale": {
+			label: "Docket failed: prices changed since the proposal",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, {
+				...PO_ACTION,
+				status: "failed",
+				message: STALE,
+			}),
+		},
+		"docket-stale-live": {
+			label: "Sign-off refused: prices changed (press the button)",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, PO_ACTION),
+			confirm: {
+				ok: false,
+				error: { code: "changed", message: STALE },
+				action: { ...PO_ACTION, status: "failed", message: STALE },
 			},
 		},
 	};
@@ -740,6 +961,29 @@
 				}
 				return plan.response;
 			}
+			case "confirm_action":
+			case "discard_action":
+			case "discard_draft": {
+				const key =
+					{ confirm_action: "confirm", discard_action: "discard" }[method] || method;
+				const reply = sc[key];
+				if (reply && reply.action) {
+					// The server also sends action_updated, after the answer.
+					setTimeout(
+						() =>
+							H.emit({
+								v: 1,
+								session: SESSION,
+								turn: reply.action.turn,
+								seq: null,
+								type: "action_updated",
+								action: reply.action,
+							}),
+						H.delay(300)
+					);
+				}
+				return reply;
+			}
 			case "stop_turn": {
 				const text = sc.on_stop || partial;
 				setTimeout(() => {
@@ -770,7 +1014,7 @@
 	const emit = H.emit;
 	H.emit = function (event) {
 		if (H.stopped) return;
-		H.last_seq = event.seq;
+		if (typeof event.seq === "number") H.last_seq = event.seq;
 		emit(event);
 	};
 
@@ -799,6 +1043,21 @@
 					if (line) line.click();
 				},
 				Number(params.get("expand"))
+			);
+		}
+		// `#…&sign=<ms>` (or discard=, undo=) presses a docket button that long after loading.
+		for (const [param, selector] of [
+			["sign", ".fm-docket .fm-btn--solid"],
+			["discard", ".fm-docket__actions > .fm-textlink"],
+			["undo", ".fm-receipt .fm-textlink"],
+		]) {
+			if (!params.get(param)) continue;
+			setTimeout(
+				() => {
+					const button = document.querySelector(selector);
+					if (button) button.click();
+				},
+				Number(params.get(param))
 			);
 		}
 		if (sc.scroll_up) {
