@@ -1,0 +1,52 @@
+[project]
+name = "foreman"
+authors = [
+    { name = "Kirk Gamo", email = "kirkgamo@gmail.com" }
+]
+description = "An assistant built into ERPNext Desk that answers questions and drafts documents from plain-language requests."
+requires-python = ">=3.14,<3.15"
+readme = "README.md"
+dynamic = ["version"]
+# frappe and erpnext are installed and managed by bench; their versions are declared below.
+dependencies = []
+
+[build-system]
+requires = ["flit_core >=3.4,<4"]
+build-backend = "flit_core.buildapi"
+
+[tool.bench.frappe-dependencies]
+frappe = ">=16.60.0,<17.0.0"
+erpnext = ">=16.63.0,<17.0.0"
+
+[tool.ruff]
+line-length = 110
+target-version = "py314"
+
+[tool.ruff.lint]
+select = [
+    "F",
+    "E",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "RUF",
+]
+ignore = [
+    "E101", # indentation contains mixed spaces and tabs (the formatter indents with tabs)
+    "E501", # line too long (the formatter owns line length)
+    "W191", # indentation contains tabs
+    "UP030", # implicit references for positional format fields (translations)
+    "UP031", # format specifiers instead of percent format (translations)
+    "UP032", # f-string instead of `format` call (translations)
+]
+typing-modules = ["frappe.types.DF"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "tab"
+docstring-code-format = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
