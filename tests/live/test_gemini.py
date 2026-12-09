@@ -65,12 +65,14 @@ def registry() -> ToolRegistry:
 	return tools
 
 
-def turn(question: str) -> tuple[Any, MemoryStore, float]:
-	store = MemoryStore()
+def turn(
+	question: str, store: MemoryStore | None = None, turn_id: str = "turn_1"
+) -> tuple[Any, MemoryStore, float]:
+	store = store or MemoryStore()
 	started = time.monotonic()
 	outcome = run_turn(
 		session_id="ses_live",
-		turn_id="turn_1",
+		turn_id=turn_id,
 		user=USER,
 		system=build_system_prompt(USER, "Steel fabrication in Nelson."),
 		user_text=question,
@@ -139,3 +141,15 @@ def test_parallel_calls_answer_together() -> None:
 	# Gemini signs only the first of parallel calls.
 	assert "extra_content" in calls[0][0] and "extra_content" not in calls[0][1]
 	assert "340" in outcome.text and "12" in outcome.text
+
+
+def test_text_reply_signature_is_accepted_on_replay() -> None:
+	before = CountingTransport.sent
+	first, store, took_first = turn("In one sentence, what is a purchase order? Do not use any tools.")
+	assert first.status == "completed", (first.error_code, store.errors)
+	reply = next(m.message for m in store.messages if m.message.role == "assistant")
+	print(f"first turn: {took_first:.2f}s, message-level extra_content: {'extra_content' in reply.raw}")
+	second, store, took_second = turn("And in one sentence, what is a goods receipt?", store, "turn_2")
+	print(f"second turn: {took_second:.2f}s, {CountingTransport.sent - before} requests")
+	assert second.status == "completed", (second.error_code, store.errors)
+	assert CountingTransport.sent - before == 2
