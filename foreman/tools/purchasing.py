@@ -120,10 +120,15 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 	late_orders = [entry for entry in orders.values() if entry["late"]]
 
 	window = "already late" if tool_input.only_overdue else f"due by {domain.show_date(until, today)}"
-	facts = [
-		f"{domain.plural(len(orders), 'purchase order')} with {domain.plural(len(lines), 'line')} still to "
-		f"receive {window}" + ("" if tool_input.only_overdue else f", {len(late_orders)} of them late") + "."
-	]
+	if not orders:
+		facts = [f"No open purchase order line is {window}."]
+	else:
+		facts = [
+			f"{domain.plural(len(orders), 'purchase order')} with {domain.plural(len(lines), 'line')} still to "
+			f"receive {window}"
+			+ ("" if tool_input.only_overdue else f", {len(late_orders)} of them late")
+			+ "."
+		]
 	for entry in (late_orders if late_orders else list(orders.values()))[:4]:
 		facts.append(
 			f"{entry['order']} from {entry['supplier']}: {domain.plural(entry['lines'], 'line')}, expected "
@@ -154,8 +159,12 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 	about = late_orders + [entry for entry in orders.values() if not entry["late"]]
 	return ToolResult(
 		content=content,
-		summary=_("Found {0} {1}, {2} late").format(
-			domain.plural(len(orders), "purchase order"), window, len(late_orders)
+		summary=(
+			_("Found {0} already late").format(domain.plural(len(orders), "purchase order"))
+			if tool_input.only_overdue
+			else _("Found {0} {1}, {2} late").format(
+				domain.plural(len(orders), "purchase order"), window, len(late_orders)
+			)
 		),
 		trace=Trace(
 			doctype="Purchase Order",
@@ -481,7 +490,9 @@ def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolC
 			facts.append(
 				f"{label}: no submitted purchase order" + (f" from {supplier}." if supplier else ".")
 			)
-		if see_prices:
+		# Price list rates matter for one item, or for an item whose price moved; for the rest they
+		# would only crowd out other items' facts.
+		if see_prices and (len(results) == 1 or (change and change["direction"] != "unchanged")):
 			rows = prices.get(code, [])
 			wanted = supplier or (history[0].supplier if history else None)
 			listed = next((row for row in rows if wanted and row["supplier"] == wanted), None)

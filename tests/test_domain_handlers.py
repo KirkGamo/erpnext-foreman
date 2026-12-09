@@ -566,6 +566,13 @@ def test_only_overdue_lists_late_orders(fake: types.ModuleType) -> None:
 	assert "lines" not in content
 
 
+def test_no_late_orders_is_said_plainly(fake: types.ModuleType) -> None:
+	result = _run("purchasing", "get_purchase_orders_due")(PurchaseOrdersDueInput(only_overdue=True))
+	assert result.content["key_facts"] == ["No open purchase order line is already late."]
+	assert result.summary == "Found 0 purchase orders already late"
+	assert result.refs == ()
+
+
 def test_orders_due_this_week_count_late_ones(fake: types.ModuleType) -> None:
 	fake.tables["Purchase Order"] = [
 		_po_line("PO-LATE", "FAS-M20-60", 100, schedule_date=date(2026, 12, 1)),
