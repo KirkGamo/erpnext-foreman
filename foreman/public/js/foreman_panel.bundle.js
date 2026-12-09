@@ -27,4 +27,6 @@ function mount() {
 
 if (!foreman.panel) {
 	foreman.panel = mount();
+	// The drawer exists now, so the launchers can point at it.
+	foreman.set_launcher_state();
 }
