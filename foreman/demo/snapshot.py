@@ -62,6 +62,10 @@ def restore_snapshot() -> None:
 		raise FileNotFoundError(
 			f"No snapshot at {snapshot_path()}. Take one with: bench --site <site> foreman-seed --snapshot"
 		)
+	# The import runs in a separate mariadb client that drops every table. Any table this connection
+	# has read in its open transaction (the reset guard reads Company) holds a metadata lock that
+	# would block that drop forever, so end the transaction first.
+	frappe.db.rollback()
 	import_db_from_sql(source_sql=snapshot_path())
 	frappe.clear_cache()
 
