@@ -1,6 +1,7 @@
 """Company setup: the setup wizard, site settings, fiscal years, cost centres, warehouses and GST."""
 
 import frappe
+from erpnext.accounts.utils import update_cost_center
 from frappe.desk.page.setup_wizard.setup_wizard import setup_complete
 
 from foreman.demo.context import SeedContext
@@ -113,8 +114,9 @@ def create_cost_centres(ctx: SeedContext, tally: Tally) -> None:
 	default = ctx.named(data.DEFAULT_COST_CENTRE)
 	main = ctx.named(data.ERPNEXT_DEFAULT_COST_CENTRE)
 	# Renaming moves every link (company defaults included) from Main to Overheads, leaving no Main.
+	# Cost Center does not allow a plain rename; this is the helper behind Desk's own rename action.
 	if frappe.db.exists("Cost Center", main) and not frappe.db.exists("Cost Center", default):
-		frappe.rename_doc("Cost Center", main, default)
+		update_cost_center(main, data.DEFAULT_COST_CENTRE, "", ctx.company, merge=False)
 		tally.update("Cost Center")
 	root = require(
 		"Cost Center", {"company": ctx.company, "is_group": 1, "parent_cost_center": ("in", ("", None))}
