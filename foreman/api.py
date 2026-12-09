@@ -211,7 +211,7 @@ def send_message(
 	if retried is None and _messages_in_last_hour(user) >= config.messages_per_hour:
 		return _reject(
 			"hourly_limit",
-			_("You've sent {0} messages in the last hour. Wait a little before sending more.").format(
+			_("You've reached the limit of {0} messages an hour. Wait a little before sending more.").format(
 				config.messages_per_hour
 			),
 		)

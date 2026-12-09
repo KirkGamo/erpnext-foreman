@@ -463,11 +463,12 @@ All in module **Foreman**.
 | Field | Type | Default |
 |---|---|---|
 | `enabled` | Check | 1 |
-| `provider` | Select: Anthropic, OpenAI-compatible, Scripted | Anthropic |
-| `model` | Data | `claude-opus-5-5` |
-| `effort` | Select: low, medium, high | medium |
-| `api_key` | Password | empty; falls back to the `ANTHROPIC_API_KEY` environment variable |
-| `base_url` | Data | empty; used by the OpenAI-compatible provider |
+| `provider` | Select: `gemini`, `anthropic`, `openai_compatible`, `scripted` | `gemini` |
+| `model` | Data | empty, meaning the provider's default: `gemini-3.5-flash-lite` for `gemini`, `claude-opus-5-5` for `anthropic`; `openai_compatible` needs one |
+| `effort` | Select: low, medium, high | low |
+| `api_key` | Password | empty; falls back to the `GEMINI_API_KEY` environment variable for `gemini` and `ANTHROPIC_API_KEY` for `anthropic`. Optional for `openai_compatible`; `scripted` needs none |
+| `base_url` | Data | empty; required by `openai_compatible`, and otherwise overrides the provider's own endpoint |
+| `anthropic_fallbacks` | Check | 1; lets the Anthropic API rerun a policy decline on a fallback model |
 | `max_tool_rounds` | Int | 12 |
 | `turn_timeout_seconds` | Int | 90 |
 | `max_turn_tokens` | Int | 500000 |
@@ -477,6 +478,8 @@ All in module **Foreman**.
 | `allowed_reports` | Table of Foreman Allowed Report | seeded with the demo allowlist |
 
 `effort` offers three levels on purpose; the higher levels some models accept are slower than a chat panel should be.
+
+The provider values are written as they are stored, not in sentence case, because they are identifiers that also appear in site configuration. `scripted` plays recorded replies and calls no model; its script comes from the site config key `foreman_script`. A session pins the provider and the model it resolved when it began.
 
 **Foreman Allowed DocType** (child table): `document_type` (Link to DocType), `allow_create`, `allow_update`, `allow_submit` (Check). A row allows reading.
 
