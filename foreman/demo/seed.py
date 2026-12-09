@@ -61,6 +61,7 @@ STEPS: list[Step] = [
 	Step("Update project progress", projects.update_project_progress),
 	Step("Set the company branding", site.set_branding),
 	Step("Create the home workspace", site.create_home_workspace),
+	Step("Arrange the sidebar", site.arrange_sidebar),
 	Step("Check the demo story", story.check_story),
 ]
 

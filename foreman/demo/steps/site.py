@@ -108,11 +108,13 @@ def number_cards(ctx: SeedContext) -> list[tuple[str, dict]]:
 		(
 			"Items below reorder level",
 			# Frappe shows a custom card to a user who is not a System Manager only if they can
-			# read its document type.
+			# read its document type. The currency is cleared because a new card takes the
+			# user's default currency, and the widget then shows a count as money.
 			{
 				"type": "Custom",
 				"method": f"{CARDS_MODULE}.items_below_reorder",
 				"document_type": "Bin",
+				"currency": "",
 				"color": "Yellow",
 			},
 		),
@@ -122,6 +124,7 @@ def number_cards(ctx: SeedContext) -> list[tuple[str, dict]]:
 				"type": "Custom",
 				"method": f"{CARDS_MODULE}.projects_at_risk",
 				"document_type": "Project",
+				"currency": "",
 				"color": "Red",
 			},
 		),
@@ -233,3 +236,118 @@ def create_home_workspace(ctx: SeedContext, tally: Tally) -> None:
 	for user in ["Administrator", *(user.email for user in USERS)]:
 		if frappe.db.exists("User", user):
 			update_doc(tally, "User", user, {"default_workspace": WORKSPACE})
+	# Sign-in lands on the default workspace, but the answer is cached per user.
+	frappe.cache.delete_key("home_page")
+
+
+def has_home_workspace() -> bool:
+	"""Whether the apps screen offers the Tasman Ridge tile: only on a seeded demo site."""
+	return bool(frappe.db.exists("Workspace", WORKSPACE)) and frappe.has_permission(
+		"Workspace", doc=WORKSPACE
+	)
+
+
+# Links a fabrication business opens every day: (label, link type, target). The desk drops any
+# a user cannot read.
+DAILY_LINKS = [
+	("Projects", "DocType", "Project"),
+	("Quotations", "DocType", "Quotation"),
+	("Sales orders", "DocType", "Sales Order"),
+	("Work orders", "DocType", "Work Order"),
+	("Purchase orders", "DocType", "Purchase Order"),
+	("Stock balance", "Report", "Stock Balance"),
+	("Items", "DocType", "Item"),
+]
+# The assistant's own records, shown to System Managers only: (label, doctype).
+ASSISTANT_RECORDS_LABEL = "Assistant records"
+ASSISTANT_RECORDS = [
+	("Chat sessions", "Foreman Chat Session"),
+	("Chat turns", "Foreman Chat Turn"),
+	("Chat messages", "Foreman Chat Message"),
+	("Actions", "Foreman Action"),
+	("Tool log", "Foreman Tool Log"),
+	("Assistant settings", "Foreman Settings"),
+]
+
+
+def sidebar_rows(base: list[dict], *, with_records: bool) -> list[dict]:
+	"""The whole arrangement for the Foreman module's sidebar, as the desk's editor saves one."""
+	keys = {(item.get("link_type"), item.get("link_to")): item["key"] for item in base}
+	rows = [{"key": keys[("Workspace", WORKSPACE)], "label": "Home", "hidden": 0, "child": 0}]
+	rows += [
+		{"added": 1, "type": "Link", "label": label, "link_type": kind, "link_to": target}
+		for label, kind, target in DAILY_LINKS
+	]
+	records = [
+		(label, keys[("DocType", doctype)])
+		for label, doctype in ASSISTANT_RECORDS
+		if ("DocType", doctype) in keys
+	]
+	if with_records:
+		rows.append(
+			{
+				"added": 1,
+				"type": "Section Break",
+				"label": ASSISTANT_RECORDS_LABEL,
+				"collapsible": 1,
+				"keep_closed": 1,
+			}
+		)
+	rows += [
+		{"key": key, "label": label, "hidden": 0 if with_records else 1, "child": 1 if with_records else 0}
+		for label, key in records
+	]
+	return rows
+
+
+def shown_as(items: list[dict]) -> list[tuple]:
+	"""What a stored arrangement says, in a form two arrangements can be compared by."""
+	from frappe.desk.doctype.sidebar.sidebar import item_key
+
+	return [
+		(item_key(item), item.get("label") or "", int(item.get("hidden") or 0), int(item.get("child") or 0))
+		for item in items
+	]
+
+
+def arrange_sidebar(ctx: SeedContext, tally: Tally) -> None:
+	"""Put the home workspace and the daily links in the sidebar, and the assistant's records
+	only in front of System Managers.
+
+	A site arranges a module's sidebar through a `Custom Sidebar` layer: the site's layer for
+	everyone, a user's own on top. The desk drops any link a user cannot read, so the daily links
+	need no roles of their own. The assistant's records are readable by every Foreman User (each
+	sees only their own), so the site's layer hides them and each System Manager's layer brings
+	them back under a section of their own.
+	"""
+	from frappe.desk.doctype.custom_sidebar.address import SidebarAddress
+	from frappe.desk.doctype.custom_sidebar.arrangement import arranged_by, as_sent
+	from frappe.desk.doctype.custom_sidebar.custom_sidebar import arrangement_of, write_layer
+	from frappe.desk.doctype.sidebar.sidebar import item_key
+
+	address = SidebarAddress.of(module=MODULE)
+	base = arrangement_of(address, None, include_own=False)
+	managers = [
+		user
+		for user in ["Administrator", *(user.email for user in USERS)]
+		if frappe.db.exists("User", user) and "System Manager" in frappe.get_roles(user)
+	]
+	for user in [None, *managers]:
+		rows = sidebar_rows(base, with_records=bool(user))
+		below = arrangement_of(address, user, include_own=False)
+		below_hidden = {item_key(item): bool(item.get("hidden")) for item in below}
+		wanted, hidden = arranged_by(below, below_hidden, [as_sent(row) for row in rows])
+		wanted = [{**item, "hidden": int(hidden.get(item_key(item), 0))} for item in wanted]
+		current = address.layer(user)
+		label = APP_NAME if user is None else None
+		if (
+			current is not None
+			and shown_as(arrangement_of(address, user)) == shown_as(wanted)
+			and (label is None or current.label == label)
+		):
+			continue
+		write_layer(address, user, rows, label=label)
+		if current is None:
+			tally.create("Custom Sidebar")
+		else:
+			tally.update("Custom Sidebar")
