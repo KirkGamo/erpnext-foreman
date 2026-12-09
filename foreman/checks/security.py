@@ -23,6 +23,30 @@ from foreman.tools.registry import get_registry
 
 SUPERVISOR = "sione.tupou@tasmanridge.example.com"
 OWNER = "kiri.hemara@tasmanridge.example.com"
+PROJECT_MANAGER = OWNER
+PURCHASING = "priya.sharma@tasmanridge.example.com"
+# Each domain tool, a demo question's input, and what each restricted user must get: "refused", "full",
+# or the record type left out of an otherwise permitted answer.
+DOMAIN_CASES: tuple[tuple[str, dict[str, Any], dict[str, str]], ...] = (
+	(
+		"check_bom_shortage",
+		{"item": "PF-18", "quantity": 20},
+		{SUPERVISOR: "full", PURCHASING: "full", PROJECT_MANAGER: "full"},
+	),
+	("get_project_health", {}, {SUPERVISOR: "refused", PURCHASING: "refused", PROJECT_MANAGER: "full"}),
+	(
+		"get_overdue_receivables",
+		{"min_days_overdue": 31},
+		{SUPERVISOR: "refused", PURCHASING: "refused", PROJECT_MANAGER: "refused"},
+	),
+	("get_purchase_orders_due", {}, {SUPERVISOR: "full", PURCHASING: "full", PROJECT_MANAGER: "full"}),
+	("get_reorder_status", {}, {SUPERVISOR: "full", PURCHASING: "full", PROJECT_MANAGER: "full"}),
+	(
+		"get_purchase_price_history",
+		{"item": "FAS-M20-60"},
+		{SUPERVISOR: "Item Price", PURCHASING: "full", PROJECT_MANAGER: "Item Price"},
+	),
+)
 LOG_DOCTYPES = (SESSION, TURN, "Foreman Tool Log", "Foreman Action")
 MESSAGE = "Foreman Chat Message"
 SETTINGS = "Foreman Settings"
@@ -67,6 +91,24 @@ def refused(user: str, name: str, tool_input: dict[str, Any], *words: str) -> st
 	for word in words:
 		expect(word in message, f"{name} {tool_input} refused without {word!r}: {message}")
 	return result.summary
+
+
+def permitted(user: str, name: str, tool_input: dict[str, Any], expected: str) -> str:
+	"""A tool the user may run answers, and leaves out exactly the record type they cannot read."""
+	result = _tool(user, name, tool_input)
+	expect(not result.is_error, f"{name} was refused: {_message(result)}")
+	left_out = str((result.content or {}).get("left_out", ""))
+	if expected == "full":
+		expect(not left_out, f"{name} left out {left_out}")
+		return result.summary
+	expect(f"({expected})" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
+	return f"{result.summary}; left out {expected}"
+
+
+def _domain_check(user: str, name: str, tool_input: dict[str, Any], outcome: str) -> Callable[[], str]:
+	if outcome == "refused":
+		return lambda: refused(user, name, tool_input, "permission")
+	return lambda: permitted(user, name, tool_input, outcome)
 
 
 def raises(error: type[Exception], call: Callable[[], Any]) -> str:
@@ -160,6 +202,12 @@ def checks() -> list[tuple[str, Callable[[], str]]]:
 			),
 		),
 	]
+	for name, tool_input, outcomes in DOMAIN_CASES:
+		for user, outcome in outcomes.items():
+			label = "refused" if outcome == "refused" else f"answers ({outcome})"
+			items.append(
+				(f"{user.split('@')[0]}: {name} {label}", _domain_check(user, name, tool_input, outcome))
+			)
 	for field in UNSAFE_FIELDS:
 		items += [
 			(
