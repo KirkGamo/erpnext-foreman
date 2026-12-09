@@ -83,11 +83,19 @@ services:
         fi
         bench --site "$$SITE_NAME" set-config -p mute_emails 1
         bench --site "$$SITE_NAME" set-config host_name "http://$$SITE_NAME:8080"
+        # Seed the demo data once: the seed leaves a snapshot behind, so its presence means done.
+        # A failed seed stops the stack here, like a failed migrate, rather than serve half the data.
+        if [ "$$FOREMAN_AUTO_SEED" = "1" ] && [ ! -f "sites/$$SITE_NAME/private/foreman-snapshot/seeded.sql.gz" ]; then
+          echo "Seeding demo data"
+          bench --site "$$SITE_NAME" foreman-seed
+        fi
         echo "Site $$SITE_NAME is ready"
     environment:
       SITE_NAME: foreman.localhost
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
       DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-admin}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-foreman-demo}
+      FOREMAN_AUTO_SEED: ${FOREMAN_AUTO_SEED:-1}
     depends_on:
       configurator:
         condition: service_completed_successfully
@@ -107,6 +115,8 @@ services:
     restart: unless-stopped
     environment:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # For running `bench foreman-seed` by hand; the seed only reads it when it creates a user.
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-foreman-demo}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-H", "Host: foreman.localhost", "http://localhost:8000/api/method/ping"]
       start_period: 60s
