@@ -16,8 +16,15 @@ from foreman.demo.helpers import (
 	price_per_metre,
 	rng,
 	stable_hash,
+	weekdays_between,
 	with_abbr,
 )
+
+
+def test_weekends_between_two_dates() -> None:
+	weekend = weekdays_between(date(2026, 12, 7), date(2026, 12, 20), ("Saturday", "Sunday"))
+	assert weekend == [date(2026, 12, 12), date(2026, 12, 13), date(2026, 12, 19), date(2026, 12, 20)]
+	assert len(weekdays_between(date(2025, 4, 1), date(2027, 3, 31), ("Saturday", "Sunday"))) == 208
 
 
 @pytest.mark.parametrize(

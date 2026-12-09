@@ -45,9 +45,19 @@ SYSTEM_SETTINGS = {
 	"enable_telemetry": 0,
 }
 
-CURRENCY_SETTINGS = {"symbol": "$", "number_format": "#,###.##", "smallest_currency_fraction_value": 0.1}
+CURRENCY_SETTINGS = {"symbol": "$", "number_format": "#,###.##", "smallest_currency_fraction_value": 0.01}
+# Invoices total to the cent; no separate rounded total.
+GLOBAL_DEFAULTS = {"disable_rounded_total": 1}
 
 COST_CENTRES = ["Fabrication", "Construction", "Overheads"]
+# ERPNext creates "Main" as the company's default, round-off and depreciation cost centre. The seed
+# renames it to this one, so every default (and every link to it) lands on Overheads.
+DEFAULT_COST_CENTRE = "Overheads"
+ERPNEXT_DEFAULT_COST_CENTRE = "Main"
+
+# A workshop calendar of weekends over the open fiscal years, so job cards are not planned on them.
+HOLIDAY_LIST = "TRS Workshop Calendar"
+WEEKEND = ("Saturday", "Sunday")
 
 # ERPNext creates "Finished Goods" with the company; the seed reuses it.
 WAREHOUSES = ["Raw Steel Yard", "Fabrication WIP", "Finished Goods", "Consumables Store"]

@@ -5,7 +5,13 @@ from frappe.desk.page.setup_wizard.setup_wizard import setup_complete
 
 from foreman.demo.context import SeedContext
 from foreman.demo.data import company as data
-from foreman.demo.helpers import fiscal_year_bounds, fiscal_year_name, fiscal_years_for_history
+from foreman.demo.helpers import (
+	DAY_NAMES,
+	fiscal_year_bounds,
+	fiscal_year_name,
+	fiscal_years_for_history,
+	weekdays_between,
+)
 from foreman.demo.records import ensure, remove, require, update_doc, update_single
 from foreman.demo.runner import Tally
 
@@ -40,6 +46,7 @@ def configure_site(ctx: SeedContext, tally: Tally) -> None:
 	# makes sure the scheduler is on (a new site starts with it off).
 	update_single(tally, "System Settings", data.SYSTEM_SETTINGS)
 	update_doc(tally, "Currency", data.CURRENCY, {"enabled": 1, **data.CURRENCY_SETTINGS})
+	update_single(tally, "Global Defaults", data.GLOBAL_DEFAULTS)
 	# The demo story raises material requests through Foreman, so ERPNext must not raise its own
 	# when an item drops below its reorder level.
 	update_single(tally, "Stock Settings", {"auto_indent": 0})
@@ -82,7 +89,33 @@ def create_fiscal_years(ctx: SeedContext, tally: Tally) -> None:
 		)
 
 
+def create_workshop_calendar(ctx: SeedContext, tally: Tally) -> None:
+	years = fiscal_years_for_history(ctx.today)
+	start, end = years[0][0], years[-1][1]
+	ensure(
+		tally,
+		"Holiday List",
+		data.HOLIDAY_LIST,
+		{
+			"holiday_list_name": data.HOLIDAY_LIST,
+			"from_date": start,
+			"to_date": end,
+			"holidays": [
+				{"holiday_date": day, "description": DAY_NAMES[day.weekday()], "weekly_off": 1}
+				for day in weekdays_between(start, end, data.WEEKEND)
+			],
+		},
+	)
+	update_doc(tally, "Company", ctx.company, {"default_holiday_list": data.HOLIDAY_LIST})
+
+
 def create_cost_centres(ctx: SeedContext, tally: Tally) -> None:
+	default = ctx.named(data.DEFAULT_COST_CENTRE)
+	main = ctx.named(data.ERPNEXT_DEFAULT_COST_CENTRE)
+	# Renaming moves every link (company defaults included) from Main to Overheads, leaving no Main.
+	if frappe.db.exists("Cost Center", main) and not frappe.db.exists("Cost Center", default):
+		frappe.rename_doc("Cost Center", main, default)
+		tally.update("Cost Center")
 	root = require(
 		"Cost Center", {"company": ctx.company, "is_group": 1, "parent_cost_center": ("in", ("", None))}
 	)
@@ -93,6 +126,15 @@ def create_cost_centres(ctx: SeedContext, tally: Tally) -> None:
 			ctx.named(name),
 			{"cost_center_name": name, "parent_cost_center": root, "company": ctx.company, "is_group": 0},
 		)
+	update_doc(
+		tally,
+		"Company",
+		ctx.company,
+		{"cost_center": default, "round_off_cost_center": default, "depreciation_cost_center": default},
+	)
+	# A site seeded before the rename existed has both; Main must not stay usable.
+	if frappe.db.exists("Cost Center", main):
+		update_doc(tally, "Cost Center", main, {"disabled": 1})
 
 
 def create_warehouses(ctx: SeedContext, tally: Tally) -> None:
@@ -137,6 +179,7 @@ def create_gst_templates(ctx: SeedContext, tally: Tally) -> None:
 	sales_account = _account(ctx, data.GST_SALES_ACCOUNT)
 	purchase_account = _account(ctx, data.GST_PURCHASE_ACCOUNT)
 	description = f"GST {data.GST_RATE:g}%"
+	cost_centre = require("Cost Center", ctx.named(data.DEFAULT_COST_CENTRE))
 	ensure(
 		tally,
 		"Sales Taxes and Charges Template",
@@ -151,6 +194,7 @@ def create_gst_templates(ctx: SeedContext, tally: Tally) -> None:
 					"account_head": sales_account,
 					"description": description,
 					"rate": data.GST_RATE,
+					"cost_center": cost_centre,
 				}
 			],
 		},
@@ -171,6 +215,7 @@ def create_gst_templates(ctx: SeedContext, tally: Tally) -> None:
 					"account_head": purchase_account,
 					"description": description,
 					"rate": data.GST_RATE,
+					"cost_center": cost_centre,
 				}
 			],
 		},

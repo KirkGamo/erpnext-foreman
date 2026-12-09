@@ -24,6 +24,15 @@ def post_opening_stock(ctx: SeedContext, tally: Tally) -> None:
 				"valuation_rate": item.buying_rate,
 			}
 		)
+	for code, qty in stock_data.OPENING_STOCK_ON_FLOOR.items():
+		rows.append(
+			{
+				"item_code": code,
+				"warehouse": ctx.named(stock_data.FLOOR_WAREHOUSE),
+				"qty": qty,
+				"valuation_rate": item_data.ITEMS_BY_CODE[code].buying_rate,
+			}
+		)
 	ensure(
 		tally,
 		"Stock Reconciliation",
@@ -61,6 +70,7 @@ def create_workstations(ctx: SeedContext, tally: Tally) -> None:
 					for component, cost in workstation.costs
 				],
 				"working_hours": [{"start_time": data.SHIFT[0], "end_time": data.SHIFT[1]}],
+				"holiday_list": company_data.HOLIDAY_LIST,
 			},
 		)
 	for name, workstation, description in data.OPERATIONS:
@@ -73,7 +83,6 @@ def create_workstations(ctx: SeedContext, tally: Tally) -> None:
 
 
 def create_boms(ctx: SeedContext, tally: Tally) -> None:
-	workstations = {name: workstation for name, workstation, _ in data.OPERATIONS}
 	for bom in data.BOMS:
 		ensure(
 			tally,
@@ -90,7 +99,11 @@ def create_boms(ctx: SeedContext, tally: Tally) -> None:
 				"with_operations": 1,
 				"items": [{"item_code": code, "qty": qty} for code, qty in bom.components],
 				"operations": [
-					{"operation": operation, "workstation": workstations[operation], "time_in_mins": minutes}
+					{
+						"operation": operation,
+						"workstation": bom.workstation_for(operation),
+						"time_in_mins": minutes,
+					}
 					for operation, minutes in bom.operations
 				],
 			},

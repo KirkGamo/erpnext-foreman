@@ -9,7 +9,13 @@ from dataclasses import dataclass
 from foreman.demo.data.items import ITEMS
 from foreman.demo.helpers import money
 
-SUPPLIER_GROUPS = ("Steel Mills", "Steel Merchants", "Fasteners", "Coatings and Galvanising", "Crane Hire")
+SUPPLIER_GROUPS = (
+	"Steel Distributors",
+	"Steel Merchants",
+	"Fasteners",
+	"Coatings and Galvanising",
+	"Crane Hire",
+)
 CUSTOMER_GROUPS = ("Developers", "Main Contractors", "Councils", "Commercial")
 # Children of the "New Zealand" territory that ERPNext's setup creates.
 TERRITORIES = ("Auckland", "Waikato", "Bay of Plenty", "Wellington", "Canterbury")
@@ -67,17 +73,17 @@ class Party:
 
 SUPPLIERS = (
 	Party(
-		"Kaimai Rolling Mills Ltd",
-		"Steel Mills",
+		"Kaimai Steel Distributors Ltd",
+		"Steel Distributors",
 		"Waikato",
 		"20th of the month following",
-		"kaimaimills.example.com",
-		Address("140 Mill Road", "Hamilton", "3204", "Horotiu"),
+		"kaimaisteel.example.com",
+		Address("140 Kapua Road", "Hamilton", "3204", "Horotiu"),
 		Contact("Grant", "Whitfield", "Sales Manager"),
 	),
 	Party(
 		"Tarawera Plate and Section Ltd",
-		"Steel Mills",
+		"Steel Distributors",
 		"Bay of Plenty",
 		"20th of the month following",
 		"taraweraplate.example.com",
@@ -218,7 +224,7 @@ CUSTOMERS = (
 # Which suppliers carry each stock and bought-in group, main supplier first. A second supplier
 # charges a little more; "our usual supplier at the last price" is the first one.
 SUPPLIERS_BY_GROUP = {
-	"Steel Sections": ("Kaimai Rolling Mills Ltd", "Ranui Steel Merchants Ltd"),
+	"Steel Sections": ("Kaimai Steel Distributors Ltd", "Ranui Steel Merchants Ltd"),
 	"Plate": ("Tarawera Plate and Section Ltd", "Brightwater Metals Ltd"),
 	"Purlins and Girts": ("Brightwater Metals Ltd", "Ranui Steel Merchants Ltd"),
 	"Fasteners": ("Pacific Fasteners Ltd",),

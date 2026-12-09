@@ -18,6 +18,9 @@ FISCAL_YEAR_START_MONTH = 4
 # How far back the demo history reaches; opening stock is dated just before it.
 HISTORY_DAYS = 183
 
+# Named here rather than read from the locale, which may not be English.
+DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
 
 def days_ago(today: date, days: int) -> date:
 	return today - timedelta(days=days)
@@ -50,6 +53,13 @@ def fiscal_years_for_history(today: date, history_days: int = HISTORY_DAYS) -> l
 	while earliest[0] < years[0][0]:
 		years.insert(0, fiscal_year_bounds(years[0][0] - timedelta(days=1)))
 	return years
+
+
+def weekdays_between(start: date, end: date, day_names: Sequence[str]) -> list[date]:
+	"""Every date from `start` to `end` inclusive that falls on one of `day_names` ("Saturday", ...)."""
+	wanted = {DAY_NAMES.index(day) for day in day_names}
+	days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
+	return [day for day in days if day.weekday() in wanted]
 
 
 def money(value: float | Decimal) -> float:

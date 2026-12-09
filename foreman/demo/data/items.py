@@ -1,7 +1,7 @@
 """Units, item groups and the item master, with standard buying and selling prices in NZD (excl. GST).
 
-Steel is priced per kilogram at the mill and stocked per metre, so section prices are derived from
-the section's mass per metre. Prices are what a mid-size New Zealand fabricator might pay in 2026;
+Steel is priced per kilogram by the distributor and stocked per metre, so section prices are derived
+from the section's mass per metre. Prices are what a mid-size New Zealand fabricator might pay in 2026;
 they only need to be plausible and consistent with each other.
 """
 
@@ -11,8 +11,10 @@ from foreman.demo.helpers import money, price_per_metre
 
 # Units ERPNext's setup wizard creates (erpnext/setup/setup_wizard/data/uom_data.json).
 ERPNEXT_UOMS = ("Nos", "Kg", "Litre", "Hour")
-# Units the seed adds. ERPNext ships "Meter"; the demo uses NZ spelling.
+# Units the seed adds. ERPNext ships "Meter"; the demo uses NZ spelling and disables "Meter" so
+# pickers offer only one.
 NEW_UOMS = ("Metre",)
+DISABLED_UOMS = ("Meter",)
 
 ITEM_GROUPS = (
 	"Steel Sections",
@@ -27,6 +29,17 @@ ITEM_GROUPS = (
 
 # Selling price of stocked steel sold supply-only, as a multiple of the buying price.
 STEEL_MARKUP = 1.3
+
+# Days from order to delivery, by item group; a few items differ from their group.
+LEAD_TIME_DAYS = {
+	"Steel Sections": 7,
+	"Plate": 10,
+	"Purlins and Girts": 5,
+	"Fasteners": 2,
+	"Paint and Coatings": 3,
+	"Workshop Consumables": 2,
+}
+ITEM_LEAD_TIME_DAYS = {"GALV-HDG": 5}
 
 
 @dataclass(frozen=True)
@@ -52,6 +65,10 @@ class Item:
 	@property
 	def is_sales_item(self) -> bool:
 		return self.selling_rate is not None
+
+	@property
+	def lead_time_days(self) -> int:
+		return ITEM_LEAD_TIME_DAYS.get(self.code, LEAD_TIME_DAYS.get(self.group, 0))
 
 
 def _steel(
@@ -84,15 +101,15 @@ def _purlin(code: str, name: str, kg_per_metre: float, description: str) -> Item
 	return _steel(code, name, "Purlins and Girts", kg_per_metre, 5.20, description)
 
 
-def _plate(code: str, name: str, description: str) -> Item:
+def _plate(code: str, name: str, description: str, rate_per_kg: float = 2.60) -> Item:
 	return Item(
 		code=code,
 		name=name,
 		group="Plate",
 		uom="Kg",
 		description=description,
-		buying_rate=2.60,
-		selling_rate=money(2.60 * STEEL_MARKUP),
+		buying_rate=rate_per_kg,
+		selling_rate=money(rate_per_kg * STEEL_MARKUP),
 		warehouse="Raw Steel Yard",
 	)
 
@@ -182,6 +199,12 @@ ITEMS: tuple[Item, ...] = (
 	_plate("PL-12", "12 mm plate", "12 mm mild steel plate, grade 250, 2400 x 1200 sheets"),
 	_plate("PL-16", "16 mm plate", "16 mm mild steel plate, grade 250, 2400 x 1200 sheets"),
 	_plate("PL-20", "20 mm plate", "20 mm mild steel plate, grade 250, 2400 x 1200 sheets"),
+	_plate(
+		"PL-CHQ-6",
+		"6 mm chequer plate",
+		"6 mm mild steel chequer (floor) plate, 2400 x 1200 sheets, for stair treads and landings",
+		rate_per_kg=2.95,
+	),
 	# Galvanised cold-formed purlins and girts.
 	_purlin("Z200-15", "Z200 purlin 1.5 mm", 4.7, "Z200 purlin, 1.5 mm, galvanised, G450"),
 	_purlin("Z250-18", "Z250 purlin 1.8 mm", 6.6, "Z250 purlin, 1.8 mm, galvanised, G450"),
@@ -283,21 +306,21 @@ ITEMS: tuple[Item, ...] = (
 		"PF-12",
 		"Portal frame, 12 m span",
 		7450.00,
-		1180,
+		1035,
 		"Single-span portal frame, 12 m span, 4.8 m eaves, 310UB columns and rafters, primed and painted",
 	),
 	_assembly(
 		"PF-18",
 		"Portal frame, 18 m span",
 		11950.00,
-		1840,
+		1715,
 		"Single-span portal frame, 18 m span, 6 m eaves, 410UB columns and 360UB rafters, primed and painted",
 	),
 	_assembly(
 		"PF-24",
 		"Portal frame, 24 m span",
 		17600.00,
-		2760,
+		2350,
 		"Single-span portal frame, 24 m span, 7 m eaves, 410UB columns and rafters, primed and painted",
 	),
 	_assembly(
@@ -332,7 +355,7 @@ ITEMS: tuple[Item, ...] = (
 		"MB-6000",
 		"Mezzanine beam, 6 m",
 		2150.00,
-		340,
+		352,
 		"410UB53.7 mezzanine beam, 6 m, end plates fitted, drilled, primed and painted",
 	),
 	# Services. Galvanising and crane hire are bought in; erection, detailing and delivery are our own.

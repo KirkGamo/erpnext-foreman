@@ -59,14 +59,23 @@ OPERATIONS = (
 	("Weld", "Weld Bay 1", "Fit up and weld plates, haunches and stiffeners"),
 	("Blast and Paint", "Blast and Paint Booth", "Grit blast to Sa 2.5 and apply the paint system"),
 )
+DEFAULT_WORKSTATIONS = {name: workstation for name, workstation, _ in OPERATIONS}
+
+# Trusses and stairs are lighter work and go to the second weld bay.
+LIGHT_WORK = (("Weld", "Weld Bay 2"),)
 
 
 @dataclass(frozen=True)
 class Bom:
 	item: str
 	components: tuple[tuple[str, float], ...]
-	# Operation name and minutes per unit; each runs at the operation's default workstation.
+	# Operation name and minutes per unit; each runs at the operation's default workstation unless
+	# `workstations` names another for it.
 	operations: tuple[tuple[str, float], ...]
+	workstations: tuple[tuple[str, str], ...] = ()
+
+	def workstation_for(self, operation: str) -> str:
+		return dict(self.workstations).get(operation) or DEFAULT_WORKSTATIONS[operation]
 
 
 BOMS = (
@@ -139,6 +148,7 @@ BOMS = (
 			("CON-GRIT", 18),
 		),
 		(("Saw", 70), ("Weld", 300), ("Blast and Paint", 120)),
+		LIGHT_WORK,
 	),
 	Bom(
 		"TR-15",
@@ -153,12 +163,14 @@ BOMS = (
 			("CON-GRIT", 22),
 		),
 		(("Saw", 85), ("Weld", 370), ("Blast and Paint", 150)),
+		LIGHT_WORK,
 	),
 	Bom(
 		"ST-3000",
 		(
 			("200PFC", 9.6),
-			("PL-10", 120),
+			("PL-CHQ-6", 96),
+			("PL-10", 24),
 			("SHS-75x75x5", 4),
 			("FAS-M16-50", 24),
 			("PNT-ZP-PRIMER", 5),
@@ -168,12 +180,14 @@ BOMS = (
 			("CON-GRIT", 20),
 		),
 		(("Saw", 40), ("Drill", 30), ("Weld", 360), ("Blast and Paint", 150)),
+		LIGHT_WORK,
 	),
 	Bom(
 		"ST-4200",
 		(
 			("200PFC", 13.2),
-			("PL-10", 170),
+			("PL-CHQ-6", 140),
+			("PL-10", 30),
 			("SHS-75x75x5", 7),
 			("FAS-M16-50", 32),
 			("PNT-ZP-PRIMER", 7),
@@ -183,6 +197,7 @@ BOMS = (
 			("CON-GRIT", 28),
 		),
 		(("Saw", 55), ("Drill", 40), ("Weld", 480), ("Blast and Paint", 200)),
+		LIGHT_WORK,
 	),
 	Bom(
 		"MB-6000",

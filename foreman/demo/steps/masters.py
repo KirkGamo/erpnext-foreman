@@ -20,6 +20,9 @@ def create_groups(ctx: SeedContext, tally: Tally) -> None:
 		require("UOM", uom)
 	for uom in item_data.NEW_UOMS:
 		ensure(tally, "UOM", uom, {"uom_name": uom, "must_be_whole_number": 0})
+	for uom in item_data.DISABLED_UOMS:
+		if frappe.db.exists("UOM", uom):
+			update_doc(tally, "UOM", uom, {"enabled": 0})
 
 	item_root = require("Item Group", {"is_group": 1, "parent_item_group": ("in", ("", None))})
 	for name in item_data.ITEM_GROUPS:
@@ -185,6 +188,7 @@ def create_items(ctx: SeedContext, tally: Tally) -> None:
 				"is_purchase_item": int(item.is_purchase_item),
 				"is_sales_item": int(item.is_sales_item),
 				"valuation_rate": item.buying_rate or 0,
+				"lead_time_days": item.lead_time_days,
 				"weight_per_unit": item.weight_per_unit or 0,
 				"weight_uom": item.weight_uom,
 				"item_defaults": [{key: value for key, value in defaults.items() if value}],
