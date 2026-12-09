@@ -306,7 +306,7 @@ Realtime event name: `foreman_event`, published to the turn's user only, and onl
 | `action_proposed` | `action` (see 4.1) | A document is waiting for sign-off |
 | `turn_completed` | `text`, `refs`, `usage`, `ended_at` | The turn is finished. `text` is the full answer and replaces whatever was streamed. `usage` is `{ input_tokens, output_tokens, cache_read_tokens, cache_write_tokens }` |
 | `turn_failed` | `code`, `message`, `retryable`, `text`, `ended_at` | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty for `refused` |
-| `action_updated` | `action` (see 4.1) | An action was executed, discarded, failed, or had its draft discarded |
+| `action_updated` | `action` (see 4.1) | An action was executed, discarded, failed, superseded, or had its draft discarded. `seq` is `null` |
 
 `turn_failed.code` is one of the codes in 3.3, which include `not_configured`. `message` is ready to show to the user. `retryable` is as listed in 3.3.
 
@@ -340,38 +340,62 @@ One shape is used everywhere an action appears: `action_proposed`, `action_updat
   "kind": "create",
   "doctype": "Purchase Order",
   "title": "Purchase order",
-  "fields": [ { "label": "Supplier", "value": "Pacific Fasteners Ltd", "type": "text" } ],
+  "noun": "purchase order",
+  "fields": [ { "label": "Supplier", "value": { "doctype": "Supplier", "name": "Pacific Fasteners Ltd", "title": "Pacific Fasteners Ltd" }, "type": "doc" },
+              { "label": "Required by", "value": "2026-12-12", "type": "date" },
+              { "label": "Deliver to", "value": "Consumables Store - TRS", "type": "text" },
+              { "label": "Cost centre", "value": "Fabrication - TRS", "type": "text" } ],
   "items": {
-    "columns": [ { "key": "item", "label": "Item", "type": "text" },
-                 { "key": "qty", "label": "Qty", "type": "number" },
-                 { "key": "rate", "label": "Rate", "type": "currency" } ],
-    "rows": [ { "item": "M20 x 60 bolt, gr 8.8", "qty": 2000, "rate": 0.84 } ]
+    "columns": [ { "key": "item", "label": "Item", "type": "text", "sub_key": "code" },
+                 { "key": "qty", "label": "Qty", "type": "number", "unit_key": "unit" },
+                 { "key": "rate", "label": "Rate", "type": "currency" },
+                 { "key": "amount", "label": "Amount", "type": "currency" } ],
+    "rows": [ { "item": "M20 x 60 bolt, grade 8.8", "code": "FAS-M20-60", "qty": 2000, "unit": "ea", "rate": 3.12, "amount": 6240.0 } ]
   },
-  "totals": [ { "label": "Subtotal", "value": 1680.0, "type": "currency" },
-              { "label": "GST 15%", "value": 252.0, "type": "currency" },
-              { "label": "Total", "value": 1932.0, "type": "currency", "emphasis": true } ],
+  "totals": [ { "label": "Subtotal", "value": 6240.0, "type": "currency" },
+              { "label": "GST 15%", "value": 936.0, "type": "currency" },
+              { "label": "Total", "value": 7176.0, "type": "currency", "emphasis": true } ],
   "currency": "NZD",
   "notice": null,
+  "assumptions": [ "Required by 12 Dec, from a 2-day lead time.",
+                   "Rate $3.12 for FAS-M20-60 from Pacific Fasteners Ltd's price in the Standard Buying price list." ],
+  "notes": [ "M20 x 60 bolt, grade 8.8 (FAS-M20-60) is below its reorder level. This order brings projected stock from -174 to 1,826, above the reorder level of 500." ],
+  "warnings": [ ],
   "primary_label": "Create draft purchase order",
+  "done_label": "Draft purchase order created",
+  "payload_hash": "…64 hex characters…",
   "expires_at": "2026-12-10T03:30:00Z",
   "decided_at": null,
+  "decided_by": null,
   "target": null,
   "doc": null,
+  "doc_gone": false,
+  "draft": true,
+  "draft_name": null,
+  "can_discard_draft": false,
+  "draft_discarded_at": null,
+  "draft_discarded_by": null,
   "message": null
 }
 ```
 
-- `status` is `pending`, `executed`, `discarded`, `expired`, `failed` or `draft_discarded`.
+- `status` is `pending`, `executed`, `discarded`, `expired`, `failed`, `draft_discarded` or `superseded`. A pending action becomes `superseded` when a newer proposal is stored in the same session, or when its turn is replaced by a retry; the panel shows it as "Replaced by a newer proposal" and it cannot be signed off.
 - `kind` is `create`, `update` or `submit`. For `update`, each changed field also carries `previous`, so the user sees before and after.
-- `type` on a field, column or total is `text`, `number`, `currency`, `date` or `doc`. A `doc` value is `{ "doctype", "name", "title" }`.
-- A column may also carry `sub_key`, naming a second value in each row that is shown beneath the first (an item code under an item name).
+- `noun` names the record type in a sentence ("purchase order"); `primary_label` is the sign-off button and `done_label` the receipt's title.
+- `type` on a field, column or total is `text`, `number`, `currency`, `date` or `doc`. A `doc` value is `{ "doctype", "name", "title" }`. The panel shows a `date` as "12 Dec 2026".
+- A column may carry `sub_key`, naming a second value shown beneath the first (the item code under its name), `unit_key`, naming the unit shown after a quantity, and `place_key`, naming the warehouse shown under a line. `place_key` is present only when the lines go to different warehouses; when they share one it is a field ("Deliver to" on an order, "For" on a material request).
+- The fields carry, when set: the party, the required-by or valid-until date, the shared warehouse, the cost centre and the project. A priced document has `rate` and `amount` columns and every tax line in `totals`.
+- `assumptions` lists each value the server defaulted rather than the user stating it, with where it came from. They are generated from what the builder actually filled in, never from the model; a rate line is derived from the final rate and names a pricing rule when one applied. `notes` holds context (a reorder level this order clears, who a task notifies, that a quotation note prints on the customer's copy). `warnings` holds what the user should check (a supplier that has never supplied the item, stock still below its reorder level). None repeats for repeated lines.
+- `payload_hash` is the hash the panel sends back with `confirm_action` (see 5.1).
 - `target` is a `DocRef` for the existing document an `update` or `submit` will act on. It is `null` for `create`.
 - `notice` carries the one-sentence warning shown for a submit.
-- `doc` is a `DocRef` for the document that was written, once there is one. `decided_at` and `doc` are what the receipt shows.
+- `doc` is a `DocRef` for the document that was written, read live with the caller's permission, so its `status` and `indicator` are current. It is `null` before a sign-off, after `draft_discarded`, and when the document is gone. `doc_gone` is `true` when the written document no longer exists, or a different document now has its name (its creation time differs from the one recorded); the receipt then says "This draft no longer exists" and links nothing. `draft` says whether the written document was a draft of a submittable type, and `draft_name` keeps its name for wording after it is gone.
+- `can_discard_draft` is `true` while the document is still a draft this action created and the caller may delete it.
+- `decided_at` and `decided_by` record the sign-off or discard; `draft_discarded_at` and `draft_discarded_by` record a later "Discard draft" separately.
 - `message` explains a `failed` status in words ready to show.
 - The docket is placed in the transcript after the turn named by `turn`.
 - Every number comes from the document as validated by ERPNext.
-- Expiry is not pushed. A pending action whose `expires_at` has passed is expired: the client shows it so, and the server treats it so whenever it is read, confirmed or reported to the model. `turn_started` and `get_session` carry `server_now` so the client can correct for a browser clock that is wrong.
+- Expiry is not pushed. A pending action whose `expires_at` has passed is expired: the client shows it so, and the server treats it so whenever it is read, confirmed or reported to the model. A pending docket shows its expiry time quietly ("Expires 2:44 pm"). `turn_started` and `get_session` carry `server_now` so the client can correct for a browser clock that is wrong.
 
 ## 5. HTTP API
 
@@ -381,7 +405,7 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 |---|---|---|---|
 | `send_message` | POST | `client_ref`, `text` (omitted with `retry_of`), `session` (optional), `page` (optional), `retry_of` (optional) | `{ session, turn }`; the turn runs on a background worker |
 | `stop_turn` | POST | `turn` | `{ turn }` |
-| `confirm_action` | POST | `action` | `{ action }` |
+| `confirm_action` | POST | `action`, `payload_hash` (optional) | `{ action }` |
 | `discard_action` | POST | `action` | `{ action }` |
 | `discard_draft` | POST | `action` | `{ action }` |
 | `get_session` | GET | `session` | see 5.2 |
@@ -407,6 +431,13 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 | `not_pending` | The action has already been decided or has expired |
 | `not_retryable` | `retry_of` does not name the session's latest turn, or that turn did not fail with `retryable` |
 | `changed` | The document no longer matches what was proposed (see `confirm_action`) |
+| `rejected` | ERPNext refused the document at sign-off (a validation error); the message is ERPNext's |
+| `no_permission` | The caller lacks the ERPNext permission the sign-off or draft deletion needs; the message names the record when one is the cause ("You don't have access to Pacific Fasteners Ltd") |
+| `not_executed` | `discard_draft` on an action that wrote nothing |
+| `gone` | `discard_draft` when the written document no longer exists, or another document now has its name |
+| `not_draft` | `discard_draft` when the document has been submitted or cancelled, or was not created by this action |
+
+A rejected sign-off also returns the action, so the panel shows its new status (`failed`, `expired`, `superseded`) from the same answer.
 
 **`send_message`**
 
@@ -420,15 +451,21 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 
 **`confirm_action`** executes a pending action exactly once.
 
-- It takes a row lock on the action and continues only if the status is `pending`, `expires_at` is in the future, and the caller is the user the action was proposed to.
-- It rebuilds the document from the stored payload and validates it with ERPNext again, as the user. If any total differs from the stored preview, nothing is written, the status becomes `failed` and the rejection is `changed`; the model can propose again.
-- Otherwise it writes the document. The status change and the write commit together. `create` and `update` leave a draft; `submit` submits an existing draft.
-- A repeated call returns the stored result with `ok: true`.
+- It takes a row lock on the action (a locking read, so it sees the latest committed row) and continues only if the status is `pending`, `expires_at` is in the future, and the caller is the user the action was proposed to. Every status change in this section, and the expiry sweep in 3.2, is a conditional transition under that lock: it applies only if the status is still the one it expects, so a sign-off and an expiry racing each other cannot overwrite one another.
+- Three checks guard what is written. Each refusal writes nothing and is `changed`; the status becomes `failed`, and the model can propose again.
+  1. **Replay.** `payload_hash`, when the panel sends it, must equal the action's stored hash, so a sign-off cannot be replayed against another docket.
+  2. **Hash.** The stored hash is SHA-256 of the canonical JSON of what will be written: `doctype`, `values` (every header field and line the builder set: party, dates, warehouses, project, item code, item name, description, quantity, unit, rate), `taxes` (the template) and `after` (follow-up steps, such as an assignment). The stored payload must hash to it, and the document rebuilt from the stored tool input, as the user, with today's prices and defaults, must hash to it too. A price, default, item name or description that moved since the proposal is refused here, and the message says what moved as the docket showed it ("FAS-M20-60 rate $3.12 is now $3.40", "the order date is now 11 Dec").
+  3. **Digest.** After writing inside a savepoint, the written document is compared with the digest taken from the validated dry run: header `supplier`, `party_name`, `transaction_date`, `schedule_date`, `valid_till`, `material_request_type`, `currency`, `conversion_rate`, `payment_terms_template`, `project`, `cost_center`, `set_warehouse`, `set_from_warehouse`, `taxes_and_charges`; per line `item_code`, `item_name`, `description`, `qty`, `uom`, `rate`, `amount`, `warehouse`, `from_warehouse`, `schedule_date`, `cost_center`, `project`; the net total, tax total, grand total and each tax line; for a task its subject, end date and status; for a comment its record and content. Anything ERPNext fills in differently (an exchange rate, payment terms, a cost centre) rolls back the savepoint.
+- A permission failure while rebuilding or writing is `no_permission`, and a validation error from ERPNext is `rejected`; both write nothing and leave the status `failed`.
+- Otherwise the document is written. The status change and the write commit together, and the action records the document's name and `creation`. `create` and `update` leave a draft; `submit` submits an existing draft.
+- A repeated call answers from the locked row: the stored result with `ok: true`, never a second document.
 - It emits `action_updated`.
 
 **`discard_action`** marks a pending action `discarded` and emits `action_updated`.
 
-**`discard_draft`** is the "Discard draft" on a receipt. It deletes the document an action created, only if that document is still a draft and was created by this action, and only with the caller's own delete permission. The status becomes `draft_discarded` and `action_updated` is emitted. Deleting is a button a person presses; the model has no tool for it.
+**`discard_draft`** is the "Discard draft" on a receipt. It deletes the document an action created, only if that document is still a draft, is the same document (same `creation`), and was created by this action, and only with the caller's own delete permission. Refusals are `not_executed`, `gone`, `no_permission` and `not_draft`. The status becomes `draft_discarded`, `draft_discarded_at` and `draft_discarded_by` are recorded, and `action_updated` is emitted. Deleting is a button a person presses; the model has no tool for it.
+
+**Proposals replace one another.** When a proposal is stored, every other pending action of the session becomes `superseded`, and `action_updated` is emitted for each after the commit. A retry supersedes the pending actions of the turn it replaces.
 
 **Boot data.** Whether Foreman is enabled and configured, and the user's display name, arrive in Desk's boot data under `foreman`, so the panel needs no request before it is opened.
 
@@ -463,7 +500,8 @@ Everything the panel needs to draw a conversation, including one that is still r
 - `turns` is in order and leaves out superseded turns. `status` is `running`, `completed` or `failed`.
 - For a running turn, `text` and `activity` are the snapshot so far and `last_seq` is the last event included in it. For a finished turn they are final.
 - `error` is `{ code, message, retryable }` for a failed turn.
-- `actions` holds every action of the session in every status, in the shape of 4.1. The panel places each after its turn.
+- `actions` holds every action of the session in every status, in the shape of 4.1. The panel places each after its turn. When a decision's answer is lost, the panel says it is not certain what happened ("Couldn't reach ERPNext, so it's not certain the draft was created. Try again: signing off twice creates only one draft.") and calls `get_session` to show the action's real status.
+- `server_now` is the server's clock, for correcting expiry times.
 - `closed_reason` is set when the session can no longer take messages (`session_full` or `session_closed`).
 - The stored model messages are not returned. The panel never needs them.
 
@@ -487,6 +525,10 @@ All in module **Foreman**.
 | `max_turn_tokens` | Int | 500000 |
 | `messages_per_hour` | Int | 30 |
 | `action_expiry_minutes` | Int | 30 |
+| `max_action_lines` | Int | 20; lines per proposal |
+| `max_action_quantity` | Float | 100000; quantity per line |
+| `max_action_value` | Float | 500000; grand total per proposal, in the company currency |
+| `max_actions_per_session` | Int | 10; proposals per conversation |
 | `allowed_doctypes` | Table of Foreman Allowed DocType | seeded with the demo allowlist |
 | `allowed_reports` | Table of Foreman Allowed Report | seeded with the demo allowlist |
 
@@ -494,7 +536,9 @@ All in module **Foreman**.
 
 The provider values are written as they are stored, not in sentence case, because they are identifiers that also appear in site configuration. `scripted` plays recorded replies and calls no model; its script comes from the site config key `foreman_script`. A session pins the provider and the model it resolved when it began.
 
-**Foreman Allowed DocType** (child table): `document_type` (Link to DocType), `allow_create`, `allow_update`, `allow_submit` (Check). A row allows reading.
+**Foreman Allowed DocType** (child table): `document_type` (Link to DocType), `allow_create`, `allow_update`, `allow_submit` (Check). A row allows reading, except a Comment row, which only allows proposing comments: comments are never read through the generic tools.
+
+`allow_create` is honoured only for the types in a hard list in code (`foreman/agent/actions.py`, `CREATABLE`): Purchase Order, Quotation, Material Request, Task and Comment. Writes are opt-in: `bench migrate` leaves `allow_create` off, and the demo seed step "Let Foreman draft documents" turns it on for those five rows.
 
 **Foreman Allowed Report** (child table): `report` (Link to Report).
 
@@ -504,7 +548,7 @@ The provider values are written as they are stored, not in sentence case, becaus
 
 **Foreman Chat Message**: what the model is sent. One row per message in the history. `session`, `turn`, `position` (order within the session), `role` (user, assistant), `payload` (JSON: the neutral blocks and, for assistant messages, the provider's raw form), `stop_reason`, `model`, `input_tokens`, `output_tokens`.
 
-**Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
+**Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `payload_hash`, `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded, Superseded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name` (Data, not a link, so deleting the document is not blocked and the receipt can say it is gone), `result_creation`, `draft_discarded_at`, `draft_discarded_by`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
 
 **Foreman Tool Log**: `session`, `turn`, `call_id`, `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
 
