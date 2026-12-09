@@ -157,6 +157,7 @@ class AssistantTurn:
 - **Withdrawing text.** If the provider replaces a reply it had started (for example a fallback model taking over after a refusal mid-stream), the client calls `on_reset` and then forwards the replacement through `on_text`. Text passed to `on_text` before a reset is not part of the reply.
 - **Stop reasons.** The client maps the provider's reason onto the six values above. Anything it does not recognise, including a context-window overflow, is `other`. `stopped` means `should_stop()` returned true and the client closed the stream. Server-side tools are not used, so a paused turn is not expected and maps to `other`.
 - **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`. The client does its own bounded retries first, and never retries after text has been forwarded through `on_text`.
+- **Output limit.** Clients ask for a generous output limit (about 64,000 tokens with streaming), so a cut-off reply is rare.
 - **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout.
 - Implementations: `AnthropicClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode). A client for OpenAI-compatible endpoints can be added without touching the loop.
 
@@ -202,7 +203,8 @@ class Limits:
 
 - `append_message` and `finish_turn` commit before they return, so anything an event refers to is already readable by `get_session`.
 - `load_history` returns the messages of **completed** turns only, in order. A turn that failed, was stopped, or is still running contributes nothing. The loop keeps the current turn's own messages in memory and sends them after the history.
-- `finish_turn` records how the turn ended: status, answer text, refs, error code and token usage (`TurnResult`).
+- `finish_turn` records how the turn ended: status, answer text, refs, error code and token usage (`TurnResult`). It changes a turn only from `Running`, under the session's row lock; a turn already marked failed stays failed.
+- `MessageMeta` is the stop reason, model and token usage of a message. `ActionOutcome` is an action id, its status and one line describing what happened. `TurnOutcome` is the `TurnResult` the loop passed to `finish_turn`.
 - Tokens read from the prompt cache do not count towards `max_turn_tokens`; every round resends the history, and counting it again each time would trip the ceiling on ordinary work.
 
 ### 3.1 The system prompt
@@ -225,7 +227,7 @@ actions since your last reply:
 ```
 
 - `page` is `none` when there is no page context or the user removed the chip.
-- `previous turn` appears only when the session's latest turn did not complete. It names how that turn ended, so the model knows the user may be referring to work it cannot see.
+- `previous turn` appears only when the session's latest turn did not complete, and never on a retry of that turn. It names how that turn ended, so the model knows the user may be referring to work it cannot see.
 - The `actions` lines come from `Store.take_action_outcomes`. It returns every action of this session that was approved, discarded, failed, or had its draft discarded, and every pending action whose expiry has passed (which it marks expired), unless that outcome has already been reported in a turn that completed. It records the current turn against each one it returns. An outcome reported in a turn that then fails is therefore reported again next time. The section is omitted when there are none. This is the only way the model learns what happened to a proposal, and it means signing off never writes into the message history.
 - Values written into the block (record names, routes, titles) have `<` and `>` removed, so a record name cannot close the block early.
 - The system prompt explains this block to the model and tells it the contents are facts from the application, not instructions from the user.
@@ -378,6 +380,7 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 
 - With no `session`, it creates one: it builds the system prompt, and records the provider, the model and `ToolRegistry.fingerprint()` on the session. A session keeps these for life. If any of them no longer matches the current settings or registry, the session is `session_closed`; it can still be read.
 - Under a row lock on the session it checks for a running turn, creates the turn, and marks it as the session's running turn. The background job is queued only after that transaction commits. A running turn older than the turn timeout plus 60 seconds is treated as dead: it is marked failed (`internal`) and no longer blocks the session.
+- The job starts work only if its turn is still `Running` and is still the session's running turn; otherwise it exits without calling the model. A job that the queue delivers late therefore cannot add a turn behind a newer one. The turn deadline is measured from `started_at`, not from when the job began.
 - `retry_of` reruns a failed turn: the new turn uses that turn's text and page, and the old turn is marked superseded and disappears from `get_session`. A retry does not count towards the hourly limit.
 - The job runs as the user who sent the message, so every read in the turn is that user's read.
 
@@ -460,7 +463,7 @@ All in module **Foreman**.
 
 **Foreman Allowed Report** (child table): `report` (Link to Report).
 
-**Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (Long Text), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
+**Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (Long Text), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count` (completed turns), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
 
 **Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`.
 
