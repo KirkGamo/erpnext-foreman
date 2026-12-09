@@ -24,8 +24,8 @@ See [docker/README.md](docker/README.md) for sign-in details, the update loop af
 
 | Milestone | State |
 |---|---|
-| M0 Foundation | In progress |
-| M1 Demo data | Planned |
+| M0 Foundation | Done |
+| M1 Demo data | In progress |
 | M2 Agent core | Planned |
 | M3 Chat panel | Planned |
 | M4 Confirmed writes | Planned |
