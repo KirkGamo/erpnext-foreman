@@ -9,11 +9,13 @@ import json
 
 import frappe
 
+from foreman.agent.actions import CREATABLE
 from foreman.demo.context import SeedContext
 from foreman.demo.data import company as company_data
 from foreman.demo.data.users import USERS
 from foreman.demo.records import ensure, update_doc, update_single
 from foreman.demo.runner import Tally
+from foreman.settings import SETTINGS
 
 LOGO = "/assets/foreman/images/tasman-ridge-wordmark.svg"
 # The mark alone, square, for the favicon and the splash screen.
@@ -37,6 +39,26 @@ def letter_head_html() -> str:
 		f"{address['city']} {address['pincode']}<br>{address['email_id']}"
 		"</div></div>"
 	)
+
+
+def allow_foreman_writes(ctx: SeedContext, tally: Tally) -> None:
+	"""Let Foreman propose every record type it can draft on the demo site. Migrate never turns
+	writes on, so a site that is not the demo keeps them off until an administrator allows them."""
+	doc = frappe.get_single(SETTINGS)
+	rows = {row.document_type: row for row in doc.allowed_doctypes}
+	changed = 0
+	for doctype in sorted(CREATABLE):
+		if doctype in rows:
+			if not rows[doctype].allow_create:
+				rows[doctype].allow_create = 1
+				changed += 1
+		else:
+			doc.append("allowed_doctypes", {"document_type": doctype, "allow_create": 1})
+			changed += 1
+	if changed:
+		doc.flags.ignore_permissions = True
+		doc.save()
+		tally.update(SETTINGS, changed)
 
 
 def set_branding(ctx: SeedContext, tally: Tally) -> None:

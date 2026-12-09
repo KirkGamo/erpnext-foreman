@@ -1,4 +1,4 @@
-"""What the model sees of each read tool: name, description, input model and activity line.
+"""What the model sees of each tool: name, description, input model, kind and activity line.
 
 Runs without Frappe so the schemas can be checked under plain pytest. Names, descriptions and
 schemas are never translated: they must be the same bytes for every user (docs/contracts.md 1.3).
@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from foreman.agent.tooling import ToolKind
 from foreman.translate import N_
 
 Operator = Literal["=", "!=", ">", ">=", "<", "<=", "like", "in", "not in", "is set", "is not set"]
@@ -150,6 +151,98 @@ class PurchasePriceHistoryInput(_Input):
 	orders: int = Field(default=5, ge=2, le=20, description="How many recent orders to show. Default 5.")
 
 
+DATE = "A date as YYYY-MM-DD."
+
+
+class Line(_Input):
+	item: str = Field(
+		min_length=1, max_length=140, description="Item code such as FAS-M20-60, or part of its name."
+	)
+	quantity: float = Field(gt=0, le=1_000_000, description="How many, in the item's stock unit.")
+	rate: float | None = Field(
+		default=None,
+		ge=0,
+		le=10_000_000,
+		description="Price per unit, only if the user gave one. Leave empty and Foreman looks it up.",
+	)
+
+
+class StockLine(_Input):
+	item: str = Field(
+		min_length=1, max_length=140, description="Item code such as 310UB40, or part of its name."
+	)
+	quantity: float = Field(gt=0, le=1_000_000, description="How many, in the item's stock unit.")
+
+
+class ProposePurchaseOrderInput(_Input):
+	supplier: str | None = Field(
+		default=None,
+		max_length=140,
+		description="Supplier name or part of it. Leave empty for the items' usual supplier.",
+	)
+	lines: list[Line] = Field(min_length=1, max_length=20, description="What to order.")
+	required_by: str | None = Field(
+		default=None, max_length=10, description=f"Only if the user named a date. {DATE}"
+	)
+
+
+class ProposeQuotationInput(_Input):
+	customer: str = Field(min_length=1, max_length=140, description="Customer name or part of it.")
+	lines: list[Line] = Field(min_length=1, max_length=20, description="What to quote for.")
+	delivery: bool = Field(
+		default=False, description="True when the user asks to include delivery: adds one delivery line."
+	)
+	valid_days: int | None = Field(
+		default=None, ge=1, le=365, description='How long the quote is valid, e.g. 30 for "valid 30 days".'
+	)
+	note: str | None = Field(
+		default=None, max_length=500, description="A short note for the customer, only if the user gave one."
+	)
+
+
+class ProposeMaterialRequestInput(_Input):
+	purpose: Literal["purchase", "transfer"] = Field(
+		default="purchase",
+		description="purchase to buy the items in; transfer to move them between warehouses.",
+	)
+	lines: list[StockLine] = Field(min_length=1, max_length=20, description="Items and quantities.")
+	required_by: str | None = Field(
+		default=None, max_length=10, description=f"Only if the user named a date. {DATE}"
+	)
+	project: str | None = Field(
+		default=None, max_length=140, description="Project name or ID the material is for, if the user said."
+	)
+	warehouse: str | None = Field(
+		default=None,
+		max_length=140,
+		description="Warehouse the items go to. Leave empty for each item's usual warehouse.",
+	)
+	from_warehouse: str | None = Field(
+		default=None, max_length=140, description="For a transfer: the warehouse the items come from."
+	)
+
+
+class AddTaskInput(_Input):
+	project: str = Field(min_length=1, max_length=140, description="Project name or ID.")
+	subject: str = Field(min_length=3, max_length=140, description="What needs doing, in a few words.")
+	due_date: str | None = Field(
+		default=None, max_length=10, description=f"Only if the user gave one. {DATE}"
+	)
+	assignee: str | None = Field(
+		default=None,
+		max_length=140,
+		description="Name or email of the person to assign it to, if the user said.",
+	)
+
+
+class AddCommentInput(_Input):
+	doctype: str = Field(
+		min_length=1, max_length=80, description="Record type, e.g. Project or Purchase Order."
+	)
+	name: str = Field(min_length=1, max_length=140, description="The record's ID or name.")
+	text: str = Field(min_length=1, max_length=1000, description="The comment, in the user's words.")
+
+
 @dataclass(frozen=True)
 class ToolDef:
 	name: str
@@ -158,6 +251,7 @@ class ToolDef:
 	# Present tense, filled in from the input; shown while the tool runs. Marked with N_ for
 	# extraction and translated into the user's language when the tool runs.
 	activity: str
+	kind: ToolKind = ToolKind.READ
 
 
 TOOL_DEFS: tuple[ToolDef, ...] = (
@@ -273,5 +367,66 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		),
 		input_model=RunReportInput,
 		activity=N_("Running {report}"),
+	),
+	ToolDef(
+		name="propose_purchase_order",
+		description=(
+			"Prepare a draft purchase order for the user to sign off. Use it when the user asks to order "
+			"or buy, or agrees to your offer, and call it straight away: it finds items, supplier, price, "
+			"warehouse, date and GST itself. Give the supplier (empty for the usual one), items and "
+			"quantities; leave rates and dates empty unless the user gave them. Nothing is written until "
+			"the user signs it off."
+		),
+		input_model=ProposePurchaseOrderInput,
+		activity=N_("Preparing a purchase order"),
+		kind=ToolKind.WRITE,
+	),
+	ToolDef(
+		name="propose_quotation",
+		description=(
+			"Prepare a draft quotation for a customer for the user to sign off. Use it when the user asks "
+			"to quote or price up, and call it straight away: it finds the customer, items, prices and GST "
+			"itself. Give the customer, items and quantities, delivery true to include delivery, and "
+			"valid_days if they said. Leave rates empty unless the user gave them. Nothing is written until "
+			"the user signs it off."
+		),
+		input_model=ProposeQuotationInput,
+		activity=N_("Preparing a quotation"),
+		kind=ToolKind.WRITE,
+	),
+	ToolDef(
+		name="propose_material_request",
+		description=(
+			"Prepare a draft material request for the user to sign off: to buy items in (purpose "
+			"purchase) or move them between warehouses (transfer). Use it when the user asks to request "
+			"or raise one, and call it straight away: it looks up items and warehouses itself. For a "
+			"shortage check's result, use its item codes and short quantities. Nothing is written until the "
+			"user signs it off."
+		),
+		input_model=ProposeMaterialRequestInput,
+		activity=N_("Preparing a material request"),
+		kind=ToolKind.WRITE,
+	),
+	ToolDef(
+		name="add_task",
+		description=(
+			"Prepare a new task on a project for the user to sign off, with a subject and optionally a due "
+			"date and an assignee. Use it when the user asks to add a task or to note something to do on a "
+			"project. Nothing is written until the user signs it off."
+		),
+		input_model=AddTaskInput,
+		activity=N_("Preparing a task for {project}"),
+		kind=ToolKind.WRITE,
+	),
+	ToolDef(
+		name="add_comment",
+		description=(
+			"Prepare a comment on a record for the user to sign off. Use it when the user asks to note "
+			"something on a record or add a comment to it. Write the comment in the user's words. Nothing "
+			"is written until the user signs it off."
+		),
+		input_model=AddCommentInput,
+		activity=N_("Preparing a comment on {doctype} {name}"),
+		kind=ToolKind.WRITE,
 	),
 )

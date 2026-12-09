@@ -4,6 +4,7 @@
 import { reactive, watch } from "vue";
 import * as turns from "./turns.js";
 import { make_client } from "./client.js";
+import { lost_answer_text } from "./docket.js";
 import { page_context } from "./routes.js";
 
 export const EVENT_NAME = "foreman_event";
@@ -29,6 +30,7 @@ const messages = {
 	send_failed: () => __("Couldn't send your message. Try again."),
 	stalled: () => __("No reply yet. Check your connection and try again."),
 	new_conversation: () => __("New conversation started."),
+	action_failed: lost_answer_text,
 };
 
 let ref_counter = 0;
@@ -89,6 +91,9 @@ export const resync = client.resync;
 export const retry = client.retry;
 export const resend = client.resend;
 export const stop = client.stop;
+export const confirm_action = client.confirm;
+export const discard_action = client.discard;
+export const discard_draft = client.discard_draft;
 
 export function send(text) {
 	if (turns.is_busy(state) || state.closed || !(text || "").trim()) return false;

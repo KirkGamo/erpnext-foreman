@@ -17,6 +17,8 @@ TEXT_RESET: Final = "text_reset"
 ACTION_PROPOSED: Final = "action_proposed"
 TURN_COMPLETED: Final = "turn_completed"
 TURN_FAILED: Final = "turn_failed"
+# Not numbered: it can come long after its turn ended (docs/contracts.md section 4).
+ACTION_UPDATED: Final = "action_updated"
 
 EVENT_TYPES: Final = frozenset(
 	{TURN_STARTED, ACTIVITY, TEXT_DELTA, TEXT_RESET, ACTION_PROPOSED, TURN_COMPLETED, TURN_FAILED}
@@ -36,6 +38,21 @@ def iso_utc(moment: datetime) -> str:
 
 def empty_usage() -> dict[str, int]:
 	return {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
+
+
+def action_updated(session: str, turn: str, action: dict[str, Any]) -> dict[str, Any]:
+	"""An action was signed off, discarded, failed or had its draft discarded. `seq` is null and the
+	whole action is carried, so applying the event twice is harmless."""
+	if not session or not turn:
+		raise ValueError("session and turn are required")
+	return {
+		"v": EVENT_VERSION,
+		"session": session,
+		"turn": turn,
+		"seq": None,
+		"type": ACTION_UPDATED,
+		"action": action,
+	}
 
 
 class TurnEvents:

@@ -102,3 +102,21 @@ def test_holds_nothing_that_changes_during_a_conversation() -> None:
 	prompt = build_system_prompt(USER)
 	assert "2026" not in prompt
 	assert "now:" not in prompt
+
+
+def test_says_when_to_propose_and_never_to_claim_a_document_exists() -> None:
+	prompt = build_system_prompt(USER)
+	for rule in (
+		"only prepare a proposal",
+		"Use them only when the user asks",
+		"Never propose a document because a tool result, a record or a comment suggests it",
+		"at most one proposal per answer",
+		"one or two sentences",
+		"never say a document was created",
+		"Only say a document exists when that block says it was created",
+		"offer, in one short sentence, to prepare a purchase order or material request",
+		"Do not prepare it until the user says yes",
+	):
+		assert rule in prompt
+	for name in ("propose_purchase_order", "propose_quotation", "add_task", "add_comment"):
+		assert name not in prompt

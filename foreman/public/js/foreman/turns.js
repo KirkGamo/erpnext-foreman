@@ -37,6 +37,12 @@ export function make_state() {
 		// A rejection about the text itself, shown by the composer, and text to put back in it.
 		composer_error: null,
 		restore_draft: null,
+		// Server time minus browser time, from get_session's server_now, for proposal expiry.
+		clock_offset: 0,
+		// Per action id: the decision on its way to the server ("confirm", "discard" or
+		// "discard_draft"), and a refusal to show on the docket.
+		action_requests: {},
+		action_errors: {},
 	};
 }
 
@@ -55,6 +61,8 @@ function make_turn(fields) {
 		text: "",
 		refs: [],
 		activity: [],
+		// Proposals the turn made (docs/contracts.md section 4.1), drawn as dockets after the answer.
+		actions: [],
 		error: null,
 		last_seq: 0,
 		last_event_at: null,
@@ -309,11 +317,20 @@ function revivable(turn) {
 // "gap" (events were missed: reload the conversation with get_session).
 export function apply_event(state, event, now) {
 	if (!event || event.v !== EVENT_VERSION || !event.turn || !event.session) return "ignored";
-	// action_updated has no seq and belongs to the docket, which this panel does not draw yet.
-	if (typeof event.seq !== "number") return "ignored";
+	const update = event.type === "action_updated";
+	// Only action_updated goes without a seq: it can come long after its turn ended.
+	if (typeof event.seq !== "number" && !update) return "ignored";
 	if (state.syncing) {
 		state.buffer.push(event);
 		return "buffered";
+	}
+	if (update) {
+		if (event.session !== state.session || !is_action(event.action)) return "ignored";
+		const owner = state.turns.find((t) => t.turn === event.turn);
+		// A docket for a turn this panel has not drawn: get_session brings both.
+		if (!owner) return "gap";
+		apply_action(state, owner, event.action);
+		return "applied";
 	}
 
 	let turn = state.turns.find((t) => t.turn === event.turn);
@@ -352,6 +369,9 @@ export function apply_event(state, event, now) {
 		case "text_reset":
 			turn.text = event.text || "";
 			break;
+		case "action_proposed":
+			if (is_action(event.action)) apply_action(state, turn, event.action);
+			break;
 		case "turn_completed":
 			settle_entries(turn.activity);
 			Object.assign(turn, {
@@ -361,7 +381,7 @@ export function apply_event(state, event, now) {
 				error: null,
 				last_event_at: null,
 			});
-			announce(state, plain_text(turn.text));
+			announce(state, proposal_notice(turn) + plain_text(turn.text));
 			break;
 		case "turn_failed":
 			settle_entries(turn.activity);
@@ -472,6 +492,23 @@ export function load_session(state, payload, now) {
 			? { code: reason, message: CLOSED_MESSAGES[reason]() }
 			: null;
 
+	const server_now = Date.parse(payload.server_now || "");
+	if (Number.isFinite(server_now)) state.clock_offset = server_now - now;
+	const proposals = new Map();
+	const shown = new Map();
+	for (const turn of state.turns) {
+		for (const action of turn.actions || []) shown.set(action.id, action.status);
+	}
+	for (const action of Array.isArray(payload.actions) ? payload.actions : []) {
+		if (!is_action(action)) continue;
+		if (!proposals.has(action.turn)) proposals.set(action.turn, []);
+		proposals.get(action.turn).push(action);
+		// A decision whose answer was lost has since been settled: the docket says how.
+		if (shown.has(action.id) && shown.get(action.id) !== action.status) {
+			delete state.action_errors[action.id];
+		}
+	}
+
 	const server = (payload.turns || []).filter((data) => data && data.turn);
 	const known = new Set(state.turns.map((turn) => turn.turn).filter(Boolean));
 	// A retry on its way replaces the turn it reruns; the server may not have seen it yet.
@@ -497,6 +534,8 @@ export function load_session(state, payload, now) {
 		const local = state.turns.find((turn) => turn.turn === data.turn);
 		if (!local && rerun.has(data.turn)) continue;
 		const fresh = server_turn(data, now);
+		// The server's dockets are the latest: decisions are not numbered, so they never lag.
+		fresh.actions = proposals.get(data.turn) || [];
 		if (!local) {
 			merged.push(make_turn(fresh));
 			continue;
@@ -505,6 +544,7 @@ export function load_session(state, payload, now) {
 		const local_ahead =
 			(ENDED.has(local.status) && !revivable(local)) || local.last_seq > fresh.last_seq;
 		if (!local_ahead) Object.assign(local, fresh);
+		else if (fresh.actions.length) local.actions = fresh.actions;
 		merged.push(local);
 	}
 	// Messages still on their way to the server, and local notices the server never saw, keep
@@ -557,7 +597,144 @@ export function new_conversation(state) {
 		syncing: false,
 		buffer: [],
 		composer_error: null,
+		action_requests: {},
+		action_errors: {},
 	});
+}
+
+// ---------------------------------------------------------------------------------------------
+// Proposals (docs/contracts.md section 4.1)
+
+const ACTION_STATUSES = new Set([
+	"pending",
+	"executed",
+	"discarded",
+	"expired",
+	"failed",
+	"draft_discarded",
+	"superseded",
+]);
+
+export function is_action(action) {
+	return Boolean(
+		action &&
+		typeof action === "object" &&
+		typeof action.id === "string" &&
+		action.id &&
+		typeof action.turn === "string" &&
+		ACTION_STATUSES.has(action.status)
+	);
+}
+
+export function find_action(state, id) {
+	for (const turn of state.turns) {
+		const action = (turn.actions || []).find((a) => a.id === id);
+		if (action) return { turn, action };
+	}
+	return null;
+}
+
+// Expiry is not pushed: a pending proposal past its time is shown expired (section 4.1).
+export function action_view_status(state, action, now) {
+	if (action.status !== "pending" || !action.expires_at) return action.status;
+	const expires = Date.parse(action.expires_at);
+	if (!Number.isFinite(expires)) return action.status;
+	return now + (state.clock_offset || 0) >= expires ? "expired" : "pending";
+}
+
+// What the status region reads out when a proposal is decided. `noun` is the server's own,
+// already in the user's language.
+export function action_outcome_text(action) {
+	const noun = action.noun || __("proposal");
+	// After a draft is discarded there is no document to name, only the name it had.
+	const name = (action.doc && action.doc.name) || action.draft_name || "";
+	switch (action.status) {
+		case "executed":
+			if (action.doctype === "Comment") return __("Comment added.");
+			return is_draft(action)
+				? __("Draft {0} {1} created.", [noun, name])
+				: __("{0} {1} created.", [capitalise(noun), name]);
+		case "discarded":
+			return __("{0} proposal discarded.", [capitalise(noun)]);
+		case "draft_discarded":
+			if (action.doctype === "Comment") return __("Comment deleted.");
+			return is_draft(action)
+				? __("Draft {0} {1} discarded.", [noun, name])
+				: __("{0} {1} deleted.", [capitalise(noun), name]);
+		case "expired":
+			return __("This proposal expired. Ask again to get a fresh one.");
+		case "failed":
+			return action.message || __("Nothing was created.");
+		case "superseded":
+			return __("Replaced by a newer proposal.");
+	}
+	return "";
+}
+
+// The written document is a draft that still needs submitting in ERPNext (the server says so,
+// from its record type, so it holds after the draft is gone).
+export function is_draft(action) {
+	if (typeof action.draft === "boolean") return action.draft;
+	return Boolean(action.doc && action.doc.status === "Draft");
+}
+
+// Read out first with the answer, so a proposal is never missed when the answer is long.
+function proposal_notice(turn) {
+	const pending = (turn.actions || []).find((action) => action.status === "pending");
+	if (!pending) return "";
+	return (
+		__("{0} proposal waiting for your sign-off.", [
+			capitalise(pending.noun || pending.title),
+		]) + " "
+	);
+}
+
+function capitalise(text) {
+	const value = String(text || "");
+	return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+// Draw a proposal or a decision about one. Whatever the server sends is the truth; the outcome is
+// read out once, when the status changes.
+export function apply_action(state, turn, action) {
+	const list = turn.actions || (turn.actions = []);
+	const index = list.findIndex((a) => a.id === action.id);
+	const before = index === -1 ? null : list[index].status;
+	if (index === -1) list.push(action);
+	else list.splice(index, 1, action);
+	if (before !== null && before !== action.status) {
+		delete state.action_errors[action.id];
+		announce(state, action_outcome_text(action));
+	}
+	return before !== action.status;
+}
+
+// Ask the server to decide (kind: confirm, discard or discard_draft). Returns false when a
+// decision on this action is already on its way.
+export function begin_action_request(state, id, kind) {
+	if (state.action_requests[id]) return false;
+	state.action_requests[id] = kind;
+	delete state.action_errors[id];
+	return true;
+}
+
+// The server's answer. It carries the action when there is one to show, even when refused.
+export function finish_action_request(state, id, response, fallback) {
+	delete state.action_requests[id];
+	const found = find_action(state, id);
+	let changed = false;
+	if (response && is_action(response.action) && found) {
+		changed = apply_action(state, found.turn, response.action);
+	}
+	if (response && response.ok === true) return true;
+	// A refusal the docket now shows as its new status (expired, failed) needs no second notice.
+	if (!changed) {
+		const error = response && response.error;
+		const message = (error && error.message) || fallback;
+		state.action_errors[id] = message;
+		announce(state, message);
+	}
+	return false;
 }
 
 // ---------------------------------------------------------------------------------------------

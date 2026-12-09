@@ -20,6 +20,12 @@
   "limits_column",
   "messages_per_hour",
   "action_expiry_minutes",
+  "proposals_section",
+  "max_action_lines",
+  "max_action_quantity",
+  "proposals_column",
+  "max_action_value",
+  "max_actions_per_session",
   "allowlist_section",
   "allowed_doctypes",
   "allowed_reports"
@@ -129,10 +135,49 @@
    "non_negative": 1
   },
   {
-   "description": "Foreman reads only these record types and reports, and only what each user's own roles allow.",
+   "description": "Above these limits Foreman refuses to propose a document and says why.",
+   "fieldname": "proposals_section",
+   "fieldtype": "Section Break",
+   "label": "Proposals"
+  },
+  {
+   "default": "20",
+   "fieldname": "max_action_lines",
+   "fieldtype": "Int",
+   "label": "Lines per proposal",
+   "non_negative": 1
+  },
+  {
+   "default": "100000",
+   "fieldname": "max_action_quantity",
+   "fieldtype": "Float",
+   "label": "Quantity per line",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "proposals_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "500000",
+   "description": "Grand total of one proposal, in the company currency.",
+   "fieldname": "max_action_value",
+   "fieldtype": "Float",
+   "label": "Value per proposal",
+   "non_negative": 1
+  },
+  {
+   "default": "10",
+   "fieldname": "max_actions_per_session",
+   "fieldtype": "Int",
+   "label": "Proposals per conversation",
+   "non_negative": 1
+  },
+  {
+   "description": "Foreman reads only these record types and reports, and only what each user's own roles allow. It drafts only record types marked Allow create, and never more than purchase orders, quotations, material requests, tasks and comments.",
    "fieldname": "allowlist_section",
    "fieldtype": "Section Break",
-   "label": "What Foreman may read"
+   "label": "What Foreman may read and create"
   },
   {
    "fieldname": "allowed_doctypes",
@@ -150,7 +195,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-12 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Settings",

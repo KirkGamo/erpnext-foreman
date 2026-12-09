@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 import frappe
 
+from foreman.agent.actions import Caps
 from foreman.agent.loop import Limits
 from foreman.defaults import (
 	DEFAULT_DOCTYPES,
@@ -22,7 +23,8 @@ from foreman.defaults import (
 
 SETTINGS = "Foreman Settings"
 # Set once the default allowlists have been written, so a later migrate never puts back a row an
-# administrator removed.
+# administrator removed. No row is written with Allow create: writes are something an administrator
+# turns on (the demo seed does it for the demo site).
 ALLOWLISTS_SEEDED = "foreman_allowlists_seeded"
 
 
@@ -48,6 +50,7 @@ class Config:
 	action_expiry_minutes: int
 	allowed_doctypes: dict[str, AllowedDocType]
 	allowed_reports: frozenset[str]
+	caps: Caps = field(default_factory=Caps)
 	# Never shown in a repr, so a logged config cannot leak it.
 	api_key: str = field(default="", repr=False)
 
@@ -64,6 +67,11 @@ class Config:
 
 def _int(value: object, default: int) -> int:
 	number = frappe.utils.cint(value)
+	return number if number > 0 else default
+
+
+def _float(value: object, default: float) -> float:
+	number = frappe.utils.flt(value)
 	return number if number > 0 else default
 
 
@@ -96,6 +104,12 @@ def load_config() -> Config:
 			if row.document_type and row.document_type not in NEVER_ALLOWED
 		},
 		allowed_reports=frozenset(row.report for row in doc.allowed_reports if row.report),
+		caps=Caps(
+			max_lines=_int(doc.get("max_action_lines"), Caps.max_lines),
+			max_quantity=_float(doc.get("max_action_quantity"), Caps.max_quantity),
+			max_value=_float(doc.get("max_action_value"), Caps.max_value),
+			max_per_session=_int(doc.get("max_actions_per_session"), Caps.max_per_session),
+		),
 		api_key=api_key,
 	)
 

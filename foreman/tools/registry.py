@@ -2,7 +2,7 @@
 
 from frappe import _
 
-from foreman.agent.tooling import ToolKind, ToolRegistry, ToolSpec
+from foreman.agent.tooling import ToolRegistry, ToolSpec
 from foreman.tools.inputs import TOOL_DEFS
 from foreman.tools.manufacturing import check_bom_shortage
 from foreman.tools.projects import get_project_health
@@ -11,6 +11,13 @@ from foreman.tools.receivables import get_overdue_receivables
 from foreman.tools.records import get_record, list_records, search_records
 from foreman.tools.reports import run_report
 from foreman.tools.stock import get_stock_levels
+from foreman.tools.writes import (
+	add_comment,
+	add_task,
+	propose_material_request,
+	propose_purchase_order,
+	propose_quotation,
+)
 
 HANDLERS = {
 	"get_stock_levels": get_stock_levels,
@@ -24,6 +31,11 @@ HANDLERS = {
 	"list_records": list_records,
 	"get_record": get_record,
 	"run_report": run_report,
+	"propose_purchase_order": propose_purchase_order,
+	"propose_quotation": propose_quotation,
+	"propose_material_request": propose_material_request,
+	"add_task": add_task,
+	"add_comment": add_comment,
 }
 
 _registry: ToolRegistry | None = None
@@ -40,7 +52,7 @@ def get_registry() -> ToolRegistry:
 					name=tool.name,
 					description=tool.description,
 					input_model=tool.input_model,
-					kind=ToolKind.READ,
+					kind=tool.kind,
 					activity=tool.activity,
 					handler=HANDLERS[tool.name],
 				)

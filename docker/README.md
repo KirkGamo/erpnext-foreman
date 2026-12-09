@@ -91,6 +91,8 @@ docker compose -f docker/compose.yaml exec backend bench --site foreman.localhos
 
 A site that already has a snapshot does not seed again on `up`, so seed steps added by a later change only run when you run `foreman-seed` by hand, once (it then takes a new snapshot).
 
+Foreman's writes are opt-in. `bench migrate` never lets Foreman propose documents; the seed step "Let Foreman draft documents" turns on `allow_create` for purchase orders, quotations, material requests, tasks and comments in Foreman Settings, on new sites and on existing ones when you run `foreman-seed` by hand. Each proposal still needs the user's sign-off and their own ERPNext permission. Untick the rows in Foreman Settings to make Foreman read-only again.
+
 The history is dated back from the day the seed runs, and it is one step that is skipped once any sales order exists. If a seed fails after the history step has committed and you run it again on a later day, the later steps see a history dated from the earlier day; start again from a fresh volume instead (see [Full reset](#full-reset)). Dates such as "overdue by more than 30 days" and "due this week" are worked out on the day of the seed, so seed on the day of the demo rather than the evening before.
 
 ### Resetting to the seeded state

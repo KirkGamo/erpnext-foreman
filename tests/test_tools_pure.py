@@ -36,7 +36,7 @@ def registry() -> ToolRegistry:
 				tool.name,
 				tool.description,
 				tool.input_model,
-				ToolKind.READ,
+				tool.kind,
 				tool.activity,
 				lambda tool_input, ctx: ToolResult(content={}, summary=""),
 			)
@@ -44,7 +44,7 @@ def registry() -> ToolRegistry:
 	return built
 
 
-def test_the_read_tools_register_in_a_fixed_order() -> None:
+def test_the_tools_register_in_a_fixed_order() -> None:
 	assert [schema["name"] for schema in registry().schemas()] == [
 		"get_stock_levels",
 		"check_bom_shortage",
@@ -57,7 +57,28 @@ def test_the_read_tools_register_in_a_fixed_order() -> None:
 		"list_records",
 		"get_record",
 		"run_report",
+		"propose_purchase_order",
+		"propose_quotation",
+		"propose_material_request",
+		"add_task",
+		"add_comment",
 	]
+
+
+def test_only_the_five_creating_tools_write_and_none_confirms() -> None:
+	writers = {tool.name for tool in TOOL_DEFS if tool.kind is ToolKind.WRITE}
+	assert writers == {
+		"propose_purchase_order",
+		"propose_quotation",
+		"propose_material_request",
+		"add_task",
+		"add_comment",
+	}
+	names = {tool.name for tool in TOOL_DEFS}
+	# Signing off is the user's alone: the model has no tool that confirms, submits or deletes.
+	assert not any(
+		word in name for name in names for word in ("confirm", "submit", "delete", "cancel", "discard")
+	)
 
 
 def test_fingerprint_is_stable() -> None:

@@ -12,6 +12,7 @@ from typing import Any
 import frappe
 
 from foreman.access import store_writes
+from foreman.agent import actions
 from foreman.agent.events import iso_utc
 from foreman.agent.llm import Message
 from foreman.agent.loop import ActionOutcome, MessageMeta, ToolLogEntry, TurnResult
@@ -19,6 +20,7 @@ from foreman.codec import decode_message, dumps, encode_message, loads
 from foreman.failures import failure_message
 from foreman.realtime import TurnLive, stop_requested
 from foreman.times import from_db, to_db, utcnow
+from foreman.tools.shaping import status_and_indicator
 
 SESSION = "Foreman Chat Session"
 TURN = "Foreman Chat Turn"
@@ -35,8 +37,9 @@ ACTION_STATUS = {
 	"Expired": "expired",
 	"Failed": "failed",
 	"Draft discarded": "draft_discarded",
+	"Superseded": "superseded",
 }
-REPORTED_STATUSES = ("Executed", "Discarded", "Failed", "Draft discarded", "Expired")
+REPORTED_STATUSES = ("Executed", "Discarded", "Failed", "Draft discarded", "Expired", "Superseded")
 
 
 def completed_turns(session_id: str) -> list[str]:
@@ -55,32 +58,103 @@ def action_status(status: str, expires_at: datetime | None, now: datetime | None
 	return ACTION_STATUS.get(status, status.lower().replace(" ", "_"))
 
 
-def action_dict(doc: Any) -> dict[str, Any]:
+def draft_state(doc: Any) -> actions.DraftState | None:
+	"""What `discard_draft` needs to know about the record an executed action created."""
+	if not (doc.result_doctype and doc.result_name):
+		return None
+	row = _result_row(doc)
+	if not row:
+		return actions.DraftState(False, 0, None, None, "", False, None, from_db(doc.result_creation))
+	return actions.DraftState(
+		exists=True,
+		docstatus=int(row.docstatus or 0),
+		modified=from_db(row.modified),
+		created_modified=from_db(doc.result_modified),
+		owner=row.owner,
+		may_delete=bool(
+			frappe.has_permission(doc.result_doctype, "delete", doc=doc.result_name, user=doc.user)
+		),
+		creation=from_db(row.creation),
+		created_at=from_db(doc.result_creation),
+	)
+
+
+def _result_row(doc: Any) -> Any:
+	meta = frappe.get_meta(doc.result_doctype)
+	fields = ["docstatus", "modified", "owner", "creation"]
+	if meta.has_field("status"):
+		fields.append("status")
+	return frappe.db.get_value(doc.result_doctype, doc.result_name, fields, as_dict=True)
+
+
+def _result_ref(doc: Any, preview: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
+	"""The record the receipt links to, read live, and whether the draft is gone.
+
+	A comment links to the record it is on. A draft is shown with its status and colour now, read
+	with the user's permission; when it was deleted, or its name now belongs to another document,
+	there is nothing to link to (docs/contracts.md section 4.1)."""
+	if not (doc.result_doctype and doc.result_name) or doc.status == actions.DRAFT_DISCARDED:
+		return None, False
+	if doc.result_doctype == "Comment":
+		target = next((f["value"] for f in preview.get("fields") or [] if f.get("type") == "doc"), None)
+		if not frappe.db.exists("Comment", doc.result_name):
+			return None, True
+		return ({**target, "status": None, "indicator": None} if isinstance(target, dict) else None), False
+	row = _result_row(doc)
+	if not row or from_db(row.creation) != from_db(doc.result_creation):
+		return None, True
+	status = indicator = None
+	if frappe.has_permission(doc.result_doctype, "read", doc=doc.result_name, user=doc.user):
+		status, indicator = status_and_indicator(
+			row.get("status"), row.docstatus, bool(frappe.get_meta(doc.result_doctype).is_submittable)
+		)
+	return {
+		"doctype": doc.result_doctype,
+		"name": doc.result_name,
+		"title": None,
+		"status": status,
+		"indicator": indicator,
+	}, False
+
+
+def action_dict(doc: Any, *, with_draft_state: bool = True) -> dict[str, Any]:
 	"""A Foreman Action row in the shape of section 4.1."""
 	preview = loads(doc.preview, {}) or {}
 	expires_at = from_db(doc.expires_at)
 	decided_at = from_db(doc.decided_at)
 	status = action_status(doc.status, expires_at)
-	result = None
-	if doc.result_doctype and doc.result_name:
-		result = {
-			"doctype": doc.result_doctype,
-			"name": doc.result_name,
-			"title": None,
-			"status": None,
-			"indicator": None,
-		}
+	can_discard_draft = False
+	if status == "executed" and with_draft_state:
+		can_discard_draft = actions.draft_refusal(doc.status, doc.user, draft_state(doc)) is None
+	result, gone = _result_ref(doc, preview) if with_draft_state else (None, False)
+	doctype = doc.reference_doctype or preview.get("doctype")
+	discarded_at = from_db(doc.get("draft_discarded_at"))
 	return {
+		"notes": [],
+		"assumptions": [],
+		"warnings": [],
 		**preview,
 		"id": doc.name,
 		"turn": doc.turn,
 		"call_id": doc.call_id,
 		"status": status,
 		"kind": (doc.kind or preview.get("kind") or "").lower() or None,
-		"doctype": doc.reference_doctype or preview.get("doctype"),
+		"doctype": doctype,
 		"expires_at": iso_utc(expires_at) if expires_at else None,
 		"decided_at": iso_utc(decided_at) if decided_at else None,
+		"decided_by": doc.decided_by or None,
+		# An update or submit acts on an existing document; a create has none (section 4.1).
+		"target": preview.get("target"),
 		"doc": result,
+		# Whether what is written is a draft that still needs submitting in ERPNext, and its name,
+		# kept after the draft is discarded so the panel can still say which one it was.
+		"draft": bool(doctype and doctype != "Comment" and frappe.get_meta(doctype).is_submittable),
+		"draft_name": doc.result_name or None,
+		# The draft was deleted in ERPNext, or its name now belongs to another document.
+		"doc_gone": gone,
+		"draft_discarded_by": doc.get("draft_discarded_by") or None,
+		"draft_discarded_at": iso_utc(discarded_at) if discarded_at else None,
+		"can_discard_draft": can_discard_draft,
 		"message": doc.error if status == "failed" else None,
 	}
 
@@ -89,10 +163,13 @@ def _outcome_line(row: Any) -> str:
 	"""How the context block tells the model what became of a proposal. Not translated: the model
 	reads it, not the user."""
 	target = f"{row.result_doctype} {row.result_name}" if row.result_name else row.reference_doctype
+	draft = bool(row.result_doctype) and bool(frappe.get_meta(row.result_doctype).is_submittable)
 	match row.status:
 		case "Executed":
+			if row.result_doctype == "Comment":
+				return "approved: the comment was added"
 			verb = {"Update": "updated", "Submit": "submitted"}.get(row.kind, "created")
-			suffix = "" if row.kind == "Submit" else " as a draft"
+			suffix = " as a draft" if draft and row.kind != "Submit" else ""
 			return f"approved: {verb} {target}{suffix}"
 		case "Discarded":
 			return "discarded by the user"
@@ -102,6 +179,8 @@ def _outcome_line(row: Any) -> str:
 			return f"failed: {row.error or 'the document no longer matched the proposal'}"
 		case "Draft discarded":
 			return f"approved, then the user deleted the draft {target}"
+		case "Superseded":
+			return "replaced by a newer proposal before the user decided"
 	return row.status.lower()
 
 
@@ -228,12 +307,24 @@ class FrappeStore:
 		now = utcnow()
 		outcomes = []
 		for row in rows:
-			if row.status == "Pending":
+			if row.status == actions.PENDING:
 				expires_at = from_db(row.expires_at)
 				if expires_at is None or expires_at > now:
 					continue
-				frappe.db.set_value(ACTION, row.name, "status", "Expired")
-				row.status = "Expired"
+				# A sign-off may be holding the row: wait for it, then expire only what is still
+				# pending, so a draft just created is never marked expired.
+				current = frappe.db.get_value(ACTION, row.name, "status", for_update=True)
+				if current == actions.PENDING:
+					frappe.db.set_value(ACTION, row.name, "status", actions.EXPIRED)
+					current = actions.EXPIRED
+				row.status = current
+				if current == actions.EXECUTED:
+					# A locking read again: a plain read would see this transaction's older snapshot.
+					row.update(
+						frappe.db.get_value(
+							ACTION, row.name, ["result_doctype", "result_name"], as_dict=True, for_update=True
+						)
+					)
 			if row.status not in REPORTED_STATUSES or row.reported_in_turn in completed:
 				continue
 			frappe.db.set_value(ACTION, row.name, "reported_in_turn", turn_id)
@@ -269,4 +360,4 @@ class FrappeStore:
 		return stop_requested(turn_id)
 
 	def get_action(self, action_id: str) -> dict[str, Any]:
-		return action_dict(frappe.get_doc(ACTION, action_id))
+		return action_dict(frappe.get_doc(ACTION, action_id), with_draft_state=False)

@@ -1,7 +1,8 @@
 """Suggested first questions for an empty panel (docs/contracts.md section 5, `get_starter_prompts`).
 
 Role prompts follow the job the user's ERPNext roles describe; page prompts follow the record type
-open on their page. Each is a question Foreman's tools can answer.
+open on their page. Each is a question Foreman's tools can answer, or a request it can prepare for the
+user's sign-off.
 """
 
 from collections.abc import Callable, Iterable
@@ -16,7 +17,7 @@ def _director() -> list[str]:
 	return [
 		_("Which projects are over budget or running late?"),
 		_("Who owes us money more than 30 days overdue?"),
-		_("Can we build 20 PF-18 portal frames this week? What are we short of?"),
+		_("Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days."),
 	]
 
 
@@ -24,15 +25,15 @@ def _project_manager() -> list[str]:
 	return [
 		_("Which projects are over budget or running late?"),
 		_("Can we build 20 PF-18 portal frames this week? What are we short of?"),
-		_("What is arriving this week?"),
+		_("Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days."),
 	]
 
 
 def _purchasing() -> list[str]:
 	return [
 		_("What do we need to reorder?"),
-		_("What is arriving this week?"),
 		_("Have bolt prices from Pacific Fasteners gone up?"),
+		_("Order 2,000 M20 bolts from our usual supplier at the last price."),
 	]
 
 
