@@ -65,6 +65,9 @@ DEFAULT_REPORTS: Final = (
 	"Sales Order Analysis",
 )
 NEVER_ALLOWED: Final = frozenset({"Communication", "Email Queue"})
+# Record types an allowlist row can only let Foreman add, never read through the read tools: a
+# comment row turns on add_comment and nothing else.
+WRITE_ONLY: Final = frozenset({"Comment"})
 
 
 def resolve_model(provider: str, model: str | None) -> str:

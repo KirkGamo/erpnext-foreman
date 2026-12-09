@@ -15,6 +15,7 @@ from frappe import _
 from frappe.model import default_fields, display_fieldtypes, no_value_fields, table_fields
 
 from foreman.agent.tooling import DocRef, ToolError
+from foreman.defaults import WRITE_ONLY
 from foreman.settings import Config, load_config
 from foreman.tools.shaping import choices_text, like_pattern, match_choice, status_and_indicator
 
@@ -41,9 +42,15 @@ def config() -> Config:
 	return frappe.local.foreman_config
 
 
+def readable_doctypes() -> set[str]:
+	"""The record types the read tools may use. A row that only lets Foreman add something (a
+	comment) does not make that record type readable."""
+	return {name for name in config().allowed_doctypes if name not in WRITE_ONLY}
+
+
 def resolve_doctype(name: str) -> str:
 	"""The allowlisted doctype the model meant, or an error listing the ones it can use."""
-	allowed = sorted(config().allowed_doctypes)
+	allowed = sorted(readable_doctypes())
 	choice = match_choice(name, allowed)
 	if choice is None:
 		raise ToolError(
@@ -273,7 +280,7 @@ NO_PERMISSION = "the user has no permission in ERPNext"
 def unreadable(doctype: str) -> str | None:
 	"""Why a supplementary record type cannot be read, or None when it can. A domain tool leaves such
 	a part out and names it in the result's `left_out` note, rather than refusing the whole answer."""
-	if doctype not in config().allowed_doctypes:
+	if doctype not in readable_doctypes():
 		return NOT_ALLOWED
 	if not frappe.has_permission(doctype, "read"):
 		return NO_PERMISSION

@@ -7,7 +7,7 @@ from frappe import _
 from frappe.utils import add_months, today
 
 from foreman.agent.tooling import MAX_ROWS, ToolContext, ToolError, ToolResult, Trace
-from foreman.tools.base import config, expected_failures, find_record, resolve_report
+from foreman.tools.base import expected_failures, find_record, readable_doctypes, resolve_report
 from foreman.tools.inputs import RunReportInput
 from foreman.tools.report_filters import (
 	DATE_PATTERN,
@@ -44,7 +44,7 @@ def _defaults(specs: tuple[ReportFilter, ...], ctx: ToolContext) -> dict[str, An
 
 def _link(doctype: str, value: Any) -> str:
 	# A doctype Foreman may not read is passed through as written; the report checks it itself.
-	if doctype not in config().allowed_doctypes:
+	if doctype not in readable_doctypes():
 		return str(value)
 	return find_record(doctype, str(value).strip())["name"]
 
