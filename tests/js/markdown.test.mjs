@@ -1,5 +1,5 @@
 // The answer's Markdown pipeline: rendering, the streaming hold-back and sanitising.
-// Run with `node --test tests/js/`.
+// Run with `node --test "tests/js/*.test.mjs"`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,36 +8,41 @@ import {
 	render_markdown,
 	stable_text,
 	plain_text,
+	DESK_HREF,
+	MARKDOWN_LIMIT,
+	OUTPUT_TAGS,
 	TABLE_PREVIEW_ROWS,
 } from "../../foreman/public/js/foreman/markdown.js";
 
 const render = (text, options = {}) => render_markdown(text, { id_prefix: "t", ...options });
 
 // The renderer escapes every `<` of the model's text, so each `<…>` left in the output is a real
-// tag. Every one of them must be on this list, with only these attributes, and every link must
-// stay inside Desk.
-const ALLOWED = {
-	p: ["id"],
-	br: [],
-	strong: [],
-	em: [],
-	code: [],
-	pre: [],
-	ul: [],
-	ol: ["start"],
-	li: [],
-	blockquote: [],
-	a: ["href", "class", "title"],
-	div: ["class", "role", "tabindex", "aria-labelledby", "aria-label"],
-	table: ["class", "id", "aria-labelledby", "aria-label"],
-	thead: [],
-	tbody: [],
-	tr: ["hidden", "data-extra"],
-	th: ["scope", "class"],
-	td: ["class"],
-	button: ["type", "class", "data-action", "aria-controls", "aria-expanded", "data-count"],
-	span: [],
-};
+// tag. Every one of them must be on the renderer's allowlist (which DOMPurify also enforces in
+// Desk), with only its attributes, and every link must stay inside Desk.
+const ALLOWED = OUTPUT_TAGS;
+
+test("the allowlist holds nothing that can run script, load a resource or style the page", () => {
+	const tags = Object.keys(ALLOWED);
+	for (const bad of [
+		"script",
+		"img",
+		"iframe",
+		"svg",
+		"math",
+		"style",
+		"form",
+		"input",
+		"link",
+	]) {
+		assert.ok(!tags.includes(bad), bad);
+	}
+	for (const attrs of Object.values(ALLOWED)) {
+		for (const name of attrs) {
+			assert.ok(!/^on|^src|^style$|^srcset$|^action$|^formaction$|^xlink/.test(name), name);
+		}
+	}
+	assert.ok(DESK_HREF.test("/desk/item") && !DESK_HREF.test("/deskx"));
+});
 
 function tags(html) {
 	return [...html.matchAll(/<\/?([a-z0-9]+)((?:\s[^>]*)?)>/gi)].map((match) => ({
@@ -83,17 +88,33 @@ test("a table is named by the line above it and numbers are right-aligned", () =
 		"Short for 20 PF-18 frames:\n\n| Item | Unit | Need | Short |\n|---|---|---|---|\n| 310UB40 | m | 480 | **168** |\n| Base plate | ea | 1,200 | $40.50 |"
 	);
 	assert.match(html, /<p id="t-label-1">Short for 20 PF-18 frames:<\/p>/);
-	assert.match(html, /<table class="fm-table" id="t-table-2" aria-labelledby="t-label-1">/);
+	assert.match(html, /<table class="fm-table" id="t-table-2">/);
 	assert.match(html, /<th scope="col" class="is-text">Unit<\/th>/);
 	assert.match(html, /<th scope="col" class="fm-num">Need<\/th>/);
 	assert.match(html, /<td class="fm-num"><strong>168<\/strong><\/td>/);
 	assert.match(html, /<td class="fm-num">\$40\.50<\/td>/);
 	assert.match(html, /<td>310UB40<\/td><td class="is-text">m<\/td>/);
-	// The scrolling box is reachable by keyboard and named like the table.
+	// The scrolling box is reachable by keyboard and named once, by the line above.
 	assert.match(
 		html,
 		/<div class="fm-table-wrap" role="region" tabindex="0" aria-labelledby="t-label-1">/
 	);
+	assert.equal((html.match(/aria-labelledby/g) || []).length, 1);
+	assert.doesNotMatch(html, /<caption/);
+	// The panel shows "Wider panel" when the table overflows the drawer.
+	assert.match(
+		html,
+		/<button type="button" class="fm-textbtn fm-widen" data-action="widen" hidden>/
+	);
+	assert_inert(html);
+});
+
+test("a table with no line above is named by a hidden caption of its headings, never 'Table'", () => {
+	const html = render("| Item | Need |\n|---|---|\n| A | 1 |");
+	assert.match(html, /aria-labelledby="t-caption-2"/);
+	assert.match(html, /<caption class="sr-only" id="t-caption-2">Item, Need<\/caption>/);
+	assert.doesNotMatch(html, /Table/);
+	assert_inert(html);
 });
 
 test("a real answer: units in headings, decimals, thousands and a code in backticks", () => {
@@ -205,7 +226,7 @@ test("record names from refs become links; nothing else does", () => {
 	});
 	assert.match(
 		html,
-		/<a class="fm-ref fm-num" href="\/desk\/purchase-order\/PUR-ORD-2026-00038" title="Purchase Order PUR-ORD-2026-00038: Steel Supplies">PUR-ORD-2026-00038<\/a>/
+		/<a class="fm-ref" href="\/desk\/purchase-order\/PUR-ORD-2026-00038" title="Purchase Order PUR-ORD-2026-00038: Steel Supplies">PUR-ORD-2026-00038<\/a>/
 	);
 	assert.doesNotMatch(html, /PUR-ORD-2026-00039<\/a>/);
 	// A longer identifier that merely contains a ref is left alone.
@@ -272,4 +293,147 @@ test("plain_text strips Markdown for the status region", () => {
 		),
 		"Not this week. See the list. A B 1 2"
 	);
+});
+
+test("an image shows its alt text only, and fetches nothing", () => {
+	assert.equal(
+		render("See ![the drawing](https://evil.example.com/x.png) here"),
+		"<p>See the drawing here</p>"
+	);
+	assert.equal(render("![](/desk/x)"), "<p>![](/desk/x)</p>");
+	assert.equal(
+		plain_text("See ![the drawing](https://e.example.com/x.png)."),
+		"See the drawing."
+	);
+});
+
+test("headings drop closing hashes and stay bold paragraphs", () => {
+	assert.equal(render("## Stock ##"), "<p><strong>Stock</strong></p>");
+	assert.equal(render("# C# and F#"), "<p><strong>C# and F#</strong></p>");
+});
+
+test("quotes nest four deep at most, and deeper markers show as text", () => {
+	const html = render(">".repeat(20000) + " deep");
+	assert.equal((html.match(/<blockquote>/g) || []).length, 4);
+	assert_inert(html);
+});
+
+test("an answer past the Markdown limit is shown as plain paragraphs", () => {
+	const text = "**a** ".repeat(Math.ceil(MARKDOWN_LIMIT / 6) + 10) + "\n\n<b>x</b>";
+	const html = render(text);
+	assert.doesNotMatch(html, /<strong>/);
+	assert.match(html, /^<p>\*\*a\*\* /);
+	assert.match(html, /<p>&lt;b&gt;x&lt;\/b&gt;<\/p>$/);
+});
+
+// The answer is drawn again on every streamed delta, so rendering must stay linear however the
+// text is shaped. Each case is timed on its own; 50 ms is generous for 32 KB.
+const BIG = 32 * 1024;
+const fill = (unit) => unit.repeat(Math.ceil(BIG / unit.length)).slice(0, BIG);
+const SLOW_CASES = {
+	spaces: " ".repeat(10000),
+	"heading of spaces": "# a" + " ".repeat(4096) + "b",
+	"heading of spaces, long": "# a" + " ".repeat(BIG) + "b",
+	"open brackets": fill("["),
+	"brackets and parens": fill("[a]("),
+	"image openers": fill("!["),
+	stars: fill("*a "),
+	underscores: fill("_a "),
+	"double stars": fill("**a "),
+	backticks: fill("`a "),
+	"numeric cell padded with spaces": "| A | B |\n|---|---|\n| x | 1" + " ".repeat(BIG) + "x |",
+	"separator of spaces": "| A |\n|" + " ".repeat(BIG) + "-",
+	"list marker after spaces": " ".repeat(BIG) + "x",
+	"rule of spaces": "-" + " ".repeat(BIG) + "x",
+	"quote run": fill(">"),
+	pipes: fill("|"),
+	"nested emphasis": fill("*_"),
+	links: fill("[a](/desk/x) "),
+	refs: fill("PUR-ORD-1 "),
+};
+
+for (const [name, text] of Object.entries(SLOW_CASES)) {
+	test(`rendering stays fast: ${name}`, () => {
+		const refs = [{ doctype: "Purchase Order", name: "PUR-ORD-1" }];
+		for (const streaming of [false, true]) {
+			render(text, { refs, streaming }); // warm up the JIT
+			const started = performance.now();
+			const html = render(text, { refs, streaming });
+			const took = performance.now() - started;
+			assert.ok(took < 50, `${name} (streaming ${streaming}) took ${took.toFixed(1)} ms`);
+			assert_inert(html);
+		}
+		const started = performance.now();
+		plain_text(text);
+		stable_text(text);
+		assert.ok(performance.now() - started < 50, `${name}: plain_text and stable_text`);
+	});
+}
+
+// Random and hostile input: whatever comes in, the output holds only allowlisted tags and
+// attributes, and every link points into Desk.
+test("fuzz: random and hostile text renders only allowlisted markup", () => {
+	let seed = 20261210;
+	const random = () => {
+		seed = (seed * 1103515245 + 12345) % 2147483648;
+		return seed / 2147483648;
+	};
+	const pieces = [
+		"<",
+		">",
+		"&",
+		'"',
+		"'",
+		"`",
+		"*",
+		"_",
+		"**",
+		"[",
+		"]",
+		"(",
+		")",
+		"![",
+		"](",
+		"|",
+		"\n",
+		"\n\n",
+		"- ",
+		"1. ",
+		"> ",
+		"# ",
+		"```",
+		"---",
+		"|---|",
+		" ",
+		"\\",
+		"a",
+		"PUR-ORD-1",
+		"/desk/item",
+		"javascript:alert(1)",
+		"//evil.example.com",
+		"/desk/../api",
+		"<script>",
+		'<img src=x onerror="alert(1)">',
+		"on",
+		"click=",
+		"style=",
+		"%2e%2e",
+		"\u0000",
+		"\t",
+		"https://evil.example.com/x",
+		"/desk/%0aitem",
+		"data:text/html,x",
+	];
+	const refs = [
+		{ doctype: "Purchase Order", name: "PUR-ORD-1", title: '"><img src=x onerror=alert(1)>' },
+	];
+	for (let round = 0; round < 3000; round++) {
+		let text = "";
+		const length = 1 + Math.floor(random() * 40);
+		for (let i = 0; i < length; i++) text += pieces[Math.floor(random() * pieces.length)];
+		for (const streaming of [false, true]) {
+			const html = render(text, { refs, streaming, origin: "https://erp.example.com" });
+			assert_inert(html);
+		}
+	}
 });

@@ -30,7 +30,9 @@ export function safe_desk_route(url, origin) {
 	} catch {
 		return null;
 	}
+	// No "." or ".." segment and no control character, written plainly or percent-encoded.
 	if (/(^|\/)\.\.?(\/|[?#]|$)/.test(decoded) || decoded.includes("//")) return null;
+	if (/[\u0000-\u001f\u007f-\u009f\\]/.test(decoded)) return null;
 	return path;
 }
 
