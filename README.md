@@ -1,0 +1,30 @@
+# Foreman for ERPNext
+
+A demo ERPNext v16 site for a fictional steel fabrication and construction company, with **Foreman**: an assistant built into ERPNext Desk that answers questions and drafts documents from plain-language requests.
+
+> Work in progress. Setup instructions, architecture notes and the demo script land as the milestones are completed.
+
+## What it is
+
+- **A realistic ERPNext site** for Tasman Ridge Structures Ltd (fictional): projects, bills of materials, work orders, stock, buying, selling and accounts, with several months of history.
+- **Foreman**, a chat panel inside Desk. It reads ERP data with the signed-in user's permissions, shows what it looked at, and proposes documents that a person signs off before anything is saved.
+- **A migration angle**: notes on mapping Microsoft Dynamics 365 Finance & Operations data to ERPNext.
+
+## Status
+
+| Milestone | State |
+|---|---|
+| M0 Foundation | In progress |
+| M1 Demo data | Planned |
+| M2 Agent core | Planned |
+| M3 Chat panel | Planned |
+| M4 Confirmed writes | Planned |
+| M5 Domain tools | Planned |
+| M6 Hardening | Planned |
+| M7 Documentation and demo | Planned |
+
+## Licence
+
+GPL-3.0. See [LICENSE](LICENSE).
+
+This is an independent demo project. It is not affiliated with or endorsed by Frappe Technologies or any ERP vendor. ERPNext is a trademark of its owner. All company, customer and supplier names in the demo data are fictional.
