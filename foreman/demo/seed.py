@@ -5,7 +5,10 @@ Each step creates only what is missing and commits, so the seed can be run again
 second run reports that nothing changed. After a run that changed something, the database is
 snapshotted so `foreman-reset` can return to this state in seconds.
 
-The transactions package adds its steps to the end of STEPS.
+After the masters come the projects and six months of trading, dated back from today (the history
+step is skipped once any sales order exists), the branding and home workspace, and a last step that
+checks the story the demo relies on and fails loudly if any part of it is missing. A site seeded
+before these steps existed picks them up on a manual `foreman-seed`, which snapshots again.
 """
 
 import time
@@ -16,7 +19,7 @@ from foreman.demo import snapshot
 from foreman.demo.context import SeedContext
 from foreman.demo.data.company import COMPANY
 from foreman.demo.runner import SeedError, Step, Tally, run_steps
-from foreman.demo.steps import masters, production, setup, users
+from foreman.demo.steps import history, masters, production, projects, setup, site, story, users
 
 # Set in the site config by the Compose stack's create-site service; reset refuses without it.
 DEMO_SITE_FLAG = "foreman_demo_site"
@@ -52,6 +55,13 @@ STEPS: list[Step] = [
 	Step("Create workstations and operations", production.create_workstations),
 	Step("Create bills of materials", production.create_boms),
 	Step("Create users", users.create_users),
+	Step("Create project masters", projects.create_project_masters),
+	Step("Create projects and tasks", projects.create_projects),
+	Step("Post six months of history", history.post_history),
+	Step("Update project progress", projects.update_project_progress),
+	Step("Set the company branding", site.set_branding),
+	Step("Create the home workspace", site.create_home_workspace),
+	Step("Check the demo story", story.check_story),
 ]
 
 

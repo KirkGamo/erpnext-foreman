@@ -34,7 +34,7 @@ A variable set in your shell wins over `docker/.env`. If `ANTHROPIC_API_KEY` is 
 docker compose -f docker/compose.yaml up -d --build
 ```
 
-This builds the image, starts MariaDB and Redis, creates the site, seeds the demo data (see [Demo data](#demo-data)), then starts the web, realtime and worker services. Expect about four minutes, about one of them for the seed, on a machine that already has the base images, longer if Docker has to pull them first. The command returns once the site is ready.
+This builds the image, starts MariaDB and Redis, creates the site, seeds the demo data (see [Demo data](#demo-data)), then starts the web, realtime and worker services. Expect about six minutes, about three and a half of them for the seed, on a machine that already has the base images, longer if Docker has to pull them first. The command returns once the site is ready.
 
 Open http://foreman.localhost:8080 and sign in as `Administrator` with the `ADMIN_PASSWORD` value (default `admin`), or as one of the [demo users](#demo-users).
 
@@ -59,6 +59,11 @@ On the first start, `create-site` runs the seed for the fictional company Tasman
 - 8 suppliers and 8 customers with addresses, contacts, payment terms, supplier links and supplier prices
 - opening stock dated about six months ago, with some `310UB40` already cut and on the workshop floor
 - four demo users
+- five projects with tasks, estimates and site stores: Te Rapa Cold Store (complete), Coastal Distribution Centre (late and over budget), Harbour Warehouse (late, on budget), Whakatane Library Mezzanine and Petone Trade Showroom (just started)
+- about six months of trading dated back from the day of the seed: quotations (some lost, some open), 25 sales orders, work orders with job cards and stock entries, delivery notes, sales invoices, 40 purchase orders with receipts and invoices, payments in and out, and weekly timesheets, all with GST and the project and cost centre set
+- the Tasman Ridge wordmark in the navbar and on the login page, a default letter head, and a "Tasman Ridge" home workspace with number cards and two charts
+
+The last seed step checks the story the demo prompts rely on and fails the seed if any part is missing: three invoices more than 30 days overdue, `FAS-M20-60` at about 300 against its reorder level of 500, the Harbour order for 20 `PF-18` frames waiting on `410UB54`, `360UB45` and `FAS-M20-60`, Pacific Fasteners' latest bolt price above the standard one, and three or four purchase orders due this week. The history takes about two and a half minutes of the seed.
 
 The seed runs only when the site has no snapshot yet (see below), so later starts skip it. To start without demo data, set `FOREMAN_AUTO_SEED=0` in `docker/.env` before the first start. A failed seed stops the stack like a failed migration; read the reason with `docker compose -f docker/compose.yaml logs create-site`.
 
