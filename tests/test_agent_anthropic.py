@@ -11,7 +11,6 @@ import pytest
 from foreman.agent.anthropic_client import (
 	FALLBACK_BETA,
 	MAX_OUTPUT_TOKENS,
-	WAIT_SLICE_SECONDS,
 	AnthropicClient,
 	to_api_message,
 )
@@ -27,6 +26,7 @@ from foreman.agent.llm import (
 	Usage,
 )
 from foreman.agent.loop import Limits, run_turn
+from foreman.agent.retry import WAIT_SLICE_SECONDS
 from foreman.agent.tooling import ToolRegistry, UserContext
 from tests.fakes.store import FakeClock, MemoryStore
 
