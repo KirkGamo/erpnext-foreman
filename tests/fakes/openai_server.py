@@ -87,8 +87,10 @@ def usage_of(turn: ScriptedTurn) -> dict[str, Any]:
 
 def scripted_stream(turn: ScriptedTurn) -> bytes:
 	"""A scripted reply as Gemini would stream it: text, then each tool call whole with the thought
-	signature on the first, then the finish reason. `unavailable` cuts the stream off instead."""
-	chunks = [chunk({"content": text}) for text in turn.chunks if isinstance(text, str)]
+	signature on the first, then the finish reason, with the usage on every chunk. Like Gemini it
+	reports `stop` for a reply that ends in tool calls. `unavailable` cuts the stream off instead."""
+	usage = usage_of(turn)
+	chunks = [chunk({"content": text}, usage=usage) for text in turn.chunks if isinstance(text, str)]
 	for i, call in enumerate(turn.tool_calls):
 		entry: dict[str, Any] = {}
 		if i == 0:
@@ -96,11 +98,12 @@ def scripted_stream(turn: ScriptedTurn) -> bytes:
 		entry["function"] = {"arguments": json.dumps(call.input), "name": call.name}
 		entry["id"] = call.id
 		entry["type"] = "function"
-		chunks.append(chunk({"tool_calls": [entry]}))
+		chunks.append(chunk({"tool_calls": [entry]}, usage=usage))
 	if turn.error == "unavailable":
 		return sse(*chunks, done=False)
 	stop_reason = turn.stop_reason or ("tool_use" if turn.tool_calls else "end_turn")
-	chunks.append(chunk(finish=_FINISH[stop_reason], usage=usage_of(turn), model=turn.model))
+	finish = "stop" if stop_reason == "tool_use" and turn.tool_calls else _FINISH[stop_reason]
+	chunks.append(chunk(finish=finish, usage=usage, model=turn.model))
 	return sse(*chunks)
 
 

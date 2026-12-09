@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -771,3 +772,180 @@ def test_gemini_profile_is_the_default() -> None:
 	client = OpenAICompatibleClient(api_key=KEY)
 	assert (client.provider, client.model, client.effort) == (GEMINI, "gemini-3.5-flash-lite", "low")
 	assert client.url == URL
+
+
+# Calls without ids, odd chunks and dropped connections
+
+
+def unnamed(item: str, call_id: str | None) -> dict[str, Any]:
+	entry: dict[str, Any] = {"function": {"arguments": json.dumps({"item_code": item}), "name": "get_stock"}}
+	if call_id is not None:
+		entry["id"] = call_id
+	entry["type"] = "function"
+	return entry
+
+
+@pytest.mark.parametrize("call_id", [None, ""], ids=["no id", "empty id"])
+@pytest.mark.parametrize("together", [True, False], ids=["one chunk", "two chunks"])
+def test_calls_without_ids_stay_apart_and_get_ids(call_id: str | None, together: bool) -> None:
+	first, second = unnamed("M20", call_id), unnamed("M24", call_id)
+	pieces = (
+		[chunk({"tool_calls": [first, second]})]
+		if together
+		else [
+			chunk({"tool_calls": [first]}),
+			chunk({"tool_calls": [second]}),
+		]
+	)
+	api = FakeAPI(streamed(sse(*pieces, chunk(finish="stop", usage=USAGE))))
+	turn = run(make_client(api))
+	assert [(c.id, c.input) for c in turn.tool_calls] == [
+		("call_1", {"item_code": "M20"}),
+		("call_2", {"item_code": "M24"}),
+	]
+	assert [c["id"] for c in turn.raw["tool_calls"]] == ["call_1", "call_2"]
+	results = Message("user", tuple(ToolResultBlock(c.id, {"qty": 1}) for c in turn.tool_calls))
+	replayed = to_api_messages((Message("assistant", turn.tool_calls, raw=turn.raw), results))
+	assert [m.get("tool_call_id") for m in replayed[1:]] == ["call_1", "call_2"]
+	assert [c["id"] for c in replayed[0]["tool_calls"]] == ["call_1", "call_2"]
+
+
+@pytest.mark.parametrize(
+	("error", "expected"),
+	[
+		({"code": 503, "message": "Overloaded", "status": "UNAVAILABLE"}, LLMUnavailable),
+		(
+			{"code": 429, "message": "Resource has been exhausted", "status": "RESOURCE_EXHAUSTED"},
+			LLMRateLimited,
+		),
+		(
+			{"code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT"},
+			LLMNotConfigured,
+		),
+	],
+)
+def test_list_wrapped_error_chunk_is_mapped_like_an_error_answer(
+	error: dict[str, Any], expected: type
+) -> None:
+	api = FakeAPI(*(streamed(sse([{"error": error}], done=False)) for _ in range(3)))
+	with pytest.raises(expected):
+		run(make_client(api))
+
+
+def test_chunk_that_is_not_an_object_is_unavailable() -> None:
+	api = FakeAPI(*(streamed(sse("42", done=False)) for _ in range(3)))
+	with pytest.raises(LLMUnavailable, match="not an object"):
+		run(make_client(api))
+
+
+def test_connection_lost_after_the_finish_reason_keeps_the_reply() -> None:
+	def finished_then_dropped() -> Iterator[bytes]:
+		yield sse(chunk({"content": "Hi"}, finish="stop", usage=USAGE), done=False)
+		raise httpx.ReadError("connection reset")
+
+	api = FakeAPI(streamed(finished_then_dropped()))
+	turn = run(make_client(api))
+	assert (turn.text, turn.stop_reason) == ("Hi", "end_turn")
+	assert len(api.requests) == 1
+
+
+def test_error_body_with_status_200_is_mapped() -> None:
+	body = [
+		{"error": {"code": 429, "message": "Resource has been exhausted", "status": "RESOURCE_EXHAUSTED"}}
+	]
+	limited = httpx.Response(200, headers={"content-type": "application/json"}, json=body)
+	api = FakeAPI(limited, limited, limited)
+	with pytest.raises(LLMRateLimited, match="HTTP 429 RESOURCE_EXHAUSTED"):
+		run(make_client(api))
+
+
+def test_answer_that_is_not_a_stream_is_unavailable() -> None:
+	plain = httpx.Response(200, headers={"content-type": "application/json"}, json={"choices": []})
+	with pytest.raises(LLMUnavailable, match="without a stream"):
+		run(make_client(FakeAPI(plain, plain, plain)))
+
+
+def test_reasoning_pieces_are_joined_in_raw_and_never_shown() -> None:
+	api = FakeAPI(
+		streamed(
+			sse(
+				chunk({"reasoning_content": "Think "}),
+				chunk({"reasoning_content": "hard."}),
+				chunk({"content": "Done."}, finish="stop"),
+			)
+		)
+	)
+	calls = Calls()
+	turn = run(make_client(api), calls)
+	assert calls.text == ["Done."]
+	assert turn.raw["reasoning_content"] == "Think hard."
+
+
+def test_stop_closes_the_response_and_ends_the_reader() -> None:
+	class Hanging(httpx.SyncByteStream):
+		def __init__(self) -> None:
+			self.closed = threading.Event()
+
+		def __iter__(self) -> Iterator[bytes]:
+			# Nothing arrives until the response is closed.
+			self.closed.wait(10)
+			yield b""
+
+		def close(self) -> None:
+			self.closed.set()
+
+	stream = Hanging()
+	api = FakeAPI(httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream))
+	turn = run(make_client(api), Calls(stop_after_checks=2))
+	assert turn.stop_reason == "stopped"
+	assert stream.closed.is_set()
+	readers = [t for t in threading.enumerate() if t.name == "foreman-llm-stream"]
+	for reader in readers:
+		reader.join(timeout=2)
+	assert not any(reader.is_alive() for reader in readers)
+
+
+# Daily reset and the key
+
+
+def test_daily_reset_is_counted_in_real_time_when_the_clocks_change() -> None:
+	# 00:30 on the morning US daylight saving ends: the next midnight is 24.5 hours away.
+	now = datetime(2026, 11, 1, 0, 30, tzinfo=ZoneInfo("America/Los_Angeles"))
+	exhausted = failure(
+		429,
+		{
+			"message": "quota",
+			"details": [
+				{
+					"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+					"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}],
+				}
+			],
+		},
+	)
+	client = OpenAICompatibleClient(
+		api_key=KEY, transport=httpx.MockTransport(FakeAPI(exhausted)), now=lambda: now
+	)
+	with pytest.raises(LLMRateLimited) as raised:
+		run(client)
+	assert raised.value.retry_after == 24.5 * 3600
+
+
+def test_key_is_stripped_of_surrounding_whitespace() -> None:
+	api = FakeAPI(streamed(sse(chunk({"content": "Hi"}, finish="stop"))))
+	client = OpenAICompatibleClient(api_key=f"  {KEY}\n", transport=httpx.MockTransport(api))
+	run(client)
+	assert api.requests[0].headers["authorization"] == f"Bearer {KEY}"
+
+
+@pytest.mark.parametrize("key", ["kéy-5f1c9e", "key-5f1c\n9e", "key-5f1c\r9e"])
+def test_key_a_header_cannot_carry_is_not_configured(key: str) -> None:
+	with pytest.raises(LLMNotConfigured) as raised:
+		OpenAICompatibleClient(api_key=key)
+	assert "5f1c" not in str(raised.value)
+
+
+def test_client_closes_its_connections() -> None:
+	with OpenAICompatibleClient(api_key=KEY) as client:
+		assert not client._http.is_closed
+	assert client._http.is_closed

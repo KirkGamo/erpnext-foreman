@@ -79,8 +79,9 @@ GENERIC: Final = Provider(name="openai-compatible")
 
 _END: Final = object()
 _DONE: Final = object()
-# Delta fields that stream in pieces and are joined; every other field is merged as it arrives.
-_STREAMED_TEXT: Final = frozenset({"content", "refusal"})
+# Delta fields that stream in pieces and are joined; every other field is merged as it arrives. The
+# reasoning fields some servers send (Ollama, DeepSeek) are kept whole in `raw` like the rest.
+_STREAMED_TEXT: Final = frozenset({"content", "refusal", "reasoning", "reasoning_content"})
 
 
 class ProviderError(RuntimeError):
@@ -91,8 +92,10 @@ class ProviderError(RuntimeError):
 class OpenAICompatibleClient:
 	"""Calls a chat-completions endpoint with streaming.
 
-	Nothing is read from the environment or from Frappe. `transport`, `sleep`, `monotonic` and `now`
-	exist so tests can serve the API from a fake transport, never wait and fix the time of day.
+	Nothing is read from the environment or from Frappe. Build it inside the job, never at import time,
+	and reuse one instance per worker: it holds a connection pool, which `close()` (or leaving a `with`
+	block) releases. `transport`, `sleep`, `monotonic` and `now` exist so tests can serve the API from a
+	fake transport, never wait and fix the time of day.
 	"""
 
 	def __init__(
@@ -119,6 +122,10 @@ class OpenAICompatibleClient:
 		if self.effort is not None and provider.efforts and self.effort not in provider.efforts:
 			raise ValueError(f"{provider.name} does not accept the effort {self.effort!r}")
 		self.url = base.rstrip("/") + "/chat/completions"
+		api_key = api_key.strip()
+		if not api_key.isascii() or any(c in api_key for c in "\r\n"):
+			# Said without the key: it must not reach a log, and httpx would fail on it with the key quoted.
+			raise LLMNotConfigured("the API key has characters an HTTP header cannot carry")
 		self._api_key = api_key
 		self._sleep = sleep
 		self._monotonic = monotonic
@@ -128,6 +135,15 @@ class OpenAICompatibleClient:
 			headers["Authorization"] = f"Bearer {api_key}"
 		# httpx does not retry on its own; `with_retries` does, within the deadline.
 		self._http = httpx.Client(transport=transport, headers=headers)
+
+	def close(self) -> None:
+		self._http.close()
+
+	def __enter__(self) -> OpenAICompatibleClient:
+		return self
+
+	def __exit__(self, *exc_info: object) -> None:
+		self.close()
 
 	def request_body(
 		self, *, system: str, messages: Sequence[Message], tools: Sequence[ToolSchema]
@@ -199,9 +215,9 @@ class OpenAICompatibleClient:
 		# The response is read on its own thread so Stop and the deadline are noticed even while the
 		# model is thinking and nothing arrives. That thread never calls back into the caller.
 		items: queue.SimpleQueue[Any] = queue.SimpleQueue()
-		cancel = threading.Event()
+		link = _Link()
 		reader = threading.Thread(
-			target=self._read, args=(body, left, items, cancel), name="foreman-llm-stream", daemon=True
+			target=self._read, args=(body, left, items, link), name="foreman-llm-stream", daemon=True
 		)
 		reader.start()
 		reply = _Reply(self)
@@ -213,10 +229,14 @@ class OpenAICompatibleClient:
 					if should_stop():
 						return reply.stopped("".join(forwarded))
 					continue
-				if item is _DONE or (item is _END and reply.finished):
+				if item is _DONE:
 					break
-				if item is _END:
-					raise LLMUnavailable("the stream ended before the reply was finished")
+				if item is _END or isinstance(item, LLMUnavailable):
+					# A connection that drops after the finish reason has lost nothing of the reply.
+					if reply.finished:
+						break
+					if item is _END:
+						raise LLMUnavailable("the stream ended before the reply was finished")
 				if isinstance(item, BaseException):
 					raise item
 				if should_stop():
@@ -226,26 +246,23 @@ class OpenAICompatibleClient:
 					forwarded.append(text)
 					on_text(text)
 		finally:
-			# A reader still waiting on the network stops at its next chunk or when the request times out.
-			cancel.set()
+			# Closing the response ends a read still waiting on the network; the reader absorbs that.
+			link.close()
 		return reply.turn()
 
-	def _read(
-		self, body: bytes, left: float | None, items: queue.SimpleQueue[Any], cancel: threading.Event
-	) -> None:
+	def _read(self, body: bytes, left: float | None, items: queue.SimpleQueue[Any], link: _Link) -> None:
 		"""Runs on the reader thread: puts each parsed chunk, a mapped error or an end marker on `items`."""
 		seconds = NO_DEADLINE_TIMEOUT if left is None else max(left, 1.0)
 		try:
 			with self._http.stream("POST", self.url, content=body, timeout=seconds) as response:
-				if response.status_code >= 400:
-					response.read()
-					items.put(
-						self.status_error(response.status_code, response.headers, _json(response.content))
-					)
+				if not link.attach(response):
 					return
-				for data in _sse_data(response.iter_lines()):
-					if cancel.is_set():
-						return
+				content_type = response.headers.get("content-type", "text/event-stream")
+				if response.status_code >= 400 or "text/event-stream" not in content_type:
+					response.read()
+					items.put(self._answer_error(response))
+					return
+				for data in _sse_data(link.lines(response)):
 					if data == "[DONE]":
 						items.put(_DONE)
 						return
@@ -261,6 +278,17 @@ class OpenAICompatibleClient:
 			items.put(error)
 		finally:
 			items.put(_END)
+
+	def _answer_error(self, response: httpx.Response) -> Exception:
+		"""The exception for an answer that is not a stream: an error status, or a 200 carrying an error."""
+		body = _json(response.content)
+		status = response.status_code
+		if status < 400:
+			error = _error_object(body)
+			if not error:
+				return LLMUnavailable(f"{self.provider.name} answered without a stream")
+			status = _status_of(error)
+		return self.status_error(status, response.headers, body)
 
 	def status_error(self, status: int, headers: Mapping[str, str], body: Any) -> Exception:
 		"""The exception for an error answer, from its HTTP status and the provider's error body."""
@@ -284,14 +312,44 @@ class OpenAICompatibleClient:
 		zone = self.provider.daily_reset_zone
 		if zone is None:
 			return DAILY_QUOTA_RETRY_AFTER
-		local = self._now().astimezone(ZoneInfo(zone))
+		now = self._now().astimezone(UTC)
+		local = now.astimezone(ZoneInfo(zone))
 		midnight = datetime.combine(
 			local.date() + timedelta(days=1), datetime.min.time(), tzinfo=local.tzinfo
 		)
-		return max((midnight - local).total_seconds(), 1.0)
+		# Subtracted in UTC: on the day the clocks change, local wall time is an hour off.
+		return max((midnight.astimezone(UTC) - now).total_seconds(), 1.0)
 
 	def _redact(self, text: str) -> str:
 		return text.replace(self._api_key, "[key]") if self._api_key else text
+
+
+class _Link:
+	"""What the caller and the reader thread share: the open response, and whether to give up."""
+
+	def __init__(self) -> None:
+		self._lock = threading.Lock()
+		self._closed = False
+		self._response: httpx.Response | None = None
+
+	def attach(self, response: httpx.Response) -> bool:
+		"""Called by the reader once the response is open. False when the caller has already left."""
+		with self._lock:
+			self._response = response
+			return not self._closed
+
+	def lines(self, response: httpx.Response) -> Iterator[str]:
+		for line in response.iter_lines():
+			if self._closed:
+				return
+			yield line
+
+	def close(self) -> None:
+		with self._lock:
+			self._closed = True
+			response = self._response
+		if response is not None:
+			response.close()
 
 
 @dataclass
@@ -317,12 +375,14 @@ class _Reply:
 	def finished(self) -> bool:
 		return self.finish_reason is not None
 
-	def add(self, chunk: Mapping[str, Any]) -> str:
+	def add(self, chunk: Any) -> str:
 		"""Take one chunk in and return the text it adds."""
-		if "error" in chunk:
-			# An error after the response started arrives as a chunk of its own.
-			error = _error_object(chunk)
+		error = _error_object(chunk)
+		if error or (isinstance(chunk, Mapping) and "error" in chunk):
+			# An error after the response started arrives as a chunk of its own, list-wrapped by Gemini.
 			raise self.client.status_error(_status_of(error), {}, chunk)
+		if not isinstance(chunk, Mapping):
+			raise LLMUnavailable("the provider sent a chunk that is not an object")
 		self.model = chunk.get("model") or self.model
 		if chunk.get("usage"):
 			# Providers repeat the running total; the last one counts.
@@ -348,7 +408,10 @@ class _Reply:
 
 	def _add_call(self, delta: Mapping[str, Any]) -> None:
 		index = delta.get("index")
-		call = self._find_call(delta.get("id"), index)
+		function = delta.get("function")
+		named = isinstance(function, Mapping) and bool(function.get("name"))
+		call = self._find_call(delta.get("id") or None, index, named)
+		new = call is None
 		if call is None:
 			# Gemini sends each call whole, with an id and without `index`; OpenAI sends `index` and
 			# puts the id only on a call's first piece.
@@ -366,15 +429,27 @@ class _Reply:
 					elif piece is not None:
 						function.setdefault(part, piece)
 			elif key in ("id", "type"):
-				call.data.setdefault(key, value)
+				if value != "":
+					call.data.setdefault(key, value)
 			else:
 				_merge(call.data, key, value)
+		if new and not call.data.get("id"):
+			# The tool result must name the call, so a call without an id gets one, written into `raw`
+			# so the replayed call and its result still match.
+			taken = {other.data.get("id") for other in self.calls}
+			number = len(self.calls)
+			while f"call_{number}" in taken:
+				number += 1
+			call.data["id"] = f"call_{number}"
 
-	def _find_call(self, call_id: str | None, index: int | None) -> _ToolCall | None:
+	def _find_call(self, call_id: str | None, index: int | None, named: bool) -> _ToolCall | None:
+		"""The call a piece continues, or None when it starts a new one."""
 		if call_id is not None:
 			return next((call for call in self.calls if call.data.get("id") == call_id), None)
 		if index is not None:
 			return next((call for call in reversed(self.calls) if call.index == index), None)
+		if named:
+			return None
 		return self.calls[-1] if self.calls else None
 
 	def turn(self) -> AssistantTurn:
