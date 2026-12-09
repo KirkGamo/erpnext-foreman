@@ -240,3 +240,16 @@ def test_to_json_flattens_tool_types() -> None:
 	assert to_json((DocRef("Item", "M20", "Bolt", None, None),)) == [
 		{"doctype": "Item", "name": "M20", "title": "Bolt", "status": None, "indicator": None}
 	]
+
+
+@pytest.mark.parametrize(("rows", "allowed"), [(50, True), (51, False)])
+def test_results_hold_at_most_fifty_rows(rows: int, allowed: bool) -> None:
+	def listing(tool_input: StockInput, ctx: ToolContext) -> ToolResult:
+		return ToolResult(content=[], summary="Listed bins", trace=Trace("Bin", None, (), rows, 900, None))
+
+	registry = registry_with(spec(handler=listing))
+	if allowed:
+		assert registry.run("get_stock", {"item_code": "M20"}, CTX).trace.row_count == rows
+	else:
+		with pytest.raises(ToolContractError):
+			registry.run("get_stock", {"item_code": "M20"}, CTX)

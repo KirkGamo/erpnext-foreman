@@ -17,6 +17,8 @@ from typing import Any, Final, Literal, TypedDict
 from pydantic import BaseModel, JsonValue, ValidationError
 
 TOOL_NAME: Final = re.compile(r"^[a-z][a-z0-9_]{2,47}$")
+# Rows a tool may return to the model in one result (section 1.2, rule 3).
+MAX_ROWS: Final = 50
 
 
 class ToolKind(StrEnum):
@@ -251,6 +253,10 @@ class ToolRegistry:
 			raise ToolContractError(f"read tool {spec.name} returned an action")
 		if spec.kind is ToolKind.WRITE and not result.is_error and not result.action_id:
 			raise ToolContractError(f"write tool {spec.name} succeeded without proposing an action")
+		if result.trace is not None and result.trace.row_count > MAX_ROWS:
+			raise ToolContractError(
+				f"{spec.name} returned {result.trace.row_count} rows; the limit is {MAX_ROWS}"
+			)
 		try:
 			canonical_json(result.content)
 		except (TypeError, ValueError) as error:
