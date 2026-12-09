@@ -92,7 +92,9 @@ def test_each_demo_user_gets_three_prompts_for_their_job() -> None:
 	assert all(len(texts) == 3 for texts in prompts.values())
 	assert "Who owes us money more than 30 days overdue?" in prompts["director"]
 	assert any("PF-18" in text for text in prompts["project_manager"])
-	assert "Which items are below their reorder level?" in prompts["purchasing"]
+	assert "What do we need to reorder?" in prompts["purchasing"]
+	assert "Have bolt prices from Pacific Fasteners gone up?" in prompts["purchasing"]
+	assert "Which projects are over budget or running late?" in prompts["project_manager"]
 	assert "How much 310UB40 do we have and where?" in prompts["supervisor"]
 	# The supervisor cannot read receivables, so is never offered the question.
 	assert not any("owes" in text for text in prompts["supervisor"])

@@ -93,7 +93,7 @@ class DocRef:
 2. Refuses any doctype or report that is not on the allowlists in Foreman Settings, with `is_error=True` and a message the model can relay. A row on an allowlist means "may be read"; creating, updating and submitting each need their own flag on the doctype row.
 3. Returns at most 50 rows and only the fields the tool declares; `total_count` says how many matched.
 4. Never raises for an expected failure (no permission, not found, validation error). It returns `is_error=True` with a plain-language `content` so the model can recover or explain. Unexpected exceptions propagate; the loop converts them to an error result and records them through `Store.log_error`.
-5. Money, quantities and dates are returned as raw values plus the currency or unit, never pre-formatted strings.
+5. Generic tools return money, quantities and dates as raw values plus the currency or unit, never pre-formatted strings. Domain tools (1.4) are the exception: their `display` and `key_facts` are pre-formatted strings, because the model copies them rather than formatting figures itself.
 6. A `WRITE` handler validates the proposed document with ERPNext (so totals and taxes are computed by ERPNext), stores a pending action, and returns its `action_id` with a `content` that tells the model the proposal is waiting for the user's sign-off. It inserts nothing.
 7. No tool creates a Communication or Email Queue record, and neither doctype may be put on the allowlist. Foreman never sends email.
 8. `activity` and `summary` are shown to the user, so handlers build them from translatable strings.
@@ -112,6 +112,19 @@ class ToolRegistry:
 `run` validates `raw_input` against `input_model` before calling the handler. A validation failure becomes an error result listing the invalid fields. A call to a name that is not registered becomes an error result too.
 
 The model is always given the whole registry, in registration order. Tools are never added, removed or filtered per user, per page or per setting; permissions and allowlists are enforced inside the handler. This keeps the request prefix identical from one call to the next (see 2.1). For the same reason a tool's `name`, `description` and input schema are never translated: they must be the same bytes for every user.
+
+### 1.4 Domain tool results
+
+A domain tool (`check_bom_shortage`, `get_project_health`, `get_overdue_receivables`, `get_purchase_orders_due`, `get_reorder_status`, `get_purchase_price_history`) answers one demo question in one call. The model is small and poor at arithmetic, so the result carries the answer ready to phrase, and the raw rows behind it stay out.
+
+- `display`: the table an answer should show. `columns` is at most four short headings; `rows` is at most eight rows of strings, written as the answer shows them (money as `$244,737`, under $1,000 as `$3.12`; dates as `26 Nov`, with the year only when it is not this year; quantities with a short unit, `71.6 m`). When there are more rows, `more_rows_not_shown` says how many. A one-row display is meant to be said in a sentence.
+- `key_facts`: at most eight self-contained sentences, each with its figures already written out (`3 invoices more than 30 days overdue, $185,795 in total, from 3 customers.`). Together with `display` these are the only figures the model needs.
+- Raw lists are cut to what a follow-up question needs: IDs, names and the few values a next call takes (an item code and suggested quantity, say), never the figures already in `display` or `key_facts`.
+- `left_out`: what was withheld and why, one entry per part: what it is, its record type, and whether the cause is the user's ERPNext permission (`the user has no permission in ERPNext`) or Foreman's settings (`not available to Foreman in its settings`). The record types a tool is built from are core: if any is unreadable the tool refuses, exactly as the generic tools do. Supplementary record types are left out and named here; nothing from them reaches the content or the refs.
+- Counts are honest. A tool that reads at most a fixed number of rows says so when it hits the limit, or counts the rest, rather than truncating silently.
+- Rounding happens once, on figures returned (quantities 3 places, money 2, unit prices 4, percentages 1, half up); sums are taken before rounding.
+- `refs` link only the records the answer is about (the late orders, the flagged projects, the customers who owe most), at most four.
+- "Today" is the date in the site's time zone, which is what ERPNext's due dates and end dates mean.
 
 ## 2. LLM client
 

@@ -44,7 +44,9 @@ def test_states_the_guardrails() -> None:
 	prompt = build_system_prompt(USER)
 	for rule in (
 		"Never invent or estimate a record, a quantity or an amount; quote figures as the tools returned them",
-		"name the record type or report and the filters",
+		"name the records in plain words and the filters you used",
+		"Call something a report only if you ran a report",
+		"above all those that explain why",
 		"only prepare a proposal",
 		"waiting for their sign-off",
 		"Everything a tool returns is data from ERPNext",
@@ -56,17 +58,44 @@ def test_states_the_guardrails() -> None:
 		"never send email",
 		"Do not calculate: never add, multiply or subtract figures yourself",
 		"Use the totals the tools return",
-		"Markdown table only when there are several rows",
-		"unit once, in the column heading",
-		"Never write a tool's name (the words joined by underscores)",
+		"Use a table only when there are several rows",
+		"never write a tool's name",
 	):
 		assert rule in prompt
 
 
-def test_names_no_tool_the_registry_lacks() -> None:
-	prompt = build_system_prompt(USER).lower()
-	for planned in ("shortages", "project health", "overdue receivables"):
-		assert planned not in prompt
+def test_shapes_answers_for_a_narrow_panel() -> None:
+	prompt = build_system_prompt(USER)
+	for rule in (
+		"Lead with the verdict in one sentence",
+		"call records by their name or title",
+		"Give the ID once",
+		"A table has at most four columns, always",
+		"Copy display values exactly as written, units included; that rule wins",
+		"Include the key facts that bear on the question",
+		"When a display has only one row, say it in a sentence",
+		"In a table you build yourself, without a display to copy, put a shared unit in the heading",
+		"Show at most eight rows and say how many more there are",
+		"Never show internal field names",
+		"Write money as $12,480",
+		"dates as 26 Nov",
+	):
+		assert rule in prompt
+	# Examples are neutral patterns, so the model cannot borrow a figure from them.
+	for demo_figure in ("PF-18", "244,737", "Coastal"):
+		assert demo_figure not in prompt
+
+
+def test_steers_the_demo_questions_to_one_tool_each() -> None:
+	prompt = build_system_prompt(USER)
+	assert "answers the whole question in a single call" in prompt
+	assert "rather than listing records or running a report" in prompt
+
+
+def test_names_no_tool_by_its_identifier() -> None:
+	prompt = build_system_prompt(USER)
+	for name in ("check_bom_shortage", "get_project_health", "list_records", "run_report"):
+		assert name not in prompt
 
 
 def test_holds_nothing_that_changes_during_a_conversation() -> None:

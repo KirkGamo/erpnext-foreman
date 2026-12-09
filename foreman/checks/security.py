@@ -7,6 +7,8 @@ checks run, so the site is left exactly as it was. It prints one line per check 
 any check fails. It needs the demo users and data from `bench foreman-seed`.
 """
 
+import dataclasses
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -19,10 +21,35 @@ from foreman.access import store_writes
 from foreman.agent.tooling import ToolContext, ToolResult
 from foreman.context import user_context
 from foreman.store import SESSION, TURN
+from foreman.tools.base import config
 from foreman.tools.registry import get_registry
 
 SUPERVISOR = "sione.tupou@tasmanridge.example.com"
 OWNER = "kiri.hemara@tasmanridge.example.com"
+PROJECT_MANAGER = OWNER
+PURCHASING = "priya.sharma@tasmanridge.example.com"
+# Each domain tool, a demo question's input, and what each restricted user must get: "refused", "full",
+# or the record type left out of an otherwise permitted answer.
+DOMAIN_CASES: tuple[tuple[str, dict[str, Any], dict[str, str]], ...] = (
+	(
+		"check_bom_shortage",
+		{"item": "PF-18", "quantity": 20},
+		{SUPERVISOR: "full", PURCHASING: "full", PROJECT_MANAGER: "full"},
+	),
+	("get_project_health", {}, {SUPERVISOR: "refused", PURCHASING: "refused", PROJECT_MANAGER: "full"}),
+	(
+		"get_overdue_receivables",
+		{"more_than_days": 30},
+		{SUPERVISOR: "refused", PURCHASING: "refused", PROJECT_MANAGER: "refused"},
+	),
+	("get_purchase_orders_due", {}, {SUPERVISOR: "full", PURCHASING: "full", PROJECT_MANAGER: "full"}),
+	("get_reorder_status", {}, {SUPERVISOR: "full", PURCHASING: "full", PROJECT_MANAGER: "full"}),
+	(
+		"get_purchase_price_history",
+		{"item": "FAS-M20-60"},
+		{SUPERVISOR: "Item Price", PURCHASING: "full", PROJECT_MANAGER: "Item Price"},
+	),
+)
 LOG_DOCTYPES = (SESSION, TURN, "Foreman Tool Log", "Foreman Action")
 MESSAGE = "Foreman Chat Message"
 SETTINGS = "Foreman Settings"
@@ -67,6 +94,103 @@ def refused(user: str, name: str, tool_input: dict[str, Any], *words: str) -> st
 	for word in words:
 		expect(word in message, f"{name} {tool_input} refused without {word!r}: {message}")
 	return result.summary
+
+
+def permitted(user: str, name: str, tool_input: dict[str, Any], expected: str) -> str:
+	"""A tool the user may run answers, and leaves out exactly the record type they cannot read."""
+	result = _tool(user, name, tool_input)
+	expect(not result.is_error, f"{name} was refused: {_message(result)}")
+	left_out = str((result.content or {}).get("left_out", ""))
+	if expected == "full":
+		expect(not left_out, f"{name} left out {left_out}")
+		return result.summary
+	expect(f"({expected}:" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
+	return f"{result.summary}; left out {expected}"
+
+
+def _domain_check(user: str, name: str, tool_input: dict[str, Any], outcome: str) -> Callable[[], str]:
+	if outcome == "refused":
+		return lambda: refused(user, name, tool_input, "permission")
+	return lambda: permitted(user, name, tool_input, outcome)
+
+
+def _shown(result: ToolResult) -> str:
+	"""Everything a result shows the model, apart from its note on what was left out."""
+	content = {key: value for key, value in (result.content or {}).items() if key != "left_out"}
+	return json.dumps(content, default=str) + " " + " ".join(ref.name for ref in result.refs)
+
+
+def price_list_hidden() -> str:
+	"""The purchasing officer sees current price list rates; the supervisor gets no trace of them."""
+	tool_input = {"item": "FAS-M20-60"}
+	seen = _shown(_tool(PURCHASING, "get_purchase_price_history", tool_input))
+	expect(
+		"price list now" in seen, "the purchasing officer got no price list rates; the check proves nothing"
+	)
+	hidden = _shown(_tool(SUPERVISOR, "get_purchase_price_history", tool_input))
+	expect("price list now" not in hidden, f"the supervisor saw price list rates: {hidden}")
+	expect("Item Price" not in hidden, "the supervisor's result names Item Price outside left_out")
+	return "price list rates for the purchasing officer only"
+
+
+def project_permission_limits() -> str:
+	"""A User Permission limiting the project manager to one project hides the rest, by name too."""
+	frappe.set_user("Administrator")
+	allowed = "PROJ-0003"
+	others = frappe.get_all("Project", filters={"name": ["!=", allowed]}, fields=["name", "project_name"])
+	expect(bool(others), "only one project is seeded; the check proves nothing")
+	permission = frappe.get_doc(
+		{"doctype": "User Permission", "user": PROJECT_MANAGER, "allow": "Project", "for_value": allowed}
+	).insert(ignore_permissions=True)
+	try:
+		result = _tool(PROJECT_MANAGER, "get_project_health", {"status": "all"})
+		expect(not result.is_error, f"refused: {_message(result)}")
+		shown = _shown(result)
+		for row in others:
+			expect(row["name"] not in shown and row["project_name"] not in shown, f"{row['name']} leaked")
+		named = others[0]["project_name"]
+		hidden = _tool(PROJECT_MANAGER, "get_project_health", {"project": named})
+		expect(hidden.is_error, f"the matcher found {named}: {hidden.summary}")
+		expect(others[0]["name"] not in _message(hidden), "the refusal names the hidden project's ID")
+		return f"{result.summary}; {named} not found"
+	finally:
+		frappe.set_user("Administrator")
+		frappe.delete_doc("User Permission", permission.name, ignore_permissions=True, force=True)
+
+
+def narrowed_allowlist() -> str:
+	"""With Purchase Order and Work Order off the allowlist, those parts are left out and nothing of
+	them reaches the content or the refs."""
+	original = config()
+	allowed = {
+		name: value
+		for name, value in original.allowed_doctypes.items()
+		if name not in ("Purchase Order", "Work Order")
+	}
+	frappe.local.foreman_config = dataclasses.replace(original, allowed_doctypes=allowed)
+	try:
+		results = {
+			"check_bom_shortage": _tool(PURCHASING, "check_bom_shortage", {"item": "PF-18", "quantity": 20}),
+			"get_reorder_status": _tool(PURCHASING, "get_reorder_status", {}),
+		}
+		for name, result in results.items():
+			expect(not result.is_error, f"{name} was refused: {_message(result)}")
+			left_out = str(result.content.get("left_out", ""))
+			expect("(Purchase Order: not available to Foreman" in left_out, f"{name} left out {left_out}")
+			shown = _shown(result)
+			for word in ("PUR-ORD", "MFG-WO", "Work order", "on order, due", "next order"):
+				expect(word not in shown, f"{name} shows {word!r}")
+			expect(
+				all(ref.doctype not in ("Purchase Order", "Work Order") for ref in result.refs),
+				f"{name} links {[ref.doctype for ref in result.refs]}",
+			)
+		expect(
+			"(Work Order: not available to Foreman" in results["check_bom_shortage"].content["left_out"],
+			"Work Order was not left out",
+		)
+		return "purchase and work orders left out of both"
+	finally:
+		frappe.local.foreman_config = original
 
 
 def raises(error: type[Exception], call: Callable[[], Any]) -> str:
@@ -159,6 +283,17 @@ def checks() -> list[tuple[str, Callable[[], str]]]:
 				sup, "list_records", {"doctype": "Item", "fields": ["allowed_companies"]}, "restricted"
 			),
 		),
+	]
+	for name, tool_input, outcomes in DOMAIN_CASES:
+		for user, outcome in outcomes.items():
+			label = "refused" if outcome == "refused" else f"answers ({outcome})"
+			items.append(
+				(f"{user.split('@')[0]}: {name} {label}", _domain_check(user, name, tool_input, outcome))
+			)
+	items += [
+		("supervisor: price history shows no price list rates", price_list_hidden),
+		("project manager limited to one project sees no other", project_permission_limits),
+		("narrowed allowlist: no purchase or work orders in stock answers", narrowed_allowlist),
 	]
 	for field in UNSAFE_FIELDS:
 		items += [

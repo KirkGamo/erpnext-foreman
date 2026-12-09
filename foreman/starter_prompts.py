@@ -16,7 +16,7 @@ def _director() -> list[str]:
 	return [
 		_("Which projects are over budget or running late?"),
 		_("Who owes us money more than 30 days overdue?"),
-		_("Can we build 20 PF-18 portal frames this week?"),
+		_("Can we build 20 PF-18 portal frames this week? What are we short of?"),
 	]
 
 
@@ -24,30 +24,30 @@ def _project_manager() -> list[str]:
 	return [
 		_("Which projects are over budget or running late?"),
 		_("Can we build 20 PF-18 portal frames this week? What are we short of?"),
-		_("Which sales orders are still to be delivered?"),
+		_("What is arriving this week?"),
 	]
 
 
 def _purchasing() -> list[str]:
 	return [
-		_("Which items are below their reorder level?"),
-		_("Which purchase orders are still waiting to be received?"),
-		_("Who supplies M20 bolts and at what price?"),
+		_("What do we need to reorder?"),
+		_("What is arriving this week?"),
+		_("Have bolt prices from Pacific Fasteners gone up?"),
 	]
 
 
 def _shop_floor() -> list[str]:
 	return [
 		_("How much 310UB40 do we have and where?"),
-		_("Which work orders are in progress?"),
-		_("What is short for the open work orders?"),
+		_("Can we build 20 PF-18 portal frames this week? What are we short of?"),
+		_("Which purchase orders are late?"),
 	]
 
 
 def _anyone() -> list[str]:
 	return [
 		_("How much 310UB40 do we have and where?"),
-		_("Which sales orders are still to be delivered?"),
+		_("What is arriving this week?"),
 		_("Which work orders are in progress?"),
 	]
 
@@ -62,7 +62,10 @@ _BY_ROLE: tuple[tuple[frozenset[str], Callable[[], list[str]]], ...] = (
 
 
 def _item() -> list[str]:
-	return [_("How much of this item do we have and where?"), _("Who supplies this item and at what price?")]
+	return [
+		_("How much of this item do we have and where?"),
+		_("Have purchase prices for this item gone up?"),
+	]
 
 
 def _project() -> list[str]:

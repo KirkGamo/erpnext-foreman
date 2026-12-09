@@ -44,9 +44,15 @@ def registry() -> ToolRegistry:
 	return built
 
 
-def test_the_five_read_tools_register_in_a_fixed_order() -> None:
+def test_the_read_tools_register_in_a_fixed_order() -> None:
 	assert [schema["name"] for schema in registry().schemas()] == [
 		"get_stock_levels",
+		"check_bom_shortage",
+		"get_project_health",
+		"get_overdue_receivables",
+		"get_purchase_orders_due",
+		"get_reorder_status",
+		"get_purchase_price_history",
 		"search_records",
 		"list_records",
 		"get_record",

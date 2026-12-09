@@ -241,9 +241,9 @@
 	const PROMPTS = [
 		{ text: "How is this project tracking against its budget?", kind: "page" },
 		{ text: "Which tasks on this project are overdue?", kind: "page" },
-		{ text: "Which items are below their reorder level?", kind: "role" },
-		{ text: "Which purchase orders are still waiting to be received?", kind: "role" },
-		{ text: "Who supplies M20 bolts and at what price?", kind: "role" },
+		{ text: "What do we need to reorder?", kind: "role" },
+		{ text: "What is arriving this week?", kind: "role" },
+		{ text: "Have bolt prices from Pacific Fasteners gone up?", kind: "role" },
 	];
 
 	function session_payload(turns, closed_reason = null) {
