@@ -256,7 +256,10 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 		if rate_readable and rule.get("last_purchase_rate"):
 			entry["last_purchase_rate"] = domain.rate(rule["last_purchase_rate"])
 		due.append(entry)
-	due.sort(key=lambda entry: (not entry["reorder_now"], entry["item"]))
+	# Items already below their level on the shelf come first; then those only reserved below it.
+	due.sort(
+		key=lambda entry: (not entry["on_hand_at_or_below_level"], not entry["reorder_now"], entry["item"])
+	)
 	shown = due[:MAX_ROWS]
 	rule_count = sum(1 for rule in rules if rule.get("warehouse"))
 	content: dict[str, Any] = {

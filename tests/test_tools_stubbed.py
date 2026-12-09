@@ -302,3 +302,49 @@ def test_no_total_row_gives_none() -> None:
 	data, totals = split_result([{"a": 1}], columns_of([{"fieldname": "a"}]))
 	assert data == [{"a": 1}]
 	assert totals is None
+
+
+# What the domain tools may read
+
+
+@pytest.fixture
+def allowlist(stub: types.ModuleType) -> types.ModuleType:
+	stub.local.foreman_config = SimpleNamespace(
+		allowed_doctypes={"Project": None, "Task": None, "Sales Invoice": None}, allowed_reports=set()
+	)
+	stub.readable = {"Project", "Sales Invoice"}
+	stub.has_permission = lambda doctype, ptype="read", **kwargs: doctype in stub.readable
+	return stub
+
+
+def test_a_core_record_type_the_user_cannot_read_refuses_the_call(allowlist: types.ModuleType) -> None:
+	base = importlib.import_module("foreman.tools.base")
+	base.require("Project")
+	allowlist.readable = {"Project"}
+	with pytest.raises(ToolError, match="does not have permission to read Sales Invoice"):
+		base.require("Project", "Sales Invoice")
+
+
+def test_a_core_record_type_off_the_allowlist_refuses_the_call(allowlist: types.ModuleType) -> None:
+	base = importlib.import_module("foreman.tools.base")
+	with pytest.raises(ToolError, match="not a record type Foreman can read"):
+		base.require("Purchase Order")
+
+
+def test_a_supplementary_record_type_is_left_out_when_unreadable(allowlist: types.ModuleType) -> None:
+	base = importlib.import_module("foreman.tools.base")
+	assert base.may_read("Project")
+	assert not base.may_read("Task")
+	assert not base.may_read("Purchase Order")
+	assert base.left_out_note(["overdue tasks (Task)"]) == (
+		"Not shown because the user cannot read them in ERPNext: overdue tasks (Task)."
+	)
+
+
+def test_today_is_the_site_date_not_utc(stub: types.ModuleType) -> None:
+	from datetime import UTC, datetime
+
+	stub.utils.get_system_timezone = lambda: "Pacific/Auckland"
+	base = importlib.import_module("foreman.tools.base")
+	# 11:30 UTC on 9 December is 00:30 on 10 December in Auckland.
+	assert base.site_today(datetime(2026, 12, 9, 11, 30, tzinfo=UTC)).isoformat() == "2026-12-10"
