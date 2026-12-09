@@ -511,6 +511,18 @@ def test_unreachable_model_is_retryable(h: Harness, make_llm: Callable[..., Any]
 def test_rate_limit_is_retryable(h: Harness) -> None:
 	outcome = h.run(ScriptedClient([ScriptedTurn(error="rate_limited", retry_after=20)]))
 	assert_failed(h, outcome, "rate_limited", True)
+	assert outcome.retry_after == 20
+
+
+def test_used_up_daily_quota_is_not_retryable(h: Harness) -> None:
+	outcome = h.run(ScriptedClient([ScriptedTurn(error="rate_limited", retry_after=3600)]))
+	assert_failed(h, outcome, "rate_limited", False)
+	assert outcome.retry_after == 3600
+
+
+def test_retry_after_is_kept_only_for_rate_limits(h: Harness) -> None:
+	outcome = h.run(ScriptedClient([ScriptedTurn(chunks=("Half",), error="unavailable")]))
+	assert outcome.retry_after is None
 
 
 def test_unrecognised_stop_reason_is_internal(h: Harness, make_llm: Callable[..., Any]) -> None:

@@ -65,6 +65,8 @@ FAILURE_CODES: Final = frozenset(
 	}
 )
 RETRYABLE: Final = frozenset({MODEL_UNREACHABLE, RATE_LIMITED, INTERNAL})
+# A rate limit lifting this far ahead is a used-up daily quota, which pressing Retry will not fix.
+LONG_RATE_LIMIT_SECONDS: Final = 3600.0
 
 # How the `previous turn:` line of the context block describes each way a turn can end early.
 PREVIOUS_TURN_ENDINGS: Final = {
@@ -134,6 +136,9 @@ class TurnResult:
 	ended_at: datetime
 	# The final activity entries, in the shape of the `activity` event without its envelope.
 	activity: tuple[dict[str, Any], ...] = ()
+	# Seconds until the provider takes requests again, for a turn that ended `rate_limited` and when the
+	# provider said; None otherwise.
+	retry_after: float | None = None
 	# False when the store did not record this ending because the turn was no longer running (or the
 	# store failed); no terminal event was sent for it then.
 	finished: bool = True
@@ -300,6 +305,7 @@ class _Turn:
 		self.refs: dict[tuple[str, str], DocRef] = {}
 		self.activity: dict[str, dict[str, Any]] = {}
 		self.tool_rounds = 0
+		self.retry_after: float | None = None
 
 	def run(self) -> TurnOutcome:
 		code: str | None
@@ -314,8 +320,9 @@ class _Turn:
 		except LLMUnavailable:
 			# A provider timeout that runs into the turn's deadline is the turn running out of time.
 			code = TIMEOUT if self._past_deadline() else MODEL_UNREACHABLE
-		except LLMRateLimited:
+		except LLMRateLimited as error:
 			code = RATE_LIMITED
+			self.retry_after = error.retry_after
 		except Exception:
 			self._log(f"Foreman turn {self.turn_id} failed", traceback.format_exc())
 			code = INTERNAL
@@ -536,10 +543,11 @@ class _Turn:
 			text=text,
 			refs=tuple(self.refs.values()),
 			error_code=code,
-			retryable=code in RETRYABLE,
+			retryable=code in RETRYABLE and not _long_wait(self.retry_after),
 			usage=self.usage,
 			ended_at=self.clock(),
 			activity=tuple(self.activity.values()),
+			retry_after=self.retry_after,
 		)
 		try:
 			applied = self.store.finish_turn(self.turn_id, result)
@@ -570,6 +578,10 @@ class _Turn:
 		except Exception:
 			self._log(f"Foreman could not report the end of turn {self.turn_id}", traceback.format_exc())
 		return result
+
+
+def _long_wait(retry_after: float | None) -> bool:
+	return retry_after is not None and retry_after >= LONG_RATE_LIMIT_SECONDS
 
 
 def _assistant_message(reply: AssistantTurn) -> Message | None:
