@@ -345,19 +345,21 @@
 			},
 			{ label: "Required by", value: "2026-12-12", type: "date" },
 			{ label: "Deliver to", value: "Consumables Store - TRS", type: "text" },
+			{ label: "Cost centre", value: "Fabrication - TRS", type: "text" },
 		],
 		items: {
 			columns: [
 				{ key: "item", label: "Item", type: "text", sub_key: "code" },
 				{ key: "qty", label: "Qty", type: "number", unit_key: "unit" },
 				{ key: "rate", label: "Rate", type: "currency" },
+				{ key: "amount", label: "Amount", type: "currency" },
 			],
 			rows: [
 				{
 					item: "M20 x 60 bolt, grade 8.8",
 					code: "FAS-M20-60",
 					qty: 2000,
-					unit: "",
+					unit: "ea",
 					rate: 3.12,
 					amount: 6240,
 				},
@@ -372,10 +374,17 @@
 		notice: null,
 		primary_label: "Create draft purchase order",
 		done_label: "Draft purchase order created",
-		assumptions: [],
-		warnings: [
-			"M20 x 60 bolt, grade 8.8 (FAS-M20-60) is below its reorder level: 306 on hand, -174 projected, against a level of 500.",
+		assumptions: [
+			"Required by 12 Dec, from a 2-day lead time.",
+			"Rate $3.12 for FAS-M20-60 from Pacific Fasteners Ltd's price in the Standard Buying price list.",
+			"Delivered to Consumables Store - TRS, the item's default warehouse.",
+			"GST from the company's default template, NZ GST 15% - TRS.",
+			"Cost centre Fabrication - TRS, from the item defaults.",
 		],
+		notes: [
+			"M20 x 60 bolt, grade 8.8 (FAS-M20-60) is below its reorder level. This order brings projected stock from -174 to 1,826, above the reorder level of 500.",
+		],
+		warnings: [],
 		payload_hash: "9".repeat(64),
 		expires_at: in_minutes(30),
 		decided_at: null,
@@ -427,15 +436,17 @@
 					item: "Portal frame, 18 m span",
 					code: "PF-18",
 					qty: 12,
-					unit: "",
+					unit: "ea",
 					rate: 11950,
+					amount: 143400,
 				},
 				{
 					item: "Delivery, truck and trailer",
 					code: "SVC-DELIVERY",
 					qty: 1,
-					unit: "",
+					unit: "ea",
 					rate: 650,
+					amount: 650,
 				},
 			],
 		},
@@ -444,7 +455,57 @@
 			{ label: "GST 15%", value: 21607.5, type: "currency" },
 			{ label: "Total", value: 165657.5, type: "currency", emphasis: true },
 		],
+		assumptions: [
+			"One delivery line, quantity 1: Delivery to site on our own truck and trailer, per load, within 80 km of the workshop.",
+			"Rate $11,950 for PF-18 from the Standard Selling price list, not a price of Coastal Developments Ltd's own.",
+			"Rate $650.00 for SVC-DELIVERY from the Standard Selling price list, not a price of Coastal Developments Ltd's own.",
+			"Valid for 30 days from today.",
+			"GST from the company's default template, NZ GST 15% - TRS.",
+		],
+		notes: [],
 		warnings: [],
+	};
+	// A request for two warehouses, with a supplier warning: lines carry their own place.
+	const MR_ACTION = {
+		...PO_ACTION,
+		id: "act_5d2e0000000000cc",
+		doctype: "Purchase Order",
+		fields: [
+			PO_ACTION.fields[0],
+			PO_ACTION.fields[1],
+			{ label: "Cost centre", value: "Fabrication - TRS", type: "text" },
+			{
+				label: "Project",
+				value: { doctype: "Project", name: "PROJ-0003", title: "Harbour Warehouse" },
+				type: "doc",
+			},
+		],
+		items: {
+			columns: [
+				{ key: "item", label: "Item", type: "text", sub_key: "code", place_key: "place" },
+				...PO_ACTION.items.columns.slice(1),
+			],
+			rows: [
+				{ ...PO_ACTION.items.rows[0], place: "Deliver to Harbour Site Store - TRS" },
+				{
+					item: "Flat bar 50 x 6 mm",
+					code: "FB-50-6",
+					qty: 120,
+					unit: "m",
+					rate: 9.85,
+					amount: 1182,
+					place: "Deliver to Raw Steel Yard - TRS",
+				},
+			],
+		},
+		totals: [
+			{ label: "Subtotal", value: 7422, type: "currency" },
+			{ label: "GST 15%", value: 1113.3, type: "currency" },
+			{ label: "Total", value: 8535.3, type: "currency", emphasis: true },
+		],
+		assumptions: PO_ACTION.assumptions.slice(0, 2),
+		notes: [],
+		warnings: ["Pacific Fasteners Ltd has never supplied Flat bar 50 x 6 mm (FB-50-6)."],
 	};
 	const ORDER_TURN = {
 		turn: ORDER_TURN_ID,
@@ -478,7 +539,7 @@
 	};
 	const docket_session = (turn, action) => [session_payload([turn], null, [action])];
 	const STALE =
-		"Prices or defaults have changed since this proposal: FAS-M20-60 rate 3.12 is now 3.4. Nothing was created. Ask Foreman for a fresh proposal.";
+		"Prices or defaults have changed since this proposal: FAS-M20-60 rate $3.12 is now $3.40. Nothing was created. Ask Foreman for a fresh proposal.";
 
 	// -----------------------------------------------------------------------------------------
 	// Scenarios. `ask` is typed and sent on load; `send` answers send_message; `retry` answers
@@ -900,6 +961,35 @@
 				error: { code: "changed", message: STALE },
 				action: { ...PO_ACTION, status: "failed", message: STALE },
 			},
+		},
+		"docket-lines": {
+			label: "Docket: two warehouses, a project and a supplier warning",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, MR_ACTION),
+		},
+		"docket-superseded": {
+			label: "Docket replaced by a newer proposal",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, { ...PO_ACTION, status: "superseded" }),
+		},
+		"docket-gone": {
+			label: "Receipt: the draft no longer exists",
+			stored: true,
+			get_session: docket_session(ORDER_TURN, {
+				...PO_EXECUTED,
+				doc: null,
+				doc_gone: true,
+				draft: true,
+				draft_name: "PUR-ORD-2026-00041",
+				can_discard_draft: false,
+			}),
+		},
+		"docket-lost": {
+			label: "Sign-off answer lost (press the button)",
+			stored: true,
+			// No `confirm` answer: the call fails as a dropped connection would, and the reload
+			// that follows still finds the proposal pending.
+			get_session: docket_session(ORDER_TURN, PO_ACTION),
 		},
 	};
 
