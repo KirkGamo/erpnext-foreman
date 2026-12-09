@@ -3,14 +3,15 @@
 A write tool never writes (docs/contracts.md section 1.2, rule 6). It checks the user may create the
 record type, resolves what the model named, works out every default in code (price, warehouse, date,
 GST, cost centre), then builds the document and runs ERPNext's own validation on it inside a
-savepoint that is always rolled back. What ERPNext made of it (lines, totals, taxes) becomes the
-docket; the pending Foreman Action keeps the tool input, the exact values that will be saved and
-their hash.
+savepoint that is always rolled back. What ERPNext made of it (lines, totals, taxes, cost centres)
+becomes the docket, and every "Assumed" line on it is written from the validated document and from
+what the builder itself defaulted, never by the model. The pending Foreman Action keeps the tool
+input, the exact values that will be saved and their hash, and a digest of the validated document.
 
-Signing off (`foreman.api.confirm_action`) runs the same builder again against current data. If
-anything the user saw would come out differently (a price moved, a default changed, the stored
+Signing off (`foreman.api.confirm_action`) runs the same builder again against current data. If any
+value it would save differs (a price moved, an item was renamed, a default changed, the stored
 payload was altered), nothing is written and the action fails as `changed`. Otherwise the draft is
-inserted as the user, with their own permissions, and checked once more against the docket.
+inserted as the user, with their own permissions, and its digest compared with the one shown.
 
 Naming. The dry run inserts under a throwaway name (`insert(set_name=...)`), so no naming series is
 read or advanced, not even inside the rolled-back savepoint. Side effects a savepoint cannot undo
@@ -31,9 +32,10 @@ from pydantic import BaseModel
 
 from foreman.access import store_writes
 from foreman.agent import actions
+from foreman.agent.events import EVENT_NAME, action_updated
 from foreman.agent.tooling import DocRef, ToolContext, ToolError, ToolResult
 from foreman.codec import dumps
-from foreman.store import ACTION
+from foreman.store import ACTION, action_dict
 from foreman.times import to_db
 from foreman.tools import domain
 from foreman.tools.base import (
@@ -45,6 +47,7 @@ from foreman.tools.base import (
 	resolve_doctype,
 	site_today,
 	title_field,
+	unreadable,
 )
 from foreman.tools.inputs import (
 	AddCommentInput,
@@ -65,7 +68,23 @@ class Changed(Exception):
 
 
 class Rejected(Exception):
-	"""ERPNext refused the document, or the user may no longer write it."""
+	"""ERPNext refused the document."""
+
+
+class Denied(Exception):
+	"""The user may no longer create the document, or no longer reach a record on it."""
+
+
+@dataclass
+class RateSource:
+	"""Where the builder took a line's rate from, so the docket can say it in words."""
+
+	kind: str  # "given", "party_price", "list_price" or "last_order"
+	rate: float
+	price_list: str | None = None
+	party: str | None = None
+	order: str | None = None
+	order_date: Any = None
 
 
 @dataclass
@@ -80,31 +99,50 @@ class Draft:
 	done_label: str
 	# The tax template doctype whose rows are added from `values["taxes_and_charges"]`.
 	taxes: str | None = None
-	# Steps after the insert: {"assign_to": user} for a task, {"comment": {...}} for a comment.
+	# Steps after the insert: {"assign_to": user} for a task, {"comment": True} for a comment.
 	after: dict[str, Any] = field(default_factory=dict)
 	fields: list[dict[str, Any]] = field(default_factory=list)
+	# Defaults the builder chose that do not depend on ERPNext's figures, in order.
 	assumptions: list[str] = field(default_factory=list)
 	warnings: list[str] = field(default_factory=list)
+	# Context worth knowing that is not a problem: who is notified, what prints.
+	notes: list[str] = field(default_factory=list)
 	quantities: list[tuple[str, float]] = field(default_factory=list)
-	# "priced" (item, qty, rate, amount), "stock" (item, qty, warehouse) or None.
+	# "priced" (item, qty, rate, amount), "stock" (item, qty) or None.
 	lines: str | None = None
-	# Labels of each line by item code, for the docket and the model.
-	labels: dict[str, str] = field(default_factory=dict)
+	# Per line: where its rate came from (priced lines only).
+	rate_sources: list[RateSource | None] = field(default_factory=list)
+	# What a line's warehouse is called on the docket: "Deliver to" or "For".
+	place_label: str = ""
+	# How the document's own date is named when it moves: "the order date".
+	date_words: str = "the date"
+	# The item defaults' cost centre per item code, to say where ERPNext's cost centre came from.
+	default_cost_centres: dict[str, str] = field(default_factory=dict)
+	# Records the document links to, as (doctype, name): checked when ERPNext refuses access.
+	links: list[tuple[str, str]] = field(default_factory=list)
 
 	def saved(self) -> dict[str, Any]:
 		"""Exactly what will be written; its hash is what the user signs off."""
 		return {"doctype": self.doctype, "values": self.values, "taxes": self.taxes, "after": self.after}
 
 
-# ---------------------------------------------------------------------------------------------
-# Checks every write tool makes first
+class AccessError(ToolError):
+	"""The user may not create the document, or may not reach a record on it."""
 
 
 def no_create_permission(label: str) -> ToolError:
-	return ToolError(
+	return AccessError(
 		f"The user does not have permission to create {label} in ERPNext. Tell them so, and that an "
 		"administrator can grant access if they need it. Do not try to create it another way.",
 		summary=_("No permission to create {0}").format(_(label)),
+	)
+
+
+def no_access(doctype: str, name: str, noun: str) -> ToolError:
+	return AccessError(
+		f"The user does not have access to {doctype} {name} in ERPNext, so the {noun} cannot be prepared. "
+		"Tell them so, and that an administrator can grant access if they need it.",
+		summary=_("You don't have access to {0}").format(name),
 	)
 
 
@@ -140,6 +178,12 @@ def check_caps(draft: Draft) -> None:
 		raise ToolError(problem, summary=_("Could not prepare {0}: over Foreman's limits").format(draft.noun))
 
 
+def sentence(text: str) -> str:
+	"""ERPNext's messages often lack a full stop; one is added so the next sentence reads apart."""
+	text = (text or "").strip()
+	return text if not text or text[-1] in ".!?" else text + "."
+
+
 def parse_date(text: str | None, today: date, what: str) -> date | None:
 	if not text:
 		return None
@@ -158,19 +202,16 @@ def parse_date(text: str | None, today: date, what: str) -> date | None:
 	return value
 
 
-# ---------------------------------------------------------------------------------------------
-# Shared lookups
-
-
 def item_details(codes: list[str], company: str) -> dict[str, dict[str, Any]]:
-	"""Per item: name, unit, lead time and the company's defaults (warehouse, supplier), and its first
-	reorder rule."""
+	"""Per item: name, description, unit, lead time, the company's defaults (warehouse, supplier,
+	cost centres) and its first reorder rule."""
 	rows = frappe.get_list(
 		"Item",
 		filters={"name": ["in", codes]},
 		fields=[
 			"name",
 			"item_name",
+			"description",
 			"stock_uom",
 			"lead_time_days",
 			"is_stock_item",
@@ -179,6 +220,8 @@ def item_details(codes: list[str], company: str) -> dict[str, dict[str, Any]]:
 			"item_defaults.company as company",
 			"item_defaults.default_warehouse as default_warehouse",
 			"item_defaults.default_supplier as default_supplier",
+			"item_defaults.buying_cost_center as buying_cost_center",
+			"item_defaults.selling_cost_center as selling_cost_center",
 			"reorder_levels.warehouse as reorder_warehouse",
 			"reorder_levels.warehouse_reorder_level as reorder_level",
 		],
@@ -191,6 +234,7 @@ def item_details(codes: list[str], company: str) -> dict[str, dict[str, Any]]:
 			{
 				"name": row["name"],
 				"item_name": row["item_name"],
+				"description": row.get("description") or row["item_name"],
 				"stock_uom": row["stock_uom"],
 				"lead_time_days": int(row.get("lead_time_days") or 0),
 				"is_stock_item": bool(row.get("is_stock_item")),
@@ -198,13 +242,15 @@ def item_details(codes: list[str], company: str) -> dict[str, dict[str, Any]]:
 				"is_sales_item": bool(row.get("is_sales_item")),
 				"default_warehouse": None,
 				"default_supplier": None,
+				"buying_cost_center": None,
+				"selling_cost_center": None,
 				"reorder_warehouse": None,
 				"reorder_level": None,
 			},
 		)
 		if row.get("company") == company:
-			entry["default_warehouse"] = entry["default_warehouse"] or row.get("default_warehouse")
-			entry["default_supplier"] = entry["default_supplier"] or row.get("default_supplier")
+			for key in ("default_warehouse", "default_supplier", "buying_cost_center", "selling_cost_center"):
+				entry[key] = entry[key] or row.get(key)
 		if row.get("reorder_warehouse") and not entry["reorder_warehouse"]:
 			entry["reorder_warehouse"] = row["reorder_warehouse"]
 			entry["reorder_level"] = row.get("reorder_level")
@@ -220,6 +266,18 @@ def resolve_items(texts: list[str], company: str) -> list[dict[str, Any]]:
 
 def item_label(item: dict[str, Any]) -> str:
 	return f"{item['item_name']} ({item['name']})"
+
+
+def item_row(item: dict[str, Any], quantity: float) -> dict[str, Any]:
+	"""The start of a line. Name and description are set from the item as ERPNext would fill them,
+	so a rename or a new description before sign-off changes what would be saved."""
+	return {
+		"item_code": item["name"],
+		"item_name": item["item_name"],
+		"description": item["description"],
+		"qty": quantity,
+		"uom": item["stock_uom"],
+	}
 
 
 def price_list_rate(
@@ -245,21 +303,24 @@ def price_list_rate(
 	return None
 
 
-def recent_orders(code: str, supplier: str | None) -> list[domain.OrderPrice]:
-	"""Recent submitted purchase orders for an item (from one supplier, when given), newest first."""
+def recent_orders(code: str, supplier: str | None) -> list[domain.OrderPrice] | None:
+	"""Recent submitted purchase orders for an item (from one supplier, when given), newest first;
+	None when the user cannot read purchase orders, so nothing is concluded from their absence."""
 	from foreman.tools.purchasing import order_lines
 
 	if not frappe.has_permission("Purchase Order", "read"):
-		return []
+		return None
 	return domain.order_prices(order_lines(code, supplier, RECENT_ORDERS), RECENT_ORDERS)
 
 
-def below_reorder(item: dict[str, Any]) -> str | None:
-	"""A warning when the item's projected stock is at or below its reorder level."""
+def reorder_check(item: dict[str, Any], adding: float, this: str) -> tuple[str | None, str | None]:
+	"""For an item at or below its reorder level: a note when this document brings projected stock
+	back above the level, else a warning. (None, None) when the item is above its level or there is
+	no level to compare with."""
 	if not item.get("reorder_warehouse") or item.get("reorder_level") in (None, 0):
-		return None
+		return None, None
 	if not frappe.has_permission("Bin", "read"):
-		return None
+		return None, None
 	rows = frappe.get_list(
 		"Bin",
 		filters={"item_code": item["name"], "warehouse": item["reorder_warehouse"]},
@@ -267,16 +328,24 @@ def below_reorder(item: dict[str, Any]) -> str | None:
 		limit=1,
 	)
 	if not rows:
-		return None
+		return None, None
 	level = float(item["reorder_level"])
 	projected = float(rows[0]["projected_qty"] or 0)
 	if projected > level:
-		return None
+		return None, None
+	unit = item["stock_uom"]
+	after = projected + float(adding)
+	if after > level:
+		return None, (
+			f"{item_label(item)} is below its reorder level. {this} brings projected stock from "
+			f"{domain.show_qty(projected, unit)} to {domain.show_qty(after, unit)}, above the reorder level "
+			f"of {domain.show_qty(level, unit)}."
+		)
 	return (
-		f"{item_label(item)} is below its reorder level: {domain.show_qty(rows[0]['actual_qty'], item['stock_uom'])}"
-		f" on hand, {domain.show_qty(projected, item['stock_uom'])} projected, against a level of "
-		f"{domain.show_qty(level, item['stock_uom'])}."
-	)
+		f"{item_label(item)} is below its reorder level: {domain.show_qty(rows[0]['actual_qty'], unit)} on "
+		f"hand, {domain.show_qty(projected, unit)} projected. {this} brings it only to "
+		f"{domain.show_qty(after, unit)}, still below the level of {domain.show_qty(level, unit)}."
+	), None
 
 
 def default_tax_template(master: str, company: str) -> str | None:
@@ -288,24 +357,41 @@ def default_tax_template(master: str, company: str) -> str | None:
 	return found.get("taxes_and_charges")
 
 
-def warehouse_for(item: dict[str, Any], chosen: str | None) -> tuple[str | None, str | None]:
-	"""The warehouse a line goes to, and how it was chosen."""
-	if chosen:
-		return chosen, None
-	if item.get("default_warehouse"):
-		return item["default_warehouse"], "default"
-	if item.get("reorder_warehouse"):
-		return item["reorder_warehouse"], "reorder"
-	return None, None
-
-
 def find_warehouse(text: str) -> str:
 	require("Warehouse")
 	return find_record("Warehouse", text.strip())["name"]
 
 
-# ---------------------------------------------------------------------------------------------
-# Builders: the same code runs when the tool proposes and when the user signs off
+def project_site_store(project: str) -> str | None:
+	"""The warehouse a project's stock is sent to: where its latest submitted material transfer went.
+	ERPNext has no project warehouse field, so the project's own transfers say where its store is.
+	The caller checks the user may read stock entries."""
+	rows = frappe.get_list(
+		"Stock Entry",
+		filters={"project": project, "docstatus": 1, "purpose": "Material Transfer"},
+		fields=["items.t_warehouse as warehouse"],
+		order_by="posting_date desc, creation desc",
+		limit=10,
+	)
+	return next((row["warehouse"] for row in rows if row.get("warehouse")), None)
+
+
+def lead_assumption(required_by: date, lead: int, today: date) -> str:
+	when = domain.show_date(required_by, today)
+	if lead > 1:
+		return f"Required by {when}, from a {lead}-day lead time."
+	if lead == 1:
+		return f"Required by {when}, from a 1-day lead time."
+	return f"Required by {when}, the next day, as no lead time is set."
+
+
+def place_assumption(verb: str, places: list[str], how: str, count: int) -> str:
+	"""Where the lines go and why: "Delivered to Consumables Store - TRS, the item's default
+	warehouse." Lines going to different places are each shown on the docket."""
+	unique = list(dict.fromkeys(places))
+	if len(unique) == 1:
+		return f"{verb} {unique[0]}, {how if count == 1 else how.replace("the item's", "each item's")}."
+	return f"Each line {verb.lower()} {how.replace("the item's", "its item's")}, as shown on its line."
 
 
 def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext) -> Draft:
@@ -313,10 +399,11 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 	require_create("Purchase Order", label)
 	company, currency = ctx.user.company, ctx.user.currency
 	today = site_today(ctx.now)
+	assumptions: list[str] = []
+	warnings: list[str] = []
+	notes: list[str] = []
 	with expected_failures(label):
 		items = resolve_items([line.item for line in tool_input.lines], company)
-		assumptions: list[str] = []
-		warnings: list[str] = []
 		if tool_input.supplier:
 			require("Supplier")
 			supplier = find_record("Supplier", tool_input.supplier.strip())["name"]
@@ -330,20 +417,21 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 					summary=_("Could not prepare a purchase order: which supplier?"),
 				)
 			supplier = usual.pop()
-			assumptions.append(f"Supplier {supplier}, the usual supplier for these items.")
+			assumptions.append(
+				f"Supplier {supplier}, chosen as the usual supplier of "
+				+ ("the item." if len({i["name"] for i in items}) == 1 else "these items.")
+			)
 		required_by = parse_date(tool_input.required_by, today, "the required-by date")
 		if required_by is None:
 			lead = max((item["lead_time_days"] for item in items), default=0)
 			required_by = today + timedelta(days=max(lead, 1))
-			assumptions.append(
-				f"Required by {domain.show_date(required_by, today)}, "
-				+ (f"the items' lead time of {domain.plural(lead, 'day')}." if lead else "the next day.")
-			)
+			assumptions.append(lead_assumption(required_by, lead, today))
 		price_list = frappe.db.get_value(
 			"Supplier", supplier, "default_price_list"
 		) or frappe.db.get_single_value("Buying Settings", "buying_price_list")
 		rows = []
-		warehouses = []
+		sources: list[RateSource | None] = []
+		places = []
 		for line, item in zip(tool_input.lines, items, strict=True):
 			code, unit = item["name"], item["stock_uom"]
 			if not item["is_purchase_item"]:
@@ -352,27 +440,26 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 					summary=_("Could not prepare a purchase order: {0} is not a purchase item").format(code),
 				)
 			history = recent_orders(code, supplier)
-			rate = line.rate
-			if rate is None:
+			if history is not None and not history:
+				warnings.append(
+					f"{supplier} has not supplied {code} before: there is no earlier order for it."
+				)
+			if line.rate is not None:
+				source = RateSource("given", line.rate)
+			else:
 				listed = price_list_rate(code, unit, price_list, today, ("supplier", supplier))
 				if listed and listed[1]:
-					rate = listed[0]
-					assumptions.append(
-						f"Rate {domain.show_rate(rate, unit, currency)} for {code} from {supplier}'s prices in "
-						f"the {price_list} price list."
-					)
+					source = RateSource("party_price", listed[0], price_list, supplier)
 				elif history:
-					rate = history[0].rate
-					assumptions.append(
-						f"Rate {domain.show_rate(rate, unit, currency)} for {code}, the price on the last order "
-						f"from {supplier} ({history[0].order}, {domain.show_date(history[0].date, today)})."
+					source = RateSource(
+						"last_order",
+						history[0].rate,
+						party=supplier,
+						order=history[0].order,
+						order_date=history[0].date,
 					)
 				elif listed:
-					rate = listed[0]
-					assumptions.append(
-						f"Rate {domain.show_rate(rate, unit, currency)} for {code} from the {price_list} "
-						"price list."
-					)
+					source = RateSource("list_price", listed[0], price_list, supplier)
 				else:
 					raise ToolError(
 						f"There is no price for {item_label(item)} from {supplier}: no price list rate and no "
@@ -380,10 +467,10 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 						summary=_("Could not prepare a purchase order: no price for {0}").format(code),
 					)
 			if history:
-				difference = actions.rate_differs(rate, history[0].rate)
+				difference = actions.rate_differs(source.rate, history[0].rate)
 				if difference is not None:
 					warnings.append(
-						f"The rate for {code}, {domain.show_rate(rate, unit, currency)}, is "
+						f"The rate for {code}, {domain.show_rate(source.rate, unit, currency)}, is "
 						f"{abs(round(difference, 1))}% {'above' if difference > 0 else 'below'} the last order "
 						f"from {supplier} at {domain.show_rate(history[0].rate, unit, currency)}."
 					)
@@ -393,27 +480,31 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 						f"{domain.show_qty(line.quantity, unit)} of {code} is more than three times the "
 						f"largest of the last {len(history)} orders ({domain.show_qty(largest, unit)})."
 					)
-			if note := below_reorder(item):
-				warnings.append(note)
-			warehouse = warehouse_for(item, None)[0]
+			warning, note = reorder_check(item, line.quantity, "This order")
+			warnings += [warning] if warning else []
+			notes += [note] if note else []
+			warehouse = item.get("default_warehouse") or item.get("reorder_warehouse")
 			if item["is_stock_item"] and not warehouse:
 				raise ToolError(
 					f"{item_label(item)} has no default warehouse. Ask the user where it should be delivered.",
 					summary=_("Could not prepare a purchase order: no warehouse for {0}").format(code),
 				)
 			if warehouse:
-				warehouses.append(warehouse)
+				places.append(warehouse)
+			sources.append(source)
 			rows.append(
 				{
-					"item_code": code,
-					"qty": line.quantity,
-					"uom": unit,
-					"rate": rate,
+					**item_row(item, line.quantity),
+					"rate": source.rate,
 					"schedule_date": required_by.isoformat(),
 					**({"warehouse": warehouse} if warehouse else {}),
 				}
 			)
 		template = default_tax_template("Purchase Taxes and Charges Template", company)
+	if places:
+		assumptions.append(
+			place_assumption("Delivered to", places, "the item's default warehouse", len(items))
+		)
 	if template:
 		assumptions.append(f"GST from the company's default template, {template}.")
 	values = {
@@ -426,22 +517,6 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 	}
 	if template:
 		values["taxes_and_charges"] = template
-	shipping = list(dict.fromkeys(warehouses))
-	if shipping:
-		assumptions.append(
-			f"Delivered to {', '.join(shipping)}, "
-			+ ("the item's default warehouse." if len(items) == 1 else "each item's default warehouse.")
-		)
-	fields = [
-		{
-			"label": _("Supplier"),
-			"value": {"doctype": "Supplier", "name": supplier, "title": supplier},
-			"type": "doc",
-		},
-		{"label": _("Required by"), "value": required_by.isoformat(), "type": "date"},
-	]
-	if len(shipping) == 1:
-		fields.append({"label": _("Deliver to"), "value": shipping[0], "type": "text"})
 	return Draft(
 		doctype="Purchase Order",
 		values=values,
@@ -450,28 +525,43 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 		primary_label=_("Create draft purchase order"),
 		done_label=_("Draft purchase order created"),
 		taxes="Purchase Taxes and Charges Template" if template else None,
-		fields=fields,
+		fields=[
+			{
+				"label": _("Supplier"),
+				"value": {"doctype": "Supplier", "name": supplier, "title": supplier},
+				"type": "doc",
+			},
+			{"label": _("Required by"), "value": required_by.isoformat(), "type": "date"},
+		],
 		assumptions=assumptions,
 		warnings=warnings,
+		notes=notes,
 		quantities=[
 			(item_label(item), line.quantity) for line, item in zip(tool_input.lines, items, strict=True)
 		],
 		lines="priced",
-		labels={item["name"]: item["item_name"] for item in items},
+		rate_sources=sources,
+		place_label=_("Deliver to"),
+		date_words="the order date",
+		default_cost_centres={
+			i["name"]: i["buying_cost_center"] for i in items if i.get("buying_cost_center")
+		},
+		links=[
+			("Supplier", supplier),
+			*[("Item", i["name"]) for i in items],
+			*[("Warehouse", w) for w in places],
+		],
 	)
 
 
 def find_delivery_item() -> dict[str, Any] | None:
-	rows = [
-		row
-		for row in frappe.get_list(
-			"Item",
-			filters=[["disabled", "=", 0], ["is_sales_item", "=", 1], ["is_stock_item", "=", 0]],
-			or_filters=[["item_name", "like", "%delivery%"], ["name", "like", "%delivery%"]],
-			fields=["name"],
-			limit=3,
-		)
-	]
+	rows = frappe.get_list(
+		"Item",
+		filters=[["disabled", "=", 0], ["is_sales_item", "=", 1], ["is_stock_item", "=", 0]],
+		or_filters=[["item_name", "like", "%delivery%"], ["name", "like", "%delivery%"]],
+		fields=["name"],
+		limit=3,
+	)
 	return rows[0] if len(rows) == 1 else None
 
 
@@ -482,6 +572,7 @@ def build_quotation(tool_input: ProposeQuotationInput, ctx: ToolContext) -> Draf
 	today = site_today(ctx.now)
 	assumptions: list[str] = []
 	warnings: list[str] = []
+	notes: list[str] = []
 	with expected_failures(label):
 		require("Customer")
 		customer = find_record("Customer", tool_input.customer.strip())["name"]
@@ -500,11 +591,15 @@ def build_quotation(tool_input: ProposeQuotationInput, ctx: ToolContext) -> Draf
 				items += resolve_items([delivery["name"]], company)
 				rates.append(None)
 				quantities.append(1)
-				assumptions.append(f"One delivery line, {items[-1]['item_name']}, quantity 1.")
+				what = (
+					frappe.utils.strip_html(items[-1]["description"] or "").strip() or items[-1]["item_name"]
+				)
+				assumptions.append(f"One delivery line, quantity 1: {sentence(what)}")
 		price_list = frappe.db.get_value(
 			"Customer", customer, "default_price_list"
 		) or frappe.db.get_single_value("Selling Settings", "selling_price_list")
 		rows = []
+		sources: list[RateSource | None] = []
 		for item, rate, quantity in zip(items, rates, quantities, strict=True):
 			code, unit = item["name"], item["stock_uom"]
 			if not item["is_sales_item"]:
@@ -519,21 +614,24 @@ def build_quotation(tool_input: ProposeQuotationInput, ctx: ToolContext) -> Draf
 						f"{item_label(item)} has no price in the {price_list} price list. Ask the user for the rate.",
 						summary=_("Could not prepare a quotation: no price for {0}").format(code),
 					)
-				rate = listed[0]
-				source = f"{customer}'s prices in the {price_list}" if listed[1] else f"the {price_list}"
-				assumptions.append(
-					f"Rate {domain.show_rate(rate, unit, currency)} for {code} from {source} price list."
+				source = RateSource(
+					"party_price" if listed[1] else "list_price", listed[0], price_list, customer
 				)
-			elif listed:
-				difference = actions.rate_differs(rate, listed[0])
-				if difference is not None:
-					warnings.append(
-						f"The rate for {code}, {domain.show_rate(rate, unit, currency)}, is "
-						f"{abs(round(difference, 1))}% {'above' if difference > 0 else 'below'} the "
-						f"{price_list} price of {domain.show_rate(listed[0], unit, currency)}."
-					)
-			rows.append({"item_code": code, "qty": quantity, "uom": unit, "rate": rate})
+			else:
+				source = RateSource("given", rate)
+				if listed:
+					difference = actions.rate_differs(rate, listed[0])
+					if difference is not None:
+						warnings.append(
+							f"The rate for {code}, {domain.show_rate(rate, unit, currency)}, is "
+							f"{abs(round(difference, 1))}% {'above' if difference > 0 else 'below'} the "
+							f"{price_list} price of {domain.show_rate(listed[0], unit, currency)}."
+						)
+			sources.append(source)
+			rows.append({**item_row(item, quantity), "rate": source.rate})
 		template = default_tax_template("Sales Taxes and Charges Template", company)
+	if tool_input.valid_days:
+		assumptions.append(f"Valid for {domain.plural(tool_input.valid_days, 'day')} from today.")
 	if template:
 		assumptions.append(f"GST from the company's default template, {template}.")
 	values: dict[str, Any] = {
@@ -547,11 +645,6 @@ def build_quotation(tool_input: ProposeQuotationInput, ctx: ToolContext) -> Draf
 	}
 	if tool_input.valid_days:
 		values["valid_till"] = (today + timedelta(days=tool_input.valid_days)).isoformat()
-	if tool_input.note:
-		# Terms are a text editor field that Desk shows as HTML: the note goes in as text.
-		values["terms"] = frappe.utils.escape_html(tool_input.note.strip())
-	if template:
-		values["taxes_and_charges"] = template
 	fields = [
 		{
 			"label": _("Customer"),
@@ -560,7 +653,12 @@ def build_quotation(tool_input: ProposeQuotationInput, ctx: ToolContext) -> Draf
 		}
 	]
 	if tool_input.note:
+		# Terms are a text editor field that Desk shows as HTML: the note goes in as text.
+		values["terms"] = frappe.utils.escape_html(tool_input.note.strip())
 		fields.append({"label": _("Note"), "value": tool_input.note.strip(), "type": "text"})
+		notes.append("The note prints on the customer's copy of the quotation.")
+	if template:
+		values["taxes_and_charges"] = template
 	return Draft(
 		doctype="Quotation",
 		values=values,
@@ -572,9 +670,15 @@ def build_quotation(tool_input: ProposeQuotationInput, ctx: ToolContext) -> Draf
 		fields=fields,
 		assumptions=assumptions,
 		warnings=warnings,
+		notes=notes,
 		quantities=[(item_label(item), quantity) for item, quantity in zip(items, quantities, strict=True)],
 		lines="priced",
-		labels={item["name"]: item["item_name"] for item in items},
+		rate_sources=sources,
+		date_words="the quotation date",
+		default_cost_centres={
+			i["name"]: i["selling_cost_center"] for i in items if i.get("selling_cost_center")
+		},
+		links=[("Customer", customer), *[("Item", i["name"]) for i in items]],
 	)
 
 
@@ -586,6 +690,7 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 	transfer = tool_input.purpose == "transfer"
 	assumptions: list[str] = []
 	warnings: list[str] = []
+	notes: list[str] = []
 	with expected_failures(label):
 		items = resolve_items([line.item for line in tool_input.lines], company)
 		target = find_warehouse(tool_input.warehouse) if tool_input.warehouse else None
@@ -595,24 +700,34 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 				"A transfer needs the warehouse the items come from. Ask the user which warehouse.",
 				summary=_("Could not prepare a material request: from which warehouse?"),
 			)
-		project = None
+		project = project_title = None
+		site_store = None
+		# Why the project's site store was not used, when it was looked for.
+		no_store = None
 		if tool_input.project:
 			require("Project")
-			project = find_record("Project", tool_input.project.strip())["name"]
+			found = find_record("Project", tool_input.project.strip(), ["project_name"])
+			project, project_title = found["name"], found.get("project_name") or found["name"]
+			if not target:
+				if unreadable("Stock Entry") is None:
+					site_store = project_site_store(project)
+					no_store = (
+						None if site_store else f"{project_title} has no stock transfers to a site store"
+					)
+				else:
+					no_store = "Foreman cannot read stock entries to find the project's site store"
 		required_by = parse_date(tool_input.required_by, today, "the required-by date")
 		if required_by is None:
 			lead = 1 if transfer else max((item["lead_time_days"] for item in items), default=0)
 			required_by = today + timedelta(days=max(lead, 1))
 			assumptions.append(
-				f"Required by {domain.show_date(required_by, today)}, "
-				+ (
-					f"the items' lead time of {domain.plural(lead, 'day')}."
-					if lead > 1 and not transfer
-					else "the next day."
-				)
+				f"Required by {domain.show_date(required_by, today)}, the next day."
+				if transfer
+				else lead_assumption(required_by, lead, today)
 			)
 		rows = []
-		defaulted = []
+		places = []
+		how = None
 		for line, item in zip(tool_input.lines, items, strict=True):
 			if not item["is_stock_item"]:
 				raise ToolError(
@@ -621,7 +736,7 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 						item["name"]
 					),
 				)
-			warehouse, how = warehouse_for(item, target)
+			warehouse = target or site_store or item.get("default_warehouse") or item.get("reorder_warehouse")
 			if not warehouse:
 				raise ToolError(
 					f"{item_label(item)} has no default warehouse. Ask the user which warehouse it is for.",
@@ -629,14 +744,19 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 						item["name"]
 					),
 				)
-			if how:
-				defaulted.append(warehouse)
-			if not transfer and (note := below_reorder(item)):
-				warnings.append(note)
+			if not target:
+				how = (
+					f"the site store of {project_title}, where its stock transfers go"
+					if site_store
+					else "the item's default warehouse"
+				)
+			places.append(warehouse)
+			if not transfer:
+				warning, note = reorder_check(item, line.quantity, "This request")
+				warnings += [warning] if warning else []
+				notes += [note] if note else []
 			row = {
-				"item_code": item["name"],
-				"qty": line.quantity,
-				"uom": item["stock_uom"],
+				**item_row(item, line.quantity),
 				"schedule_date": required_by.isoformat(),
 				"warehouse": warehouse,
 			}
@@ -645,11 +765,10 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 			if project:
 				row["project"] = project
 			rows.append(row)
-	if defaulted:
-		assumptions.append(
-			f"For {', '.join(dict.fromkeys(defaulted))}, "
-			+ ("the item's default warehouse." if len(items) == 1 else "each item's default warehouse.")
-		)
+	if how:
+		if no_store:
+			how += f" ({no_store})"
+		assumptions.append(place_assumption("For", places, how, len(items)))
 	values: dict[str, Any] = {
 		"doctype": "Material Request",
 		"company": company,
@@ -667,14 +786,7 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 	if source:
 		fields.append({"label": _("From"), "value": source, "type": "text"})
 	if project:
-		title = frappe.db.get_value("Project", project, "project_name") or project
-		fields.append(
-			{
-				"label": _("Project"),
-				"value": {"doctype": "Project", "name": project, "title": title},
-				"type": "doc",
-			}
-		)
+		fields.append(doc_field(_("Project"), "Project", project, project_title))
 	return Draft(
 		doctype="Material Request",
 		values=values,
@@ -685,11 +797,21 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 		fields=fields,
 		assumptions=assumptions,
 		warnings=warnings,
+		notes=notes,
 		quantities=[
 			(item_label(item), line.quantity) for line, item in zip(tool_input.lines, items, strict=True)
 		],
 		lines="stock",
-		labels={item["name"]: item["item_name"] for item in items},
+		place_label=_("For"),
+		date_words="the request date",
+		default_cost_centres={
+			i["name"]: i["buying_cost_center"] for i in items if i.get("buying_cost_center")
+		},
+		links=[
+			*[("Item", i["name"]) for i in items],
+			*[("Warehouse", w) for w in dict.fromkeys([*places, *([source] if source else [])])],
+			*([("Project", project)] if project else []),
+		],
 	)
 
 
@@ -717,6 +839,7 @@ def build_task(tool_input: AddTaskInput, ctx: ToolContext) -> Draft:
 	label = "tasks"
 	require_create("Task", label)
 	today = site_today(ctx.now)
+	notes: list[str] = []
 	with expected_failures(label):
 		require("Project")
 		project = find_record("Project", tool_input.project.strip())
@@ -745,6 +868,7 @@ def build_task(tool_input: AddTaskInput, ctx: ToolContext) -> Draft:
 				)
 			after["assign_to"] = user
 			fields.append({"label": _("Assigned to"), "value": name, "type": "text"})
+			notes.append(f"{name} will be notified of the assignment.")
 	values: dict[str, Any] = {
 		"doctype": "Task",
 		"subject": tool_input.subject.strip(),
@@ -762,6 +886,8 @@ def build_task(tool_input: AddTaskInput, ctx: ToolContext) -> Draft:
 		done_label=_("Task created"),
 		after=after,
 		fields=fields,
+		notes=notes,
+		links=[("Project", project["name"])],
 	)
 
 
@@ -779,10 +905,7 @@ def build_comment(tool_input: AddCommentInput, ctx: ToolContext) -> Draft:
 		require_writable("Comment", "comments")
 		record = find_record(doctype, tool_input.name.strip())
 		if not frappe.has_permission(doctype, "read", doc=record["name"]):
-			raise ToolError(
-				f"The user does not have permission to read {doctype} {record['name']}.",
-				summary=_("Could not prepare a comment: no permission"),
-			)
+			raise no_access(doctype, record["name"], "comment")
 	title = title_field(doctype)
 	text = tool_input.text.strip()
 	return Draft(
@@ -805,6 +928,8 @@ def build_comment(tool_input: AddCommentInput, ctx: ToolContext) -> Draft:
 			},
 			{"label": _("Comment"), "value": text, "type": "text"},
 		],
+		notes=[_("Everyone who can open the record will see the comment.")],
+		links=[(doctype, record["name"])],
 	)
 
 
@@ -815,10 +940,6 @@ BUILDERS: dict[str, Callable[[Any, ToolContext], Draft]] = {
 	"add_task": build_task,
 	"add_comment": build_comment,
 }
-
-
-# ---------------------------------------------------------------------------------------------
-# Writing, for the dry run and for real
 
 
 def write(draft: Draft, *, preview: bool) -> Any:
@@ -858,38 +979,63 @@ def write(draft: Draft, *, preview: bool) -> Any:
 	return doc
 
 
+DIGEST_HEADER = (
+	"supplier",
+	"party_name",
+	"transaction_date",
+	"schedule_date",
+	"valid_till",
+	"material_request_type",
+	"currency",
+	"conversion_rate",
+	"payment_terms_template",
+	"project",
+	"cost_center",
+	"set_warehouse",
+	"set_from_warehouse",
+	"taxes_and_charges",
+)
+DIGEST_LINE = (
+	"item_code",
+	"item_name",
+	"description",
+	"qty",
+	"uom",
+	"rate",
+	"amount",
+	"warehouse",
+	"from_warehouse",
+	"schedule_date",
+	"cost_center",
+	"project",
+)
+
+
+def _plain(value: Any) -> Any:
+	if isinstance(value, bool) or value is None:
+		return value
+	if isinstance(value, int | float):
+		return float(value)
+	return str(value)
+
+
 def digest(doc: Any) -> dict[str, Any]:
-	"""The figures of a written document that the user saw on the docket. Signing off compares the
-	real document with this, so nothing different from the docket is ever saved."""
+	"""What the user saw of the validated document, and what ERPNext filled in around it (exchange
+	rate, payment terms, cost centres). Signing off compares the written document with this, so
+	nothing different from the docket is ever saved."""
 	if doc.doctype == "Comment":
 		return {"reference": [doc.reference_doctype, doc.reference_name], "content": doc.content}
 	out: dict[str, Any] = {}
-	for fieldname in (
-		"supplier",
-		"party_name",
-		"schedule_date",
-		"valid_till",
-		"material_request_type",
-		"currency",
-	):
-		if doc.meta.has_field(fieldname) and doc.get(fieldname):
-			out[fieldname] = str(doc.get(fieldname))
-	for fieldname in ("subject", "project", "exp_end_date"):
-		if doc.doctype == "Task" and doc.get(fieldname):
-			out[fieldname] = str(doc.get(fieldname))
+	for fieldname in DIGEST_HEADER:
+		if doc.meta.has_field(fieldname) and doc.get(fieldname) not in (None, ""):
+			out[fieldname] = _plain(doc.get(fieldname))
+	if doc.doctype == "Task":
+		for fieldname in ("subject", "exp_end_date", "status"):
+			if doc.get(fieldname):
+				out[fieldname] = str(doc.get(fieldname))
 	if doc.meta.has_field("items"):
 		out["items"] = [
-			{
-				"item_code": row.item_code,
-				"qty": float(row.qty or 0),
-				"uom": row.get("uom"),
-				"rate": float(row.get("rate") or 0),
-				"amount": float(row.get("amount") or 0),
-				"warehouse": row.get("warehouse"),
-				"from_warehouse": row.get("from_warehouse"),
-				"schedule_date": str(row.get("schedule_date") or ""),
-			}
-			for row in doc.items
+			{key: _plain(row.get(key)) for key in DIGEST_LINE if row.meta.has_field(key)} for row in doc.items
 		]
 	if doc.meta.has_field("grand_total"):
 		out["totals"] = {
@@ -912,50 +1058,169 @@ def dry_run(draft: Draft) -> Any:
 		discard_side_effects_since(effects)
 
 
-def short_unit(uom: str | None) -> str:
-	return domain.unit_word(uom)
+def applied_rules(row: Any) -> list[str]:
+	if not row.get("pricing_rules"):
+		return []
+	from erpnext.accounts.doctype.pricing_rule.utils import get_applied_pricing_rules
+
+	named = []
+	for rule in get_applied_pricing_rules(row.pricing_rules):
+		if not rule:
+			continue
+		title = frappe.db.get_value("Pricing Rule", rule, "title")
+		named.append(f"{rule} ({title})" if title and title != rule else rule)
+	return named
 
 
-def preview(draft: Draft, doc: Any, saved_hash: str) -> dict[str, Any]:
+def rate_assumption(source: RateSource, row: Any, currency: str, today: date) -> str:
+	"""Where a line's rate came from, said from the rate ERPNext settled on, so it can never
+	disagree with the docket. A pricing rule that changed it is named."""
+	unit = row.get("uom")
+	code = row.item_code
+	final = float(row.rate or 0)
+
+	def money(value: float) -> str:
+		return domain.show_rate(value, unit, currency)
+
+	match source.kind:
+		case "given":
+			where = "as asked"
+		case "party_price":
+			where = f"from {source.party}'s price in the {source.price_list} price list"
+		case "list_price" if source.party:
+			where = f"from the {source.price_list} price list, not a price of {source.party}'s own"
+		case "list_price":
+			where = f"from the {source.price_list} price list"
+		case _:
+			where = (
+				f"the price on the last order from {source.party} ({source.order}, "
+				f"{domain.show_date(source.order_date, today)})"
+			)
+	rules = applied_rules(row)
+	if abs(final - source.rate) <= actions.TOLERANCE:
+		text = f"Rate {money(final)} for {code} {where}."
+		if rules:
+			text += f" Pricing rule {', '.join(rules)} applies without changing it."
+		return text
+	if row.get("discount_percentage"):
+		how = f"less {domain.rounded(row.discount_percentage, 2)}%"
+	elif row.get("discount_amount"):
+		how = f"less {money(row.discount_amount)}"
+	else:
+		how = "changed"
+	by = f"under pricing rule {', '.join(rules)}" if rules else "by ERPNext's pricing"
+	return f"Rate {money(final)} for {code}: {money(source.rate)} {where}, {how} {by}."
+
+
+def cost_centre_assumption(draft: Draft, rows: list[Any]) -> str | None:
+	centres = list(dict.fromkeys(row.cost_center for row in rows if row.get("cost_center")))
+	if not centres:
+		return None
+	from_items = all(
+		draft.default_cost_centres.get(row.item_code) == row.cost_center
+		for row in rows
+		if row.get("cost_center")
+	)
+	source = "from the item defaults" if from_items else "the company's default"
+	return f"Cost centre {', '.join(centres)}, {source}."
+
+
+def doc_field(label: str, doctype: str, name: str, title: str | None = None) -> dict[str, Any]:
+	return {
+		"label": label,
+		"value": {"doctype": doctype, "name": name, "title": title or name},
+		"type": "doc",
+	}
+
+
+def preview(draft: Draft, doc: Any, saved_hash: str, today: date) -> dict[str, Any]:
 	"""The docket, in the shape of docs/contracts.md section 4.1, from the document as ERPNext
-	validated it. Every figure is ERPNext's, read back from the document."""
+	validated it. Every figure, place and assumption is read back from the document."""
+	currency = doc.get("currency") or ""
+	fields = list(draft.fields)
+	labels = {f["label"] for f in fields}
+	rows = list(doc.items) if doc.meta.has_field("items") else []
+	assumptions = list(draft.assumptions)
+	if doc.doctype == "Quotation" and doc.get("valid_till"):
+		fields.append({"label": _("Valid until"), "value": str(doc.valid_till), "type": "date"})
+	# Where the lines go, on documents where that is part of what is asked (not a quotation).
+	places = (
+		list(dict.fromkeys(row.get("warehouse") for row in rows if row.get("warehouse")))
+		if draft.place_label
+		else []
+	)
+	if len(places) == 1 and draft.place_label:
+		fields.append({"label": draft.place_label, "value": places[0], "type": "text"})
+	centres = list(dict.fromkeys(row.get("cost_center") for row in rows if row.get("cost_center")))
+	if centres:
+		fields.append({"label": _("Cost centre"), "value": ", ".join(centres), "type": "text"})
+	projects = list(dict.fromkeys(p for p in [doc.get("project"), *[r.get("project") for r in rows]] if p))
+	if projects and _("Project") not in labels and doc.doctype != "Task":
+		fields.append(doc_field(_("Project"), "Project", projects[0]))
 	data: dict[str, Any] = {
 		"kind": "create",
 		"doctype": draft.doctype,
 		"title": draft.title,
 		"noun": draft.noun,
-		"fields": list(draft.fields),
+		"fields": fields,
 		"items": None,
 		"totals": [],
-		"currency": doc.get("currency") if draft.lines == "priced" else None,
+		"currency": currency if draft.lines == "priced" else None,
 		"notice": None,
+		"notes": list(dict.fromkeys(draft.notes)),
 		"primary_label": draft.primary_label,
 		"done_label": draft.done_label,
-		"assumptions": list(draft.assumptions),
-		"warnings": list(draft.warnings),
+		"warnings": list(dict.fromkeys(draft.warnings)),
 		"payload_hash": saved_hash,
 	}
-	if doc.doctype == "Quotation" and doc.get("valid_till"):
-		data["fields"].append({"label": _("Valid until"), "value": str(doc.valid_till), "type": "date"})
-	if draft.lines == "priced":
-		data["items"] = {
-			"columns": [
-				{"key": "item", "label": _("Item"), "type": "text", "sub_key": "code"},
-				{"key": "qty", "label": _("Qty"), "type": "number", "unit_key": "unit"},
+	if draft.lines:
+		# A warehouse per line only when the lines go to different places.
+		per_line = len(places) > 1
+		item_column = {"key": "item", "label": _("Item"), "type": "text", "sub_key": "code"}
+		if per_line:
+			item_column["place_key"] = "place"
+		columns = [item_column, {"key": "qty", "label": _("Qty"), "type": "number", "unit_key": "unit"}]
+		if draft.lines == "priced":
+			columns += [
 				{"key": "rate", "label": _("Rate"), "type": "currency"},
-			],
+				{"key": "amount", "label": _("Amount"), "type": "currency"},
+			]
+		data["items"] = {
+			"columns": columns,
 			"rows": [
 				{
-					"item": row.item_name or draft.labels.get(row.item_code) or row.item_code,
+					"item": row.item_name or row.item_code,
 					"code": row.item_code,
 					"qty": float(row.qty or 0),
-					"unit": short_unit(row.uom),
-					"rate": float(row.rate or 0),
-					"amount": float(row.amount or 0),
+					# A count reads "2,000 ea" on a docket, as it would on a printed order.
+					"unit": domain.unit_word(row.uom)
+					or ("ea" if row.uom in ("Nos", "Unit") else row.uom or ""),
+					**(
+						{"rate": float(row.rate or 0), "amount": float(row.amount or 0)}
+						if draft.lines == "priced"
+						else {}
+					),
+					**(
+						{"place": f"{draft.place_label} {row.warehouse}"}
+						if per_line and row.get("warehouse")
+						else {}
+					),
 				}
-				for row in doc.items
+				for row in rows
 			],
 		}
+	if draft.lines == "priced":
+		rate_lines = [
+			rate_assumption(source, row, currency, today)
+			for source, row in zip(draft.rate_sources, rows, strict=False)
+			if source is not None
+		]
+		# Rates go after who and when, before where and tax.
+		split = next(
+			(i for i, line in enumerate(assumptions) if line.startswith(("Delivered", "GST", "Valid"))),
+			len(assumptions),
+		)
+		assumptions = [*assumptions[:split], *rate_lines, *assumptions[split:]]
 		totals = [{"label": _("Subtotal"), "value": float(doc.net_total or 0), "type": "currency"}]
 		for tax in doc.get("taxes") or []:
 			totals.append(
@@ -969,27 +1234,9 @@ def preview(draft: Draft, doc: Any, saved_hash: str) -> dict[str, Any]:
 			{"label": _("Total"), "value": float(doc.grand_total or 0), "type": "currency", "emphasis": True}
 		)
 		data["totals"] = totals
-		costs = sorted({row.cost_center for row in doc.items if row.get("cost_center")})
-		if costs:
-			data["assumptions"].append(f"Cost centre {', '.join(costs)}, from the item defaults.")
-	elif draft.lines == "stock":
-		data["items"] = {
-			"columns": [
-				{"key": "item", "label": _("Item"), "type": "text", "sub_key": "code"},
-				{"key": "qty", "label": _("Qty"), "type": "number", "unit_key": "unit"},
-				{"key": "warehouse", "label": _("For"), "type": "text"},
-			],
-			"rows": [
-				{
-					"item": row.item_name or draft.labels.get(row.item_code) or row.item_code,
-					"code": row.item_code,
-					"qty": float(row.qty or 0),
-					"unit": short_unit(row.uom),
-					"warehouse": row.warehouse,
-				}
-				for row in doc.items
-			],
-		}
+	if cost := cost_centre_assumption(draft, rows):
+		assumptions.append(cost)
+	data["assumptions"] = list(dict.fromkeys(assumptions))
 	return data
 
 
@@ -1006,8 +1253,36 @@ def model_summary(draft: Draft, doc: Any, currency: str) -> list[str]:
 	return [text + "."]
 
 
-# ---------------------------------------------------------------------------------------------
-# The tool handlers
+def access_problem(draft: Draft) -> tuple[str, str] | None:
+	"""The first record on the document the user cannot reach, after ERPNext refused it."""
+	for doctype, name in draft.links:
+		if not (
+			frappe.has_permission(doctype, "select", doc=name)
+			or frappe.has_permission(doctype, "read", doc=name)
+		):
+			return doctype, name
+	return None
+
+
+def supersede_pending(session: str, turn: str | None = None) -> None:
+	"""Mark a conversation's pending proposals (or one turn's) replaced, each under its row lock and
+	only if still pending, and tell the panel. A newer proposal, or a retry of the answer, replaces
+	them."""
+	filters = {"session": session, "status": actions.PENDING, **({"turn": turn} if turn else {})}
+	for name in frappe.get_all(ACTION, filters=filters, pluck="name"):
+		row = frappe.db.get_value(
+			ACTION, name, ["name", "status", "session", "turn", "user"], as_dict=True, for_update=True
+		)
+		if not row or row.status != actions.PENDING:
+			continue
+		with store_writes():
+			frappe.db.set_value(ACTION, name, "status", actions.SUPERSEDED)
+		frappe.publish_realtime(
+			EVENT_NAME,
+			action_updated(row.session, row.turn, action_dict(frappe.get_doc(ACTION, name))),
+			user=row.user,
+			after_commit=True,
+		)
 
 
 def propose(name: str, tool_input: BaseModel, ctx: ToolContext) -> ToolResult:
@@ -1019,10 +1294,12 @@ def propose(name: str, tool_input: BaseModel, ctx: ToolContext) -> ToolResult:
 		doc = dry_run(draft)
 	except frappe.PermissionError as error:
 		frappe.clear_messages()
+		if found := access_problem(draft):
+			raise no_access(found[0], found[1], draft.noun) from error
 		raise no_create_permission(draft.noun) from error
 	except frappe.ValidationError as error:
 		frappe.clear_messages()
-		message = frappe.utils.strip_html(str(error)) or "ERPNext rejected the document."
+		message = sentence(frappe.utils.strip_html(str(error))) or "ERPNext rejected the document."
 		raise ToolError(
 			f"ERPNext rejected the {draft.noun}: {message} Tell the user, and ask how to change it.",
 			summary=_("ERPNext rejected the {0}").format(draft.noun),
@@ -1039,13 +1316,9 @@ def propose(name: str, tool_input: BaseModel, ctx: ToolContext) -> ToolResult:
 			)
 	saved = draft.saved()
 	saved_hash = actions.payload_hash(saved)
-	docket = preview(draft, doc, saved_hash)
-	payload = {
-		"tool": name,
-		"input": tool_input.model_dump(mode="json"),
-		**saved,
-		"check": digest(doc),
-	}
+	docket = preview(draft, doc, saved_hash, site_today(ctx.now))
+	payload = {"tool": name, "input": tool_input.model_dump(mode="json"), **saved, "check": digest(doc)}
+	supersede_pending(ctx.session_id)
 	with store_writes():
 		action = frappe.get_doc(
 			{
@@ -1109,28 +1382,23 @@ def add_comment(tool_input: AddCommentInput, ctx: ToolContext) -> ToolResult:
 	return propose("add_comment", tool_input, ctx)
 
 
-# ---------------------------------------------------------------------------------------------
-# Signing off
-
-
-def rate_changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-	"""What moved between the shown values and today's, line by line, in plain words."""
-	changes = []
-	before = {row.get("item_code"): row for row in old.get("items") or []}
-	for row in new.get("items") or []:
-		was = before.get(row.get("item_code"))
-		if not was:
-			continue
-		for key, word in (("rate", "rate"), ("warehouse", "warehouse"), ("schedule_date", "date")):
-			if was.get(key) != row.get(key):
-				changes.append(f"{row['item_code']} {word} {was.get(key)} is now {row.get(key)}")
-	return changes
+def stale_message(changes: list[str]) -> str:
+	if not changes:
+		return _(
+			"Prices or defaults have changed since this proposal. Nothing was created. Ask Foreman for a "
+			"fresh proposal."
+		)
+	detail = "; ".join(changes)
+	return _(
+		"Prices or defaults have changed since this proposal: {0}. Nothing was created. Ask Foreman for "
+		"a fresh proposal."
+	).format(detail[:1].upper() + detail[1:])
 
 
 def execute(row: Any, ctx: ToolContext, registry: Any) -> Any:
 	"""Write the document an action proposed, as the user, after checking it is still the one they
-	saw. Raises `Changed` or `Rejected`; the caller holds the action's row lock and owns the
-	transaction."""
+	saw. Raises `Changed`, `Denied` or `Rejected`; the caller holds the action's row lock and owns
+	the transaction."""
 	from foreman.codec import loads
 
 	payload = loads(row.payload, {}) or {}
@@ -1144,14 +1412,24 @@ def execute(row: Any, ctx: ToolContext, registry: Any) -> Any:
 		draft = builder(tool_input, ctx)
 	except ToolError as error:
 		frappe.clear_messages()
+		if isinstance(error, AccessError) or "does not have permission" in error.message:
+			raise Denied(
+				_("{0} Nothing was created.").format(sentence(error.summary or error.message))
+			) from error
 		raise Rejected(error.message) from error
 	if actions.payload_hash(draft.saved()) != row.payload_hash:
-		changes = rate_changes(saved.get("values") or {}, draft.values)
-		detail = ("; ".join(changes) + ". ") if changes else ""
+		currency = ctx.user.currency
+		today = site_today(ctx.now)
 		raise Changed(
-			_(
-				"Prices or defaults have changed since this proposal: {0}Nothing was created. Ask Foreman for a fresh proposal."
-			).format(detail)
+			stale_message(
+				actions.value_changes(
+					saved.get("values") or {},
+					draft.values,
+					date_words=draft.date_words,
+					money=lambda value: domain.show_money(value, currency),
+					day=lambda value: domain.show_date(value, today),
+				)
+			)
 		)
 	effects = capture_pending_side_effects()
 	frappe.db.savepoint(WRITE_SAVEPOINT)
@@ -1160,18 +1438,33 @@ def execute(row: Any, ctx: ToolContext, registry: Any) -> Any:
 		if not actions.same_figures(payload.get("check"), digest(doc)):
 			raise Changed(
 				_(
-					"ERPNext now works this document out differently from the proposal, so nothing was created. Ask Foreman for a fresh proposal."
+					"ERPNext now works this document out differently from the proposal, so nothing was "
+					"created. Ask Foreman for a fresh proposal."
 				)
 			)
 	except Changed:
 		frappe.db.rollback(save_point=WRITE_SAVEPOINT)
 		discard_side_effects_since(effects)
 		raise
-	except (frappe.PermissionError, frappe.ValidationError) as error:
+	except frappe.PermissionError as error:
 		frappe.db.rollback(save_point=WRITE_SAVEPOINT)
 		discard_side_effects_since(effects)
 		frappe.clear_messages()
-		message = frappe.utils.strip_html(str(error)) or _("ERPNext rejected the document.")
-		raise Rejected(message) from error
+		if found := access_problem(draft):
+			raise Denied(
+				_("You don't have access to {0}, so nothing was created.").format(found[1])
+			) from error
+		raise Denied(
+			_("You don't have permission to create this {0} in ERPNext, so nothing was created.").format(
+				draft.noun
+			)
+		) from error
+	except frappe.ValidationError as error:
+		frappe.db.rollback(save_point=WRITE_SAVEPOINT)
+		discard_side_effects_since(effects)
+		frappe.clear_messages()
+		raise Rejected(
+			sentence(frappe.utils.strip_html(str(error))) or _("ERPNext rejected the document.")
+		) from error
 	frappe.db.release_savepoint(WRITE_SAVEPOINT)
 	return doc

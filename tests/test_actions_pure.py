@@ -64,6 +64,8 @@ def test_one_proposal_per_answer_and_a_few_per_conversation() -> None:
 		(actions.DISCARDED, 10, "not_pending"),
 		(actions.FAILED, 10, "not_pending"),
 		(actions.DRAFT_DISCARDED, 10, "not_pending"),
+		(actions.SUPERSEDED, 10, "superseded"),
+		(actions.SUPERSEDED, -1, "superseded"),
 	],
 )
 def test_confirm_refusal(status: str, minutes: int, expected: str | None) -> None:
@@ -78,6 +80,7 @@ def test_confirm_refusal(status: str, minutes: int, expected: str | None) -> Non
 		(actions.DISCARDED, 10, "discarded"),
 		(actions.EXECUTED, 10, "not_pending"),
 		(actions.FAILED, 10, "not_pending"),
+		(actions.SUPERSEDED, 10, "superseded"),
 	],
 )
 def test_discard_refusal(status: str, minutes: int, expected: str | None) -> None:
@@ -92,6 +95,8 @@ def draft(**changes: object) -> DraftState:
 		"created_modified": NOW,
 		"owner": "priya@example.com",
 		"may_delete": True,
+		"creation": NOW,
+		"created_at": NOW,
 	}
 	return DraftState(**{**values, **changes})
 
@@ -104,6 +109,9 @@ def draft(**changes: object) -> DraftState:
 		(actions.PENDING, None, "not_executed"),
 		(actions.EXECUTED, None, "not_executed"),
 		(actions.EXECUTED, draft(exists=False), "gone"),
+		# The draft was deleted and another document took its name.
+		(actions.EXECUTED, draft(creation=NOW + timedelta(hours=1)), "gone"),
+		(actions.EXECUTED, draft(created_at=None), "gone"),
 		(actions.EXECUTED, draft(docstatus=1), "not_draft"),
 		(actions.EXECUTED, draft(docstatus=2), "not_draft"),
 		(actions.EXECUTED, draft(owner="kiri@example.com"), "not_owner"),
@@ -120,6 +128,52 @@ def test_only_an_untouched_draft_of_ones_own_is_deleted(
 
 def test_a_submitted_document_is_never_deleted_even_by_its_owner() -> None:
 	assert actions.draft_refusal(actions.EXECUTED, "priya@example.com", draft(docstatus=1)) == "not_draft"
+
+
+def test_every_draft_refusal_has_a_wire_code() -> None:
+	reasons = ["not_executed", "gone", "not_draft", "not_owner", "changed", "no_permission"]
+	assert {actions.DRAFT_REFUSAL_CODES[reason] for reason in reasons} == {
+		"not_executed",
+		"gone",
+		"not_draft",
+		"no_permission",
+	}
+
+
+def changes(before: dict, after: dict) -> list[str]:
+	return actions.value_changes(
+		before,
+		after,
+		date_words="the order date",
+		money=lambda value: f"${value:,.2f}",
+		day=lambda value: {"2026-12-10": "10 Dec", "2026-12-11": "11 Dec", "2026-12-12": "12 Dec"}[value],
+	)
+
+
+def test_a_stale_proposal_names_what_moved_as_the_docket_shows_it() -> None:
+	line = {"item_code": "FAS-M20-60", "rate": 3.12, "warehouse": "Consumables Store - TRS"}
+	before = {"transaction_date": "2026-12-10", "schedule_date": "2026-12-12", "items": [line]}
+	assert changes(before, {**before, "items": [{**line, "rate": 3.4}]}) == [
+		"FAS-M20-60 rate $3.12 is now $3.40"
+	]
+	# A date-only change says so, once for the document and not again per line.
+	later = {
+		"transaction_date": "2026-12-11",
+		"schedule_date": "2026-12-12",
+		"items": [{**line, "schedule_date": "2026-12-12"}],
+	}
+	assert changes({**before, "items": [{**line, "schedule_date": "2026-12-12"}]}, later) == [
+		"the order date is now 11 Dec"
+	]
+	renamed = {**before, "items": [{**line, "item_name": "M20 bolt", "description": "<p>new</p>"}]}
+	assert changes(
+		{**before, "items": [{**line, "item_name": "M20 x 60 bolt", "description": "x"}]}, renamed
+	) == [
+		"FAS-M20-60 name M20 x 60 bolt is now M20 bolt",
+		"the description of FAS-M20-60 has changed",
+	]
+	assert changes(before, {**before, "items": []}) == ["the lines have changed"]
+	assert changes(before, before) == []
 
 
 def test_same_figures_allows_rounding_but_not_a_change() -> None:

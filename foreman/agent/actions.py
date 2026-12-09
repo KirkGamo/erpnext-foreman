@@ -24,6 +24,8 @@ DISCARDED: Final = "Discarded"
 EXPIRED: Final = "Expired"
 FAILED: Final = "Failed"
 DRAFT_DISCARDED: Final = "Draft discarded"
+# A newer proposal in the same conversation, or a retry of its answer, replaced it.
+SUPERSEDED: Final = "Superseded"
 
 # Figures closer than this are the same: ERPNext rounds money to cents.
 TOLERANCE: Final = 0.005
@@ -108,6 +110,8 @@ def confirm_refusal(status: str, expires_at: datetime | None, now: datetime) -> 
 	already recorded), `expired` or `not_pending`."""
 	if status == EXECUTED:
 		return "executed"
+	if status == SUPERSEDED:
+		return "superseded"
 	if status == EXPIRED or is_expired(status, expires_at, now):
 		return "expired"
 	if status != PENDING:
@@ -119,6 +123,8 @@ def discard_refusal(status: str, expires_at: datetime | None, now: datetime) -> 
 	"""None when the proposal may be discarded; `discarded` when it already was (answer as done)."""
 	if status == DISCARDED:
 		return "discarded"
+	if status == SUPERSEDED:
+		return "superseded"
 	if status == EXPIRED or is_expired(status, expires_at, now):
 		return "expired"
 	if status != PENDING:
@@ -136,6 +142,14 @@ class DraftState:
 	created_modified: datetime | None
 	owner: str
 	may_delete: bool
+	# The document's creation time now, and as Foreman recorded it when it wrote the draft. They
+	# differ when the draft was deleted and a new document took its name.
+	creation: datetime | None = None
+	created_at: datetime | None = None
+
+	@property
+	def same_document(self) -> bool:
+		return self.exists and self.created_at is not None and self.creation == self.created_at
 
 
 def draft_refusal(status: str, user: str, draft: DraftState | None) -> str | None:
@@ -148,7 +162,7 @@ def draft_refusal(status: str, user: str, draft: DraftState | None) -> str | Non
 		return "draft_discarded"
 	if status != EXECUTED or draft is None:
 		return "not_executed"
-	if not draft.exists:
+	if not draft.same_document:
 		return "gone"
 	if draft.docstatus != 0:
 		return "not_draft"
@@ -159,6 +173,89 @@ def draft_refusal(status: str, user: str, draft: DraftState | None) -> str | Non
 	if not draft.may_delete:
 		return "no_permission"
 	return None
+
+
+# What discard_draft answers for each refusal (docs/contracts.md section 5.1).
+DRAFT_REFUSAL_CODES: Final = {
+	"not_executed": "not_executed",
+	"gone": "gone",
+	"not_draft": "not_draft",
+	"not_owner": "not_draft",
+	"changed": "not_draft",
+	"no_permission": "no_permission",
+}
+
+# Document fields a stale proposal names when they move: (field, words, kind).
+HEADER_CHANGES: Final = (
+	("supplier", "the supplier", "text"),
+	("party_name", "the customer", "text"),
+	("schedule_date", "the required-by date", "date"),
+	("valid_till", "the valid-until date", "date"),
+	("taxes_and_charges", "the tax template", "text"),
+	("set_from_warehouse", "the source warehouse", "text"),
+	("project", "the project", "text"),
+	("exp_end_date", "the due date", "date"),
+)
+# Line fields, per item: (field, words, kind). A description is long, so it is only said to change.
+LINE_CHANGES: Final = (
+	("rate", "rate", "money"),
+	("item_name", "name", "text"),
+	("description", "description", "changed"),
+	("uom", "unit", "text"),
+	("warehouse", "warehouse", "text"),
+	("schedule_date", "required-by date", "date"),
+	("project", "project", "text"),
+)
+
+
+def value_changes(
+	before: Mapping[str, Any],
+	after: Mapping[str, Any],
+	*,
+	date_words: str,
+	money: Any,
+	day: Any,
+) -> list[str]:
+	"""What moved between the values a proposal will save and the values worked out again now, in
+	the words and formats the docket uses: "FAS-M20-60 rate $3.12 is now $3.40", "the order date is
+	now 11 Dec". `money` and `day` format a value; `date_words` names the document's own date."""
+
+	def show(kind: str, value: Any) -> str:
+		if value in (None, ""):
+			return "blank"
+		if kind == "money":
+			return money(value)
+		if kind == "date":
+			return day(value)
+		return str(value)
+
+	changes = []
+	if before.get("transaction_date") != after.get("transaction_date"):
+		changes.append(f"{date_words} is now {show('date', after.get('transaction_date'))}")
+	for key, words, kind in HEADER_CHANGES:
+		if before.get(key) != after.get(key):
+			changes.append(f"{words} {show(kind, before.get(key))} is now {show(kind, after.get(key))}")
+	old_rows = list(before.get("items") or [])
+	new_rows = list(after.get("items") or [])
+	if len(old_rows) != len(new_rows):
+		changes.append("the lines have changed")
+		return changes
+	for was, now in zip(old_rows, new_rows, strict=True):
+		code = now.get("item_code") or was.get("item_code")
+		if was.get("item_code") != now.get("item_code"):
+			changes.append(f"item {was.get('item_code')} is now {now.get('item_code')}")
+			continue
+		for key, words, kind in LINE_CHANGES:
+			if was.get(key) == now.get(key):
+				continue
+			if kind == "changed":
+				changes.append(f"the {words} of {code} has changed")
+			elif key == "schedule_date" and before.get("schedule_date") != after.get("schedule_date"):
+				# Already said once for the whole document.
+				continue
+			else:
+				changes.append(f"{code} {words} {show(kind, was.get(key))} is now {show(kind, now.get(key))}")
+	return changes
 
 
 def same_figures(shown: Any, now: Any, tolerance: float = TOLERANCE) -> bool:

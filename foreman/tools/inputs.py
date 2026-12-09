@@ -371,10 +371,11 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 	ToolDef(
 		name="propose_purchase_order",
 		description=(
-			"Prepare a draft purchase order for the user to sign off. Use it only when the user asks to "
-			"order or buy, or agrees to your offer. Give the supplier (empty for the usual one), items and "
-			"quantities. Leave rates and dates empty unless the user gave them: Foreman looks up price, "
-			"warehouse, date and GST. Nothing is written until the user signs it off."
+			"Prepare a draft purchase order for the user to sign off. Use it when the user asks to order "
+			"or buy, or agrees to your offer, and call it straight away: it finds items, supplier, price, "
+			"warehouse, date and GST itself. Give the supplier (empty for the usual one), items and "
+			"quantities; leave rates and dates empty unless the user gave them. Nothing is written until "
+			"the user signs it off."
 		),
 		input_model=ProposePurchaseOrderInput,
 		activity=N_("Preparing a purchase order"),
@@ -383,10 +384,11 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 	ToolDef(
 		name="propose_quotation",
 		description=(
-			"Prepare a draft quotation for a customer for the user to sign off. Use it only when the user "
-			"asks to quote or price up. Give the customer, items and quantities, delivery true to include "
-			"delivery, and valid_days if they said. Leave rates empty unless the user gave them: Foreman "
-			"uses the selling price list and adds GST. Nothing is written until the user signs it off."
+			"Prepare a draft quotation for a customer for the user to sign off. Use it when the user asks "
+			"to quote or price up, and call it straight away: it finds the customer, items, prices and GST "
+			"itself. Give the customer, items and quantities, delivery true to include delivery, and "
+			"valid_days if they said. Leave rates empty unless the user gave them. Nothing is written until "
+			"the user signs it off."
 		),
 		input_model=ProposeQuotationInput,
 		activity=N_("Preparing a quotation"),
@@ -397,8 +399,9 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		description=(
 			"Prepare a draft material request for the user to sign off: to buy items in (purpose "
 			"purchase) or move them between warehouses (transfer). Use it when the user asks to request "
-			"or raise a material request, for example for what a shortage check found short; use the item "
-			"codes and short quantities from that result. Nothing is written until the user signs it off."
+			"or raise one, and call it straight away: it looks up items and warehouses itself. For a "
+			"shortage check's result, use its item codes and short quantities. Nothing is written until the "
+			"user signs it off."
 		),
 		input_model=ProposeMaterialRequestInput,
 		activity=N_("Preparing a material request"),

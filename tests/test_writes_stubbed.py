@@ -23,6 +23,16 @@ MODULES = (
 	"foreman.access",
 	"foreman.times",
 	"foreman.realtime",
+	"foreman.api",
+	"foreman.context",
+	"foreman.tools.registry",
+	"foreman.tools.manufacturing",
+	"foreman.tools.projects",
+	"foreman.tools.purchasing",
+	"foreman.tools.receivables",
+	"foreman.tools.records",
+	"foreman.tools.reports",
+	"foreman.tools.stock",
 )
 
 
@@ -70,6 +80,7 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
 		fake.cleared += 1
 
 	fake.clear_messages = clear_messages
+	fake.whitelist = lambda **kwargs: lambda function: function
 	fake.PermissionError = type("PermissionError", (Exception,), {})
 	fake.DoesNotExistError = type("DoesNotExistError", (Exception,), {})
 	fake.ValidationError = type("ValidationError", (Exception,), {})
@@ -87,6 +98,10 @@ def stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
 	utils = types.ModuleType("frappe.utils")
 	utils.strip_html = lambda text: text
 	utils.escape_html = lambda text: text.replace("<", "&lt;").replace(">", "&gt;")
+	utils.get_system_timezone = lambda: "Pacific/Auckland"
+	utils.get_datetime = lambda value: datetime.fromisoformat(str(value))
+	utils.add_months = lambda value, months: value
+	utils.today = lambda: "2026-12-10"
 	fake.utils = utils
 	fake.model = model
 	desk = types.ModuleType("frappe.desk")
@@ -269,8 +284,135 @@ def test_a_price_change_since_the_proposal_is_refused_without_writing(
 	)
 	monkeypatch.setitem(module.BUILDERS, "propose_purchase_order", lambda tool_input, context: now)
 	monkeypatch.setattr(module, "write", lambda *args, **kwargs: pytest.fail("wrote a stale proposal"))
-	with pytest.raises(module.Changed, match=r"FAS-M20-60 rate 3.12 is now 3.4"):
+	# Said as the docket shows it.
+	with pytest.raises(module.Changed, match=r"FAS-M20-60 rate \$3\.12 is now \$3\.40\. Nothing was created"):
 		module.execute(row, ctx(), Registry())
+
+
+def test_an_item_renamed_since_the_proposal_is_refused_without_writing(
+	stub: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	module = writes()
+	line = {"item_code": "FAS-M20-60", "item_name": "M20 x 60 bolt", "description": "Bolt", "rate": 3.12}
+	shown = draft(module, values={"doctype": "Purchase Order", "items": [line]})
+	row = stored(module, shown)
+	renamed = draft(
+		module,
+		values={
+			"doctype": "Purchase Order",
+			"items": [{**line, "item_name": "M20 bolt", "description": "New"}],
+		},
+	)
+	monkeypatch.setitem(module.BUILDERS, "propose_purchase_order", lambda tool_input, context: renamed)
+	monkeypatch.setattr(module, "write", lambda *args, **kwargs: pytest.fail("wrote a stale proposal"))
+	with pytest.raises(
+		module.Changed, match="name M20 x 60 bolt is now M20 bolt; the description of FAS-M20-60"
+	):
+		module.execute(row, ctx(), Registry())
+
+
+def test_losing_permission_before_sign_off_is_said_as_a_permission_problem(
+	stub: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	module = writes()
+	shown = draft(module)
+	row = stored(module, shown)
+
+	def refuse(tool_input: Any, context: Any) -> Any:
+		raise module.no_create_permission("purchase orders")
+
+	monkeypatch.setitem(module.BUILDERS, "propose_purchase_order", refuse)
+	with pytest.raises(module.Denied, match=r"No permission to create purchase orders. Nothing was created."):
+		module.execute(row, ctx(), Registry())
+
+
+def test_a_refusal_of_a_linked_record_names_the_record(
+	stub: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	module = writes()
+	stub.permitted = {"Item", "Purchase Order"}
+	shown = draft(module, links=[("Item", "FAS-M20-60"), ("Supplier", "Pacific Fasteners Ltd")])
+	found = module.access_problem(shown)
+	assert found == ("Supplier", "Pacific Fasteners Ltd")
+	error = module.no_access(*found, "purchase order")
+	assert error.summary == "You don't have access to Pacific Fasteners Ltd"
+
+
+def test_an_erpnext_message_gets_its_full_stop(stub: types.ModuleType) -> None:
+	sentence = writes().sentence
+	assert sentence("Item FAS-M20-60 is disabled") == "Item FAS-M20-60 is disabled."
+	assert sentence("Done.") == "Done."
+	assert sentence("") == ""
+
+
+class LockingDb(FakeDb):
+	"""Rows as two transactions see them: `snapshot` is this transaction's earlier consistent read,
+	`latest` what another transaction has since committed. Only a locking read sees `latest`."""
+
+	def __init__(self, snapshot: dict[str, Any], latest: dict[str, Any]) -> None:
+		super().__init__()
+		self.snapshot = snapshot
+		self.latest = latest
+		self.writes: list[dict[str, Any]] = []
+
+	def get_value(self, doctype: str, name: str, fields: Any = None, **kwargs: Any) -> Any:
+		row = self.latest if kwargs.get("for_update") else self.snapshot
+		if fields == "*" or isinstance(fields, list):
+			return SimpleNamespace(**row) if kwargs.get("as_dict") else row
+		return row[fields]
+
+	def set_value(self, doctype: str, name: str, field: Any, value: Any = None) -> None:
+		self.writes.append(field if isinstance(field, dict) else {field: value})
+
+	def commit(self) -> None:
+		self.calls.append(("commit", None))
+
+
+class Row(SimpleNamespace):
+	def update(self, values: Any) -> None:
+		self.__dict__.update(vars(values) if isinstance(values, SimpleNamespace) else values)
+
+
+def test_the_expiry_sweep_never_marks_a_signed_off_proposal_expired(stub: types.ModuleType) -> None:
+	# The sweep read the action as pending and past its time; meanwhile it was signed off.
+	pending = {
+		"name": "act_1",
+		"status": "Pending",
+		"expires_at": "2020-01-01 00:00:00",
+		"reported_in_turn": None,
+		"kind": "Create",
+		"reference_doctype": "Purchase Order",
+		"result_doctype": None,
+		"result_name": None,
+		"error": None,
+	}
+	signed = {**pending, "status": "Executed", "result_doctype": "Purchase Order", "result_name": "PO-1"}
+	stub.db = LockingDb(pending, signed)
+	stub.get_all = lambda doctype, **kwargs: [] if doctype == "Foreman Chat Turn" else [Row(**pending)]
+	stub.get_meta = lambda doctype: SimpleNamespace(is_submittable=True)
+	store = importlib.import_module("foreman.store")
+	outcomes = store.FrappeStore(live=None).take_action_outcomes("ses_1", "turn_2")
+	assert {"status": "Expired"} not in stub.db.writes
+	assert [outcome.status for outcome in outcomes] == ["executed"]
+	assert "PO-1" in outcomes[0].description
+
+
+def test_a_second_sign_off_answers_from_the_locked_row_not_a_stale_read(
+	stub: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	# The first sign-off committed while this request waited for the lock; its earlier consistent
+	# read still says pending. The answer must be the draft that exists, and nothing written twice.
+	pending = {"name": "act_1", "user": "priya@example.com", "status": "Pending", "expires_at": None}
+	signed = {**pending, "status": "Executed", "result_name": "PO-1"}
+	stub.db = LockingDb(pending, signed)
+	stub.get_doc = lambda *args, **kwargs: pytest.fail("read the action without its lock")
+	api = importlib.import_module("foreman.api")
+	monkeypatch.setattr(api, "_require_foreman_user", lambda: None)
+	monkeypatch.setattr(api, "action_dict", lambda row: {"status": row.status, "name": row.result_name})
+	monkeypatch.setattr(api.writes, "execute", lambda *args: pytest.fail("wrote a second draft"))
+	answer = api.confirm_action(action="act_1")
+	assert answer == {"ok": True, "action": {"status": "Executed", "name": "PO-1"}}
+	assert stub.db.writes == []
 
 
 def test_different_totals_after_the_insert_are_rolled_back(
