@@ -1,3 +1,4 @@
+import calendar
 from datetime import date, timedelta
 
 import pytest
@@ -22,9 +23,12 @@ def plans() -> list[P.Plan]:
 
 
 def test_dates_are_working_days() -> None:
-	assert P.on(date(2026, 12, 12), 0) == date(2026, 12, 11)  # Saturday back to Friday
+	# A Saturday today goes back to Thursday or Friday.
+	assert P.on(date(2026, 12, 12), 0) in (date(2026, 12, 10), date(2026, 12, 11))
 	assert P.on(date(2026, 12, 10), 3) == date(2026, 12, 7)  # a Monday stays
-	assert P.on(date(2026, 12, 10), 4) == date(2026, 12, 4)  # a Sunday back to Friday
+	assert P.on(date(2026, 12, 10), 4) == date(2026, 12, 7)  # a past Sunday forward to Monday
+	# A Sunday whose Monday is still to come goes back to Thursday or Friday.
+	assert P.on(date(2026, 12, 13), 0) in (date(2026, 12, 10), date(2026, 12, 11))
 	assert P.on(date(2026, 12, 10), -2) == date(2026, 12, 14)  # a future Saturday forward to Monday
 
 
@@ -43,9 +47,12 @@ def test_documents_are_in_date_order_within_the_history(plans) -> None:
 	for plan in plans:
 		days = [event.day for event in plan.events]
 		assert days == sorted(days)
-		assert days[0] >= plan.today - timedelta(days=HISTORY_DAYS)
+		# The opening bank balance goes on the opening stock's day, the day before the history.
+		assert plan.events[0].key == "JE-OPENING-BANK"
+		assert days[0] == plan.today - timedelta(days=HISTORY_DAYS + 1)
+		assert days[1] >= plan.today - timedelta(days=HISTORY_DAYS)
 		assert days[-1] <= plan.today
-		assert all(day.weekday() < 5 for day in days)
+		assert all(day.weekday() < 5 for day in days[1:])
 
 
 def test_every_reference_points_to_an_earlier_document(plan) -> None:
@@ -65,6 +72,8 @@ def test_every_party_item_and_project_is_a_master(plan) -> None:
 	codes = set(items.ITEMS_BY_CODE)
 	names = set(projects.PROJECTS_BY_NAME)
 	for event in plan.events:
+		if isinstance(event, P.Journal):
+			continue
 		if customer := getattr(event, "customer", None):
 			assert customer in customers
 		if supplier := getattr(event, "supplier", None):
@@ -110,9 +119,8 @@ def test_overdue_invoices_land_in_more_than_one_ageing_bucket(plan) -> None:
 
 
 def test_bolts_end_below_their_reorder_level_through_use(plans) -> None:
-	level = history.M20
 	for plan in plans:
-		on_hand = plan.store_stock(level)
+		on_hand = plan.store_stock(history.M20)
 		assert 250 <= on_hand <= 350, (plan.today, on_hand)
 		assert on_hand < 500
 
@@ -146,8 +154,16 @@ def test_the_latest_m20_order_is_at_a_higher_price(plan) -> None:
 
 
 def test_three_or_four_purchase_orders_are_due_this_week_and_not_received(plans) -> None:
+	open_keys = {purchase.key for purchase in history.PURCHASES if purchase.due_this_week}
 	for plan in plans:
-		assert 3 <= len(plan.open_orders_due_this_week()) <= 4, plan.today
+		due = plan.open_orders_due_this_week()
+		assert {order.key for order in due} == open_keys, plan.today
+		assert 3 <= len(due) <= 4
+		for order in due:
+			# After today, and within today and the next seven days, whatever day the seed runs.
+			assert plan.today < order.schedule_date <= plan.today + timedelta(days=7), plan.today
+			assert order.schedule_date.weekday() < 5
+		assert 2 <= len({order.schedule_date for order in due}) <= 3
 
 
 def test_310ub40_stays_in_two_warehouses(plans) -> None:
@@ -191,3 +207,77 @@ def test_late_payment_is_capped_so_old_invoices_are_paid() -> None:
 	for job in history.JOBS:
 		for entry in job.deliveries + job.claims:
 			assert entry.pay is None or entry.pay <= P.LATEST_PAYMENT
+
+
+def test_the_business_makes_a_fabricators_margin(plans) -> None:
+	for plan in plans:
+		assert 0.30 <= plan.gross_margin <= 0.50, plan.today
+		# Single digits to low teens after wages and overheads.
+		assert 0.04 <= plan.net_margin <= 0.13, (plan.today, plan.net_margin)
+
+
+def test_payroll_covers_the_workshop_and_site_hours_every_month(plans) -> None:
+	for plan in plans:
+		assert plan.wages
+		for month, needed in plan.workshop_and_labour.items():
+			assert plan.wages[month] >= needed, (plan.today, month)
+
+
+def test_the_bank_is_never_overdrawn(plans) -> None:
+	for plan in plans:
+		assert plan.bank[0][1] > 0
+		assert min(balance for _, balance in plan.bank) > 0, plan.today
+
+
+def test_gst_is_paid_for_each_completed_period(plans) -> None:
+	for plan in plans:
+		returns = plan.of(P.GstReturn)
+		for gst_return in returns:
+			assert gst_return.period_end.month % 2 == 1
+			assert gst_return.period_end < gst_return.day <= plan.today
+		ends = [gst_return.period_end for gst_return in returns]
+		assert ends == sorted(set(ends))
+		# Every period that ended in the history and is due by today has a return.
+		period_ends = [
+			date(year, month, calendar.monthrange(year, month)[1])
+			for year in (2026, 2027, 2028)
+			for month in (1, 3, 5, 7, 9, 11)
+		]
+		due = [
+			end
+			for end in period_ends
+			if plan.today - timedelta(days=HISTORY_DAYS) <= end and P.gst_payment_day(end) <= plan.today
+		]
+		assert ends == due
+
+
+def test_no_weekday_holds_much_more_than_a_third_of_any_document(plans) -> None:
+	kinds = (P.Quotation, P.SalesOrder, P.DeliveryNote, P.SalesInvoice, P.PurchaseOrder, P.PurchaseInvoice)
+	for plan in plans:
+		for kind in kinds:
+			days = [event.day.weekday() for event in plan.of(kind)]
+			busiest = max(days.count(weekday) for weekday in range(5))
+			assert busiest / len(days) <= 0.4, (plan.today, kind.__name__)
+
+
+def test_erection_takes_one_to_three_weeks() -> None:
+	for project in projects.PROJECTS:
+		erection = next(task for task in project.tasks if task.subject == "Erection")
+		assert 7 <= erection.start - erection.end <= 21, project.name
+
+
+def test_timesheets_vary_by_day_and_read_as_a_description(plan) -> None:
+	timesheets = plan.of(P.Timesheet)
+	hours = {hours for timesheet in timesheets for _, hours in timesheet.logs}
+	assert len(hours) > 3
+	for timesheet in timesheets:
+		assert timesheet.project in timesheet.note
+		assert "TS-" not in timesheet.note
+		assert all(6 <= hours / 2 <= 8.5 or 6 <= hours <= 8.5 for _, hours in timesheet.logs)
+
+
+def test_the_held_coastal_invoice_says_why(plan) -> None:
+	held = next(invoice for invoice in plan.invoices if invoice.key == "SI-COASTAL-DC-D2")
+	assert held.paid_on is None
+	assert "defects" in held.remarks
+	assert "holding payment" in projects.PROJECTS_BY_NAME[projects.COASTAL].notes

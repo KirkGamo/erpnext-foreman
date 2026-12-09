@@ -14,8 +14,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 
+from foreman.demo.data import company as company_data
 from foreman.demo.data import history as data
 from foreman.demo.data import items as item_data
+from foreman.demo.data import ledger as ledger_data
 from foreman.demo.data import manufacturing as mfg_data
 from foreman.demo.data import parties as party_data
 from foreman.demo.data import projects as project_data
@@ -28,6 +30,7 @@ FINISHED_GOODS = "Finished Goods"
 # A payment is never later than this after the due date, so anything more overdue is unpaid on purpose.
 LATEST_PAYMENT = 30
 OVERDUE_DAYS = 30
+GST_RATE = company_data.GST_RATE / 100
 
 ITEMS = item_data.ITEMS_BY_CODE
 BOMS = {bom.item: bom for bom in mfg_data.BOMS}
@@ -47,20 +50,51 @@ class PlanError(Exception):
 
 
 def on(today: date, days_ago: int) -> date:
-	"""The working day `days_ago` before today: a weekend in the past moves back to Friday, one in
-	the future forward to Monday."""
+	"""The working day `days_ago` before today.
+
+	A past Sunday moves forward to Monday when that is not after today. Any other past weekend day
+	moves back to Thursday or Friday, chosen from the date, so documents do not pile up on Fridays.
+	A future weekend day moves forward to Monday."""
 	day = today - timedelta(days=days_ago)
 	if day.weekday() < 5:
 		return day
-	if day <= today:
-		return day - timedelta(days=day.weekday() - 4)
-	return day + timedelta(days=7 - day.weekday())
+	monday = day + timedelta(days=7 - day.weekday())
+	if day > today or (day.weekday() == 6 and monday <= today):
+		return monday
+	return weekday_before(day)
 
 
 def next_workday(day: date) -> date:
 	while day.weekday() >= 5:
 		day += DAY
 	return day
+
+
+def weekday_before(day: date) -> date:
+	"""`day`, or for a weekend day the Thursday or Friday before it, chosen from the date."""
+	if day.weekday() < 5:
+		return day
+	friday = day - timedelta(days=day.weekday() - 4)
+	return friday - DAY if stable_hash(day.isoformat()) % 2 else friday
+
+
+def workdays_before(day: date, count: int) -> date:
+	"""The working day `count` working days before `day`."""
+	while count > 0:
+		day -= DAY
+		if day.weekday() < 5:
+			count -= 1
+	return day
+
+
+def workdays_after(day: date, count: int) -> list[date]:
+	"""The next `count` working days after `day`."""
+	days = []
+	while len(days) < count:
+		day += DAY
+		if day.weekday() < 5:
+			days.append(day)
+	return days
 
 
 def due_date(invoice_day: date, terms_name: str) -> date:
@@ -72,6 +106,39 @@ def due_date(invoice_day: date, terms_name: str) -> date:
 		last = invoice_day.replace(day=calendar.monthrange(invoice_day.year, invoice_day.month)[1])
 		return last + timedelta(days=terms.credit_days)
 	raise ValueError(f"unknown due date basis {terms.due_date_based_on!r}")
+
+
+def month_of(day: date) -> tuple[int, int]:
+	return (day.year, day.month)
+
+
+def workdays_between(first: date, last: date) -> int:
+	return sum(
+		1 for offset in range((last - first).days + 1) if (first + timedelta(days=offset)).weekday() < 5
+	)
+
+
+def day_hours(key: str, day: date) -> float:
+	"""Hours one person or crew books on a day: 6 to 8.5, varying from day to day."""
+	return 6.0 + 0.5 * (stable_hash(f"{key}/{day.isoformat()}") % 6)
+
+
+def last_workday_on_or_before(day: date) -> date:
+	while day.weekday() >= 5:
+		day -= DAY
+	return day
+
+
+def gst_payment_day(period_end: date) -> date:
+	"""When the GST return for a period ending on `period_end` is paid."""
+	following = period_end + DAY
+	if period_end.month == 11:
+		day = date(period_end.year + 1, 1, 15)
+	elif period_end.month == 3:
+		day = date(period_end.year, 5, 7)
+	else:
+		day = following.replace(day=28)
+	return last_workday_on_or_before(day)
 
 
 def week_days(today: date) -> list[date]:
@@ -159,12 +226,16 @@ class SalesInvoice(Event):
 	lines: tuple[tuple[str, float], ...]
 	due: date
 	paid_on: date | None
+	# Net of GST, and with GST.
+	net: float
 	amount: float
+	remarks: str = ""
 
 
 @dataclass(frozen=True)
 class PaymentReceived(Event):
 	invoice: str
+	amount: float
 
 
 @dataclass(frozen=True)
@@ -191,11 +262,14 @@ class PurchaseInvoice(Event):
 	supplier: str
 	bill_no: str
 	due: date
+	net: float
+	amount: float
 
 
 @dataclass(frozen=True)
 class PaymentMade(Event):
 	invoice: str
+	amount: float
 
 
 @dataclass(frozen=True)
@@ -212,6 +286,7 @@ class Timesheet(Event):
 	task: str
 	activity: str
 	logs: tuple[tuple[date, float], ...]
+	note: str
 
 
 @dataclass(frozen=True)
@@ -219,6 +294,30 @@ class PriceChange(Event):
 	item: str
 	supplier: str
 	rate: float
+
+
+@dataclass(frozen=True)
+class Journal(Event):
+	"""A journal against the bank: each line is (account name, cost centre, debit). The bank takes
+	the balance, so expenses paid are positive lines and money put in is a negative one."""
+
+	title: str
+	reference: str
+	lines: tuple[tuple[str, str | None, float], ...]
+	opening: bool = False
+
+	@property
+	def bank_change(self) -> float:
+		return -round(sum(amount for _, _, amount in self.lines), 2)
+
+
+@dataclass(frozen=True)
+class GstReturn(Event):
+	"""Pay Inland Revenue the GST for a two-month period: clear what is owed and claimable at
+	`period_end` against the bank. `estimate` is the plan's figure; the posting takes the ledger's."""
+
+	period_end: date
+	estimate: float
 
 
 # Same-day documents are posted in this order, so goods arrive before they are used and an
@@ -240,6 +339,8 @@ KIND_ORDER = (
 	Timesheet,
 	PaymentReceived,
 	PaymentMade,
+	Journal,
+	GstReturn,
 )
 
 
@@ -357,6 +458,21 @@ class Plan:
 	# Project: (cost to date, percent complete).
 	project_costs: dict[str, tuple[float, float]]
 	invoices: list[SalesInvoice] = field(default_factory=list)
+	# The bank balance after each day's documents, from the opening balance on.
+	bank: list[tuple[date, float]] = field(default_factory=list)
+	# Profit and loss lines over the history, as the plan estimates them.
+	profit: dict[str, float] = field(default_factory=dict)
+	# By month: the payroll paid, and the workshop time and timesheet labour it has to cover.
+	wages: dict[tuple[int, int], float] = field(default_factory=dict)
+	workshop_and_labour: dict[tuple[int, int], float] = field(default_factory=dict)
+
+	@property
+	def net_margin(self) -> float:
+		return self.profit["Net profit"] / self.profit["Income"]
+
+	@property
+	def gross_margin(self) -> float:
+		return self.profit["Gross profit"] / self.profit["Income"]
 
 	def of(self, kind: type) -> list:
 		return [event for event in self.events if isinstance(event, kind)]
@@ -381,14 +497,14 @@ class Plan:
 		}
 
 	def open_orders_due_this_week(self) -> list[PurchaseOrder]:
+		"""Stock orders not yet received that are due from today through the next seven days."""
 		received = {event.order for event in self.of(PurchaseReceipt)}
-		week = week_days(self.today)
 		return [
 			order
 			for order in self.of(PurchaseOrder)
 			if order.key not in received
 			and any(ITEMS[line.item].is_stock_item for line in order.lines)
-			and week[0] <= order.schedule_date <= week[0] + timedelta(days=6)
+			and self.today <= order.schedule_date <= self.today + timedelta(days=7)
 		]
 
 
@@ -402,6 +518,14 @@ class Planner:
 		self.costs: dict[str, float] = defaultdict(float)
 		self.workshop = Workshop()
 		self.builds: list[tuple[str, str, str | None, data.Build]] = []
+		# Profit and loss, as the ledger will book it: income and cost of sales by line, and by month
+		# the workshop time absorbed into stock and the labour booked on timesheets.
+		self.pnl: dict[str, float] = defaultdict(float)
+		self.absorbed: dict[tuple[int, int], float] = defaultdict(float)
+		self.labour: dict[tuple[int, int], float] = defaultdict(float)
+		# Tax on each invoice, by posting date: positive owed, negative claimable.
+		self.gst: list[tuple[date, float]] = []
+		self.wages: dict[tuple[int, int], float] = {}
 
 	def day(self, days_ago: int) -> date:
 		return on(self.today, days_ago)
@@ -461,10 +585,17 @@ class Planner:
 			)
 			for code, qty in delivery.lines:
 				item = ITEMS[code]
+				if not item.is_stock_item:
+					continue
 				source = FINISHED_GOODS if code in BOMS else item.warehouse
 				self.move(note, code, source, -qty)
 				if job.project:
-					self.costs[job.project] += qty * unit_cost(code) if item.is_stock_item else 0
+					self.costs[job.project] += qty * unit_cost(code)
+				if code in BOMS:
+					self.pnl["Materials delivered"] += qty * material_cost(code)
+					self.pnl["Workshop time delivered"] += qty * operating_cost(code)
+				else:
+					self.pnl["Materials delivered"] += qty * item.buying_rate
 			self.add_invoice(
 				f"SI-{job.key}-D{number}",
 				note.key,
@@ -473,6 +604,7 @@ class Planner:
 				delivery.day,
 				delivery.lines,
 				delivery.pay,
+				delivery.remarks,
 			)
 		for number, claim in enumerate(job.claims, start=1):
 			self.add_invoice(
@@ -508,11 +640,12 @@ class Planner:
 		if build.finish is None:
 			return
 		made = self.add(Manufacture(self.day(build.finish), f"{key}/manufacture", key))
+		self.absorbed[month_of(made.day)] += build.qty * operating_cost(build.item)
 		for code, qty in BOMS[build.item].components:
 			self.move(made, code, WIP, -qty * build.qty)
 		self.move(made, build.item, FINISHED_GOODS, build.qty)
 
-	def add_invoice(self, key, source, order_key, job, days_ago, lines, pay) -> None:
+	def add_invoice(self, key, source, order_key, job, days_ago, lines, pay, remarks="") -> None:
 		day = self.day(days_ago)
 		due = due_date(day, CUSTOMERS[job.customer].payment_terms)
 		paid_on = None
@@ -522,14 +655,28 @@ class Planner:
 			paid_on = next_workday(max(due + timedelta(days=pay), day))
 			if paid_on > self.today:
 				paid_on = None
-		amount = money(sum(qty * ITEMS[code].selling_rate for code, qty in lines) * 1.15)
+		net = money(sum(qty * ITEMS[code].selling_rate for code, qty in lines))
+		amount = money(net * (1 + GST_RATE))
 		invoice = SalesInvoice(
-			day, key, source, order_key, job.customer, job.project, tuple(lines), due, paid_on, amount
+			day,
+			key,
+			source,
+			order_key,
+			job.customer,
+			job.project,
+			tuple(lines),
+			due,
+			paid_on,
+			net,
+			amount,
+			remarks,
 		)
 		self.add(invoice)
 		self.invoices.append(invoice)
+		self.pnl["Income"] += net
+		self.gst.append((day, amount - net))
 		if paid_on:
-			self.add(PaymentReceived(paid_on, f"PE-{key}", key))
+			self.add(PaymentReceived(paid_on, f"PE-{key}", key, amount))
 
 	def add_quotes(self) -> None:
 		for quote in data.QUOTES:
@@ -570,6 +717,7 @@ class Planner:
 				else:
 					self.move(event, code, store, -qty)
 					self.costs[move.project] += qty * self.rate_on(code, event.day)
+					self.pnl["Materials used on site"] += qty * self.rate_on(code, event.day)
 
 	def rate_on(self, item: str, day: date) -> float:
 		if item == data.M20:
@@ -585,32 +733,38 @@ class Planner:
 			last = min(self.today - timedelta(days=labour.end), self.today - DAY)
 			while day <= last:
 				if day.weekday() < 5:
-					weeks[day.isocalendar()[:2]].append((day, labour.hours_per_day))
+					hours = labour.crews * day_hours(f"{labour.project}/{labour.task}", day)
+					weeks[day.isocalendar()[:2]].append((day, hours))
 				day += DAY
 			for (year, week), logs in sorted(weeks.items()):
+				week_end = logs[-1][0]
 				self.add(
 					Timesheet(
-						logs[-1][0],
-						f"TS-{labour.project}-{labour.task}-{year}-{week:02d}",
+						week_end,
+						f"TS-{labour.project}-{labour.task}-{labour.start}-{year}-{week:02d}",
 						labour.project,
 						labour.task,
 						labour.activity,
 						tuple(logs),
+						f"{labour.activity}, {labour.project}: week ending {week_end:%d %B %Y}",
 					)
 				)
 				self.costs[labour.project] += sum(hours for _, hours in logs) * rates[labour.activity]
+				for log_day, hours in logs:
+					self.labour[month_of(log_day)] += hours * rates[labour.activity]
 
 	# Purchases
 
 	def add_purchases(self) -> None:
-		week = [day for day in week_days(self.today) if day >= self.today] or week_days(self.today)[-1:]
+		# Due over the next three working days, so "this week" holds them whatever day the seed runs.
+		upcoming = workdays_after(self.today, 3)
 		open_orders = [purchase for purchase in data.PURCHASES if purchase.due_this_week]
 		for purchase in data.PURCHASES:
 			ordered = self.day(purchase.ordered)
 			# A service is received (signed off) when it is billed, so its order closes.
 			received = purchase.received if purchase.received is not None else purchase.invoiced
 			if purchase.due_this_week:
-				schedule = week[open_orders.index(purchase) % len(week)]
+				schedule = upcoming[open_orders.index(purchase) % len(upcoming)]
 				ordered = min(ordered, schedule)
 			elif received is not None:
 				schedule = self.day(received)
@@ -642,18 +796,26 @@ class Planner:
 				source = receipt.key
 			if purchase.invoiced is not None:
 				invoice_day = max(self.day(purchase.invoiced), self.day(received))
-				self.add_purchase_invoice(purchase.key, source, purchase.supplier, invoice_day)
+				self.add_purchase_invoice(purchase.key, source, purchase.supplier, invoice_day, lines)
 				if purchase.project and not any(ITEMS[line.item].is_stock_item for line in lines):
 					self.costs[purchase.project] += sum(line.qty * line.rate for line in lines)
 
-	def add_purchase_invoice(self, order_key: str, source: str, supplier: str, day: date) -> None:
+	def add_purchase_invoice(
+		self, order_key: str, source: str, supplier: str, day: date, lines: tuple[Line, ...]
+	) -> None:
 		due = due_date(day, SUPPLIERS[supplier].payment_terms)
 		key = f"PI-{order_key}"
 		bill_no = f"{supplier.split()[0][:4].upper()}-{stable_hash(order_key) % 90000 + 10000}"
-		self.add(PurchaseInvoice(day, key, source, order_key, supplier, bill_no, due))
+		net = money(sum(line.qty * line.rate for line in lines))
+		amount = money(net * (1 + GST_RATE))
+		self.add(PurchaseInvoice(day, key, source, order_key, supplier, bill_no, due, net, amount))
+		self.gst.append((day, -(amount - net)))
+		self.pnl["Services bought"] += money(
+			sum(line.qty * line.rate for line in lines if not ITEMS[line.item].is_stock_item)
+		)
 		paid_on = next_workday(due)
 		if paid_on <= self.today:
-			self.add(PaymentMade(paid_on, f"PAY-{order_key}", key))
+			self.add(PaymentMade(paid_on, f"PAY-{order_key}", key, amount))
 
 	def replenish(self) -> None:
 		"""Buy every bought stock item just before the store would fall below its floor."""
@@ -675,8 +837,10 @@ class Planner:
 					lot = lot_size(code)
 					qty = math.ceil((top - after) / lot) * lot
 					receive = self.receipt_day(move.day, item.lead_time_days)
-					ordered = max(receive - timedelta(days=item.lead_time_days), self.start)
-					ordered = ordered - timedelta(days=max(ordered.weekday() - 4, 0))
+					# Buyers order up to three working days before the lead time strictly needs.
+					spare = stable_hash(f"{MAIN_SUPPLIER[code]}/{receive.isoformat()}") % 4
+					lead = math.ceil(item.lead_time_days * 5 / 7) + spare
+					ordered = max(workdays_before(receive, lead), next_workday(self.start))
 					receipts[(MAIN_SUPPLIER[code], ordered, receive)].append((code, qty))
 					after += qty
 				stock = after
@@ -687,9 +851,10 @@ class Planner:
 			receipt = self.add(PurchaseReceipt(receive, f"PR-{key}", key))
 			for line in order_lines:
 				self.move(receipt, line.item, ITEMS[line.item].warehouse, line.qty)
-			billed = next_workday(receive + timedelta(days=4))
+			# The supplier's bill arrives two to four working days after the goods.
+			billed = workdays_after(receive, 2 + stable_hash(key) % 3)[-1]
 			if billed <= self.today:
-				self.add_purchase_invoice(key, receipt.key, supplier, billed)
+				self.add_purchase_invoice(key, receipt.key, supplier, billed, order_lines)
 
 	def receipt_day(self, needed: date, lead: int) -> date:
 		"""The working day before the stock is needed, or the day itself if that is too early."""
@@ -719,12 +884,132 @@ class Planner:
 				)
 		return {key: round(qty, 3) for key, qty in stock.items() if abs(qty) > 1e-9}
 
+	# Running costs, tax and the bank
+
+	def add_running_costs(self) -> None:
+		"""Pay each month's wages and overheads at its last working day, and the current month's to
+		date on the last working day so far."""
+		month = month_of(self.start)
+		while month <= month_of(self.today):
+			first = date(month[0], month[1], 1)
+			last = first.replace(day=calendar.monthrange(*month)[1])
+			period_start, period_end = max(first, self.start), min(last, self.today)
+			posted = last_workday_on_or_before(period_end)
+			if posted >= period_start:
+				share = workdays_between(period_start, period_end) / workdays_between(first, last)
+				self.add_month(month, posted, share, complete=period_end == last)
+			month = month_of(last + DAY)
+
+	def add_month(self, month: tuple[int, int], posted: date, share: float, *, complete: bool) -> None:
+		required = (self.absorbed[month] + self.labour[month]) * ledger_data.WAGE_COVER
+		wages = math.ceil(max(ledger_data.BASE_MONTHLY_WAGES * share, required) / 100) * 100
+		period = f"{posted:%B %Y}" if complete else f"to {posted:%d %B %Y}"
+		lines = [
+			(ledger_data.WAGES_ACCOUNT, centre, money(wages * part))
+			for centre, part in ledger_data.WAGE_SPLIT
+		]
+		lines += [
+			(account, centre, money(wages * part)) for account, centre, part in ledger_data.PAYROLL_COSTS
+		]
+		key = f"{month[0]}-{month[1]:02d}"
+		self.add(
+			Journal(
+				posted, f"JE-WAGES-{key}", f"Wages and salaries, {period}", f"PAYROLL-{key}", tuple(lines)
+			)
+		)
+		self.pnl["Wages and payroll costs"] += sum(amount for _, _, amount in lines)
+		self.wages[month] = wages
+		overheads = tuple(
+			(account, centre, money(amount * share)) for account, centre, amount in ledger_data.OVERHEADS
+		)
+		self.add(
+			Journal(posted, f"JE-OVERHEADS-{key}", f"Overheads, {period}", f"OVERHEADS-{key}", overheads)
+		)
+		self.pnl["Overheads"] += sum(amount for _, _, amount in overheads)
+
+	def add_gst_returns(self) -> None:
+		ends = []
+		for year in (self.start.year - 1, self.start.year, self.today.year):
+			for month in ledger_data.GST_PERIOD_END_MONTHS:
+				end = date(year, month, calendar.monthrange(year, month)[1])
+				if end >= self.start and end not in ends:
+					ends.append(end)
+		cleared = self.start - DAY
+		for end in sorted(ends):
+			paid = gst_payment_day(end)
+			if paid > self.today:
+				break
+			estimate = money(sum(amount for day, amount in self.gst if cleared < day <= end))
+			self.add(GstReturn(paid, f"GST-{end:%Y-%m}", end, estimate))
+			cleared = end
+
+	def bank_series(self, events: list[Event]) -> list[tuple[date, float]]:
+		balance = 0.0
+		series: list[tuple[date, float]] = []
+		for event in events:
+			balance += bank_change(event)
+			if series and series[-1][0] == event.day:
+				series[-1] = (event.day, round(balance, 2))
+			else:
+				series.append((event.day, round(balance, 2)))
+		return series
+
+	def add_opening_bank(self) -> None:
+		"""Open the bank with enough that it never goes overdrawn, against opening balances."""
+		low = min((balance for _, balance in self.bank_series(sorted(self.events, key=sort_key))), default=0)
+		opening = max(
+			ledger_data.MINIMUM_OPENING_BANK,
+			math.ceil((ledger_data.BANK_CUSHION - low) / 10000) * 10000,
+		)
+		self.add(
+			Journal(
+				self.start - DAY,
+				"JE-OPENING-BANK",
+				"Opening bank balance",
+				"OPENING",
+				((company_data.OPENING_ACCOUNT, None, -opening),),
+				opening=True,
+			)
+		)
+
+	def profit_and_loss(self) -> dict[str, float]:
+		lines = dict(self.pnl)
+		cost_of_sales = sum(
+			lines.get(name, 0.0)
+			for name in (
+				"Materials delivered",
+				"Workshop time delivered",
+				"Materials used on site",
+				"Services bought",
+			)
+		)
+		absorbed = sum(self.absorbed.values())
+		lines["Workshop time absorbed into stock"] = -absorbed
+		lines["Cost of sales"] = cost_of_sales
+		lines["Gross profit"] = lines["Income"] - cost_of_sales
+		expenses = lines["Wages and payroll costs"] + lines["Overheads"] - absorbed
+		lines["Net profit"] = lines["Gross profit"] - expenses
+		return {name: round(amount, 2) for name, amount in lines.items()}
+
 	def project_costs(self) -> dict[str, tuple[float, float]]:
 		result = {}
 		for project in project_data.PROJECTS:
 			percent = percent_complete(project)
 			result[project.name] = (round(self.costs[project.name], 2), percent)
 		return result
+
+
+def bank_change(event: Event) -> float:
+	"""How much a document moves the bank balance."""
+	if isinstance(event, PaymentReceived):
+		return event.amount
+	if isinstance(event, PaymentMade):
+		return -event.amount
+	if isinstance(event, Journal):
+		return event.bank_change
+	if isinstance(event, GstReturn):
+		return -event.estimate
+	return 0.0
 
 
 def percent_complete(project: project_data.Project) -> float:
@@ -744,10 +1029,26 @@ def build_plan(today: date) -> Plan:
 	planner.add_purchases()
 	planner.replenish()
 	stock = planner.simulate()
+	planner.add_running_costs()
+	planner.add_gst_returns()
+	planner.add_opening_bank()
 	events = sorted(planner.events, key=sort_key)
-	if events and events[0].day < planner.start:
+	# Only the opening balance may come before the history, on the day opening stock is posted.
+	if events and events[0].day < planner.start - DAY:
 		raise PlanError(f"{events[0].key} is dated {events[0].day}, before the history starts")
 	if events and events[-1].day > today:
 		late = [event.key for event in events if event.day > today]
 		raise PlanError(f"documents dated after today: {late[:5]}")
-	return Plan(today, events, stock, planner.project_costs(), planner.invoices)
+	return Plan(
+		today,
+		events,
+		stock,
+		planner.project_costs(),
+		planner.invoices,
+		bank=planner.bank_series(events),
+		profit=planner.profit_and_loss(),
+		wages=dict(planner.wages),
+		workshop_and_labour={
+			month: planner.absorbed[month] + planner.labour[month] for month in planner.wages
+		},
+	)
