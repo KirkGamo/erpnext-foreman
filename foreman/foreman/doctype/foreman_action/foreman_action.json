@@ -1,0 +1,175 @@
+{
+ "actions": [],
+ "creation": "2026-12-10 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "session",
+  "turn",
+  "call_id",
+  "user",
+  "tool_name",
+  "kind",
+  "reference_doctype",
+  "action_column",
+  "status",
+  "expires_at",
+  "decided_at",
+  "decided_by",
+  "result_doctype",
+  "result_name",
+  "reported_in_turn",
+  "error",
+  "payload_section",
+  "payload",
+  "preview"
+ ],
+ "fields": [
+  {
+   "fieldname": "session",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Session",
+   "options": "Foreman Chat Session",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "turn",
+   "fieldtype": "Link",
+   "label": "Turn",
+   "options": "Foreman Chat Turn",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "call_id",
+   "fieldtype": "Data",
+   "label": "Call ID"
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Proposed to",
+   "options": "User",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "tool_name",
+   "fieldtype": "Data",
+   "label": "Tool"
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Kind",
+   "options": "Create\nUpdate\nSubmit"
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Record type",
+   "options": "DocType"
+  },
+  {
+   "fieldname": "action_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Pending",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Pending\nExecuted\nDiscarded\nExpired\nFailed\nDraft discarded",
+   "search_index": 1
+  },
+  {
+   "fieldname": "expires_at",
+   "fieldtype": "Datetime",
+   "label": "Expires at"
+  },
+  {
+   "fieldname": "decided_at",
+   "fieldtype": "Datetime",
+   "label": "Decided at"
+  },
+  {
+   "fieldname": "decided_by",
+   "fieldtype": "Link",
+   "label": "Decided by",
+   "options": "User"
+  },
+  {
+   "fieldname": "result_doctype",
+   "fieldtype": "Link",
+   "label": "Result record type",
+   "options": "DocType"
+  },
+  {
+   "fieldname": "result_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Result record",
+   "options": "result_doctype"
+  },
+  {
+   "fieldname": "reported_in_turn",
+   "fieldtype": "Link",
+   "label": "Reported in turn",
+   "options": "Foreman Chat Turn"
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Small Text",
+   "label": "Error"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "payload_section",
+   "fieldtype": "Section Break",
+   "label": "Proposal"
+  },
+  {
+   "fieldname": "payload",
+   "fieldtype": "JSON",
+   "label": "Document to write"
+  },
+  {
+   "fieldname": "preview",
+   "fieldtype": "JSON",
+   "label": "Preview"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-10 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Foreman",
+ "name": "Foreman Action",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "export": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Foreman User"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}
