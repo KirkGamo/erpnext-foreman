@@ -105,13 +105,29 @@ def show_date(value: date | datetime | str | None, today: date | None = None) ->
 def show_qty(amount: float | int | None, unit: str | None) -> str:
 	"""A quantity with a short unit: "71.6 m", "174"."""
 	value = qty(amount)
-	word = UNIT_WORDS.get(unit or "", unit or "")
+	word = unit_word(unit)
 	number = f"{value:,}" if isinstance(value, int) else f"{value:,.3f}".rstrip("0").rstrip(".")
 	return f"{number} {word}".strip()
 
 
 def show_days(days: int) -> str:
-	return f"{days} day" if days == 1 else f"{days} days"
+	return plural(days, "day")
+
+
+def plural(count: int, word: str, words: str | None = None) -> str:
+	""" "1 invoice", "3 invoices"."""
+	return f"{count:,} {word if count == 1 else (words or word + 's')}"
+
+
+def unit_word(unit: str | None) -> str:
+	"""The short word an answer uses for a unit: "m", "kg", or nothing for a count."""
+	return UNIT_WORDS.get(unit or "", unit or "")
+
+
+def show_rate(amount: float | int | None, unit: str | None, currency: str = "NZD") -> str:
+	"""A price per stock unit: "$3.12", "$147.46 per m"."""
+	word = unit_word(unit)
+	return show_money(amount, currency) + (f" per {word}" if word else "")
 
 
 def display(columns: list[str], rows: list[list[str]]) -> dict[str, Any]:
@@ -247,6 +263,7 @@ class ProjectFigures:
 	percent_complete: float | int
 	days_late: int
 	over_budget: bool | None
+	over_budget_by: float | int
 	late: bool
 	at_risk: bool
 
@@ -283,9 +300,49 @@ def project_figures(
 		percent_complete=rounded(complete, PERCENT_PLACES),
 		days_late=days_late,
 		over_budget=(cost - estimate > TOLERANCE) if estimate else None,
+		over_budget_by=money(cost - estimate) if estimate and cost - estimate > TOLERANCE else 0,
 		late=days_late > 0,
 		at_risk=bool(is_open and cost_percent is not None and cost_percent - complete > margin),
 	)
+
+
+def project_fact(
+	*,
+	label: str,
+	status: str,
+	figures: ProjectFigures,
+	expected_end: date | datetime | str | None,
+	overdue_tasks: int | None,
+	oldest_task: tuple[str, date | datetime | str] | None,
+	billed: float | None,
+	today: date,
+	currency: str = "NZD",
+) -> str:
+	"""One sentence that says how a project stands, with every figure already written out."""
+	cost = f"cost {show_money(figures.cost, currency)} of {show_money(figures.estimate, currency)}"
+	if figures.cost_percent is not None:
+		cost += f" ({rounded(figures.cost_percent, 0)}%)"
+	parts = [f"{label} is {status.lower()}"]
+	if figures.over_budget:
+		parts.append(f"over budget by {show_money(figures.over_budget_by, currency)}, {cost}")
+	elif figures.over_budget is False:
+		parts.append(f"within budget, {cost}")
+	else:
+		parts.append(f"no estimate, cost {show_money(figures.cost, currency)}")
+	due = show_date(expected_end, today)
+	if figures.late:
+		parts.append(f"{show_days(figures.days_late)} late (due {due})")
+	elif due and status == "Open":
+		parts.append(f"on time (due {due})")
+	parts.append(f"{figures.percent_complete}% complete")
+	if overdue_tasks:
+		task = f"{plural(overdue_tasks, 'overdue task')}"
+		if oldest_task:
+			task += f", oldest {oldest_task[0]} due {show_date(oldest_task[1], today)}"
+		parts.append(task)
+	if billed:
+		parts.append(f"billed {show_money(billed, currency)}")
+	return "; ".join(parts) + "."
 
 
 # Receivables
@@ -295,69 +352,43 @@ def project_figures(
 class Invoice:
 	name: str
 	customer: str
+	customer_name: str
 	due_date: date
 	outstanding: float
 	currency: str
 
 
-def overdue_by_customer(
-	invoices: Iterable[Invoice], today: date, min_days: int, max_rows: int
-) -> dict[str, Any]:
-	"""Invoices at least `min_days` past due, grouped by customer, largest debt first.
+def overdue_by_customer(invoices: Iterable[Invoice], today: date, more_than: int) -> dict[str, Any]:
+	"""Invoices more than `more_than` days past due, grouped by customer ID, largest debt first.
 
-	Each customer keeps their oldest invoices first. At most `max_rows` invoices are listed in all;
-	the totals always cover every invoice.
+	Each customer keeps their oldest invoices first.
 	"""
 	groups: dict[str, list[tuple[Invoice, int]]] = {}
 	for invoice in invoices:
 		late = days_after(today, invoice.due_date) or 0
-		if late >= min_days and invoice.outstanding > TOLERANCE:
+		if late > more_than and invoice.outstanding > TOLERANCE:
 			groups.setdefault(invoice.customer, []).append((invoice, late))
-	currencies = sorted({invoice.currency for rows in groups.values() for invoice, _ in rows})
 	customers = []
 	for customer, rows in groups.items():
 		rows.sort(key=lambda pair: (-pair[1], pair[0].name))
 		customers.append(
 			{
 				"customer": customer,
+				"name": rows[0][0].customer_name or customer,
 				"total": sum(invoice.outstanding for invoice, _ in rows),
 				"oldest_days_overdue": rows[0][1],
-				"rows": rows,
+				"invoices": rows,
 			}
 		)
 	customers.sort(key=lambda group: (-group["total"], group["customer"]))
-	listed = 0
-	shaped = []
-	for group in customers:
-		room = max(max_rows - listed, 0)
-		shown = group["rows"][:room]
-		listed += len(shown)
-		entry = {
-			"customer": group["customer"],
-			"total_overdue": money(group["total"]),
-			"oldest_days_overdue": group["oldest_days_overdue"],
-			"invoice_count": len(group["rows"]),
-			"invoices": [
-				{
-					"invoice": invoice.name,
-					"due": invoice.due_date.isoformat(),
-					"days_overdue": late,
-					"outstanding": money(invoice.outstanding),
-					**({"currency": invoice.currency} if len(currencies) > 1 else {}),
-				}
-				for invoice, late in shown
-			],
-		}
-		shaped.append(entry)
-	all_rows = [pair for group in customers for pair in group["rows"]]
+	every = [pair for group in customers for pair in group["invoices"]]
+	oldest = max(every, key=lambda pair: (pair[1], pair[0].name), default=None)
 	return {
-		"customers": shaped,
-		"customer_count": len(customers),
-		"invoice_count": len(all_rows),
-		"invoices_listed": listed,
-		"total_overdue": money(sum(invoice.outstanding for invoice, _ in all_rows)),
-		"oldest_days_overdue": max((late for _, late in all_rows), default=0),
-		"currencies": currencies,
+		"customers": customers,
+		"invoice_count": len(every),
+		"total": sum(invoice.outstanding for invoice, _ in every),
+		"oldest": oldest,
+		"currencies": sorted({invoice.currency for invoice, _ in every}),
 	}
 
 
@@ -367,6 +398,25 @@ def overdue_by_customer(
 def outstanding_qty(ordered: float | None, received: float | None) -> float:
 	gap = float(ordered or 0) - float(received or 0)
 	return gap if gap > TOLERANCE else 0.0
+
+
+def on_order_by_item(lines: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+	"""Per item: the stock quantity still to come on open order lines, the earliest date it is
+	expected, and the orders. A line's outstanding quantity is in its own unit, so it is converted
+	to the stock unit with the line's conversion factor."""
+	result: dict[str, dict[str, Any]] = {}
+	for line in lines:
+		outstanding = outstanding_qty(line["qty"], line["received_qty"])
+		if not outstanding:
+			continue
+		entry = result.setdefault(line["item_code"], {"qty": 0.0, "next_due": None, "orders": []})
+		entry["qty"] += outstanding * float(line.get("conversion_factor") or 1)
+		expected = as_date(line.get("expected_delivery_date") or line.get("schedule_date"))
+		if expected and (entry["next_due"] is None or expected < entry["next_due"]):
+			entry["next_due"] = expected
+		if line["name"] not in entry["orders"]:
+			entry["orders"].append(line["name"])
+	return result
 
 
 def timing(expected: date | None, today: date) -> dict[str, Any]:
@@ -379,6 +429,59 @@ def timing(expected: date | None, today: date) -> dict[str, Any]:
 	if until == 0:
 		return {"timing": "due today"}
 	return {"timing": "due", "days_until": until}
+
+
+def show_timing(expected: date | None, today: date) -> str:
+	""" "11 Dec (in 1 day)", "1 Dec (9 days late)"."""
+	when = timing(expected, today)
+	day = show_date(expected, today)
+	match when["timing"]:
+		case "overdue":
+			return f"{day} ({show_days(when['days_overdue'])} late)"
+		case "due":
+			return f"{day} (in {show_days(when['days_until'])})"
+		case "due today":
+			return f"{day} (today)"
+	return "no date"
+
+
+@dataclass(frozen=True)
+class OrderPrice:
+	order: str
+	date: date
+	supplier: str
+	stock_qty: float
+	rate: float
+
+
+def order_prices(lines: Iterable[Mapping[str, Any]], count: int) -> list[OrderPrice]:
+	"""One price per order, newest first: an item on several lines of one order is priced at the
+	quantity-weighted rate per stock unit (the lines' amount over their stock quantity)."""
+	orders: dict[str, dict[str, Any]] = {}
+	for line in lines:
+		entry = orders.setdefault(
+			line["name"],
+			{
+				"date": as_date(line["transaction_date"]),
+				"supplier": line["supplier"],
+				"qty": 0.0,
+				"amount": 0.0,
+			},
+		)
+		stock_qty = float(line.get("stock_qty") or 0) or float(line["qty"] or 0) * float(
+			line.get("conversion_factor") or 1
+		)
+		entry["qty"] += stock_qty
+		entry["amount"] += float(
+			line["amount"] if line.get("amount") is not None else line["rate"] * line["qty"]
+		)
+	result = [
+		OrderPrice(name, entry["date"], entry["supplier"], entry["qty"], entry["amount"] / entry["qty"])
+		for name, entry in orders.items()
+		if entry["qty"] > TOLERANCE
+	]
+	result.sort(key=lambda price: (price.date, price.order), reverse=True)
+	return result[:count]
 
 
 def price_change(previous: float | None, latest: float | None) -> dict[str, Any] | None:
@@ -397,12 +500,52 @@ def price_change(previous: float | None, latest: float | None) -> dict[str, Any]
 	}
 
 
+def show_change(change: Mapping[str, Any], currency: str = "NZD") -> str:
+	""" "Up $0.27 (+9.5%)", "Down $0.10 (-3.2%)", "Unchanged"."""
+	if change["direction"] == "unchanged":
+		return "Unchanged"
+	sign = "+" if change["amount"] > 0 else "-"
+	return (
+		f"{change['direction'].capitalize()} {show_money(abs(change['amount']), currency)} "
+		f"({sign}{abs(change['percent'])}%)"
+	)
+
+
+# Bin quantities, in ERPNext's projected quantity formula (`erpnext.stock.doctype.bin.bin`).
+PROJECTED_ADDITIONS = ("actual_qty", "ordered_qty", "indented_qty", "planned_qty")
+PROJECTED_DEDUCTIONS = (
+	"reserved_qty",
+	"reserved_qty_for_production",
+	"reserved_qty_for_sub_contract",
+	"reserved_qty_for_production_plan",
+)
+BIN_WORDS = {
+	"actual_qty": "on hand",
+	"ordered_qty": "on order",
+	"indented_qty": "requested",
+	"planned_qty": "planned to be made",
+	"reserved_qty": "reserved for sales orders",
+	"reserved_qty_for_production": "reserved for work orders",
+	"reserved_qty_for_sub_contract": "reserved for subcontracting",
+	"reserved_qty_for_production_plan": "reserved for production plans",
+}
+
+
+def sum_bins(bins: Iterable[Mapping[str, Any]]) -> dict[str, float]:
+	"""The Bin quantities of several warehouses added together, as a warehouse group holds them."""
+	totals = dict.fromkeys((*PROJECTED_ADDITIONS, *PROJECTED_DEDUCTIONS, "projected_qty"), 0.0)
+	for row in bins:
+		for key in totals:
+			totals[key] += float(row.get(key) or 0)
+	return totals
+
+
 def reorder_state(level: float, reorder_qty: float, on_hand: float, projected: float) -> dict[str, Any]:
 	"""Whether an item is due for reordering, as ERPNext's automatic reorder (`reorder_item.py`) decides.
 
-	ERPNext reorders when the projected quantity (on hand plus on order, less reserved) is at or below
-	the level, and orders the reorder quantity, raised to bring projected stock back up to the level
-	when that alone would not. On hand at or below the level is reported as well.
+	ERPNext reorders when the projected quantity is at or below the level, and orders the reorder
+	quantity, raised to bring projected stock back up to the level when that alone would not. On hand
+	at or below the level is reported as well.
 	"""
 	due = projected <= level + TOLERANCE
 	suggested = float(reorder_qty or 0)
@@ -413,3 +556,91 @@ def reorder_state(level: float, reorder_qty: float, on_hand: float, projected: f
 		"reorder_now": due,
 		"suggested_order_qty": qty(suggested) if due else 0,
 	}
+
+
+def reorder_fact(
+	*,
+	label: str,
+	unit: str | None,
+	quantities: Mapping[str, float],
+	level: float,
+	state: Mapping[str, Any],
+	supplier: str | None,
+) -> str:
+	"""One self-contained sentence on why an item is due, built from its Bin's own fields."""
+	parts = [f"{show_qty(quantities.get('actual_qty'), unit)} on hand"]
+	for key in (*PROJECTED_DEDUCTIONS, "ordered_qty", "indented_qty", "planned_qty"):
+		if key == "ordered_qty" or abs(float(quantities.get(key) or 0)) > TOLERANCE:
+			parts.append(f"{show_qty(quantities.get(key), unit)} {BIN_WORDS[key]}")
+	projected = show_qty(quantities.get("projected_qty"), unit)
+	threshold = show_qty(level, unit)
+	if state["reorder_now"]:
+		relation = (
+			"at the reorder level of"
+			if abs(quantities["projected_qty"] - level) <= TOLERANCE
+			else "below the reorder level of"
+		)
+	else:
+		relation = "above the reorder level of"
+	sentence = f"{label}: {', '.join(parts)}, so projected stock is {projected}, {relation} {threshold}."
+	if state["on_hand_at_or_below_level"]:
+		sentence += " On hand alone is at or below the level."
+	if state["reorder_now"]:
+		order = show_qty(state["suggested_order_qty"], unit)
+		sentence += f" Suggested order {order}" + (f" from {supplier}." if supplier else ".")
+	else:
+		sentence += " No order is needed yet."
+	return sentence
+
+
+def work_order_reserved(
+	*,
+	required: float,
+	transferred: float,
+	consumed: float,
+	subcontracted: float,
+	skip_transfer: bool,
+) -> float:
+	"""What an open work order still holds of one item, as ERPNext's
+	`get_reserved_qty_for_production` counts it: required less transferred (or consumed, when the
+	order skips the transfer), never below zero, and less what subcontracting took over."""
+	if not skip_transfer:
+		held = 0.0 if transferred > required else required - transferred
+	else:
+		held = 0.0 if consumed > required else required - consumed
+	not_subcontracted = required - subcontracted
+	if not_subcontracted <= 0:
+		return 0.0
+	return min(held, not_subcontracted)
+
+
+def available_stock(
+	bins: Iterable[Mapping[str, Any]],
+	sources: Mapping[str, str | None],
+	own_reserved: Mapping[tuple[str, str], float],
+) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
+	"""Per item: stock free to use where it is drawn from, what others have reserved there, and stock
+	held in other warehouses.
+
+	Free stock is on hand less every reservation (sales, work orders, subcontracting, production
+	plans) except what this item's own open work orders hold, since the build being checked may be
+	one of them. An item with no source warehouse is counted in every warehouse.
+	"""
+	free: dict[str, float] = {}
+	held_by_others: dict[str, float] = {}
+	elsewhere: dict[str, float] = {}
+	for row in bins:
+		item, warehouse = row["item_code"], row["warehouse"]
+		source = sources.get(item)
+		if source is not None and warehouse != source:
+			elsewhere[item] = elsewhere.get(item, 0.0) + float(row.get("actual_qty") or 0)
+			continue
+		reserved = sum(float(row.get(key) or 0) for key in PROJECTED_DEDUCTIONS)
+		others = max(reserved - own_reserved.get((item, warehouse), 0.0), 0.0)
+		free[item] = free.get(item, 0.0) + float(row.get("actual_qty") or 0) - others
+		held_by_others[item] = held_by_others.get(item, 0.0) + others
+	return (
+		{item: max(amount, 0.0) for item, amount in free.items()},
+		held_by_others,
+		elsewhere,
+	)

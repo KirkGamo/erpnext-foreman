@@ -333,12 +333,18 @@ def test_a_core_record_type_off_the_allowlist_refuses_the_call(allowlist: types.
 
 def test_a_supplementary_record_type_is_left_out_when_unreadable(allowlist: types.ModuleType) -> None:
 	base = importlib.import_module("foreman.tools.base")
-	assert base.may_read("Project")
-	assert not base.may_read("Task")
-	assert not base.may_read("Purchase Order")
-	assert base.left_out_note(["overdue tasks (Task)"]) == (
-		"Not shown because the user cannot read them in ERPNext: overdue tasks (Task)."
+	assert base.unreadable("Project") is None
+	assert base.unreadable("Task") == base.NO_PERMISSION
+	assert base.unreadable("Purchase Order") == base.NOT_ALLOWED
+	left_out = base.LeftOut()
+	assert left_out.readable("Project", "projects")
+	assert not left_out.readable("Task", "overdue tasks")
+	assert not left_out.readable("Purchase Order", "open purchase orders")
+	assert left_out.note() == (
+		"Left out: overdue tasks (Task: the user has no permission in ERPNext); open purchase orders "
+		"(Purchase Order: not available to Foreman in its settings)."
 	)
+	assert base.LeftOut().note() is None
 
 
 def test_today_is_the_site_date_not_utc(stub: types.ModuleType) -> None:

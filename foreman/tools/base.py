@@ -266,14 +266,37 @@ def require(*doctypes: str) -> None:
 		require_read(doctype)
 
 
-def may_read(doctype: str) -> bool:
-	"""Whether a supplementary record type can be read. When it cannot, a domain tool leaves that part
-	out and names it in the result's `left_out` note, rather than refusing the whole answer."""
-	return doctype in config().allowed_doctypes and bool(frappe.has_permission(doctype, "read"))
+NOT_ALLOWED = "not available to Foreman in its settings"
+NO_PERMISSION = "the user has no permission in ERPNext"
 
 
-def left_out_note(parts: list[str]) -> str:
-	return "Not shown because the user cannot read them in ERPNext: " + "; ".join(parts) + "."
+def unreadable(doctype: str) -> str | None:
+	"""Why a supplementary record type cannot be read, or None when it can. A domain tool leaves such
+	a part out and names it in the result's `left_out` note, rather than refusing the whole answer."""
+	if doctype not in config().allowed_doctypes:
+		return NOT_ALLOWED
+	if not frappe.has_permission(doctype, "read"):
+		return NO_PERMISSION
+	return None
+
+
+class LeftOut:
+	"""The parts of an answer withheld, each with its record type and the reason."""
+
+	def __init__(self) -> None:
+		self.parts: list[str] = []
+
+	def readable(self, doctype: str, what: str) -> bool:
+		reason = unreadable(doctype)
+		if reason:
+			self.add(what, doctype, reason)
+		return reason is None
+
+	def add(self, what: str, doctype: str, reason: str) -> None:
+		self.parts.append(f"{what} ({doctype}: {reason})")
+
+	def note(self) -> str | None:
+		return ("Left out: " + "; ".join(self.parts) + ".") if self.parts else None
 
 
 def site_today(now: datetime) -> date:
@@ -281,10 +304,10 @@ def site_today(now: datetime) -> date:
 	return now.astimezone(ZoneInfo(frappe.utils.get_system_timezone())).date()
 
 
-def match_items(text: str, fields: list[str] | None = None) -> list[dict[str, Any]]:
+def match_items(text: str) -> list[dict[str, Any]]:
 	"""Items the model meant by `text`: the exact code, else items whose code or name contains it,
 	else items whose name contains every word of it ("M20 bolts" finds "M20 x 60 bolt")."""
-	columns = list(dict.fromkeys(["name", "item_name", "stock_uom", *(fields or [])]))
+	columns = ["name", "item_name", "stock_uom"]
 	exact = frappe.get_list("Item", filters={"name": text}, fields=columns, limit=1)
 	if exact:
 		return exact
@@ -311,9 +334,9 @@ def match_items(text: str, fields: list[str] | None = None) -> list[dict[str, An
 	)
 
 
-def one_item(text: str, fields: list[str] | None = None) -> dict[str, Any]:
+def one_item(text: str) -> dict[str, Any]:
 	"""Exactly one item for `text`, or an error that lists the candidates."""
-	rows = match_items(text, fields)
+	rows = match_items(text)
 	if len(rows) == 1:
 		return rows[0]
 	if not rows:

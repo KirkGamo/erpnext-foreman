@@ -36,7 +36,7 @@ DOMAIN_CASES: tuple[tuple[str, dict[str, Any], dict[str, str]], ...] = (
 	("get_project_health", {}, {SUPERVISOR: "refused", PURCHASING: "refused", PROJECT_MANAGER: "full"}),
 	(
 		"get_overdue_receivables",
-		{"min_days_overdue": 31},
+		{"more_than_days": 30},
 		{SUPERVISOR: "refused", PURCHASING: "refused", PROJECT_MANAGER: "refused"},
 	),
 	("get_purchase_orders_due", {}, {SUPERVISOR: "full", PURCHASING: "full", PROJECT_MANAGER: "full"}),

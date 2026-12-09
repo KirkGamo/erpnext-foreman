@@ -196,6 +196,7 @@ def test_cost_is_the_three_cost_fields_and_flags_follow() -> None:
 	assert (figures.late, figures.days_late) == (True, 14)
 	# 108.3 - 95.5 = 12.8 points, inside the 15-point margin.
 	assert figures.at_risk is False
+	assert figures.over_budget_by == 18737.08
 
 
 def test_late_but_on_budget() -> None:
@@ -234,8 +235,10 @@ def test_no_estimate_cannot_be_over_budget() -> None:
 # Receivables
 
 
-def _invoice(name: str, customer: str, due: date, amount: float, currency: str = "NZD") -> domain.Invoice:
-	return domain.Invoice(name, customer, due, amount, currency)
+def _invoice(
+	name: str, customer: str, due: date, amount: float, currency: str = "NZD", title: str = ""
+) -> domain.Invoice:
+	return domain.Invoice(name, customer, title or customer, due, amount, currency)
 
 
 INVOICES = [
@@ -248,42 +251,45 @@ INVOICES = [
 
 
 def test_overdue_invoices_group_by_customer_largest_first() -> None:
-	result = domain.overdue_by_customer(INVOICES, TODAY, 31, 50)
+	result = domain.overdue_by_customer(INVOICES, TODAY, 30)
 	assert [group["customer"] for group in result["customers"]] == ["Coastal", "Pukeko", "Northbank"]
-	assert result["total_overdue"] == 185795.47
-	assert result["oldest_days_overdue"] == 81
-	assert (result["invoice_count"], result["customer_count"]) == (3, 3)
-	assert result["customers"][1]["invoices"] == [
-		{"invoice": "SINV-11", "due": "2026-09-20", "days_overdue": 81, "outstanding": 30762.5}
+	assert domain.money(result["total"]) == 185795.47
+	oldest, days = result["oldest"]
+	assert (oldest.name, days) == ("SINV-11", 81)
+	assert result["invoice_count"] == 3
+
+
+def test_more_than_is_strict() -> None:
+	# SINV-26 is exactly one day overdue: in for "overdue", out for "more than 1 day".
+	assert domain.overdue_by_customer(INVOICES, TODAY, 0)["invoice_count"] == 4
+	assert domain.overdue_by_customer(INVOICES, TODAY, 1)["invoice_count"] == 3
+	# Due today is not overdue at all.
+	assert domain.overdue_by_customer([_invoice("A", "X", TODAY, 5)], TODAY, 0)["invoice_count"] == 0
+
+
+def test_oldest_first_within_a_customer() -> None:
+	coastal = domain.overdue_by_customer(INVOICES, TODAY, 0)["customers"][0]
+	assert [invoice.name for invoice, _days in coastal["invoices"]] == ["SINV-13", "SINV-26"]
+	assert coastal["total"] == 190474.5
+
+
+def test_customers_group_by_id_not_name() -> None:
+	same_name = [
+		_invoice("A", "CUST-1", date(2026, 11, 1), 10, title="Smith Ltd"),
+		_invoice("B", "CUST-2", date(2026, 11, 1), 5, title="Smith Ltd"),
+	]
+	result = domain.overdue_by_customer(same_name, TODAY, 0)
+	assert [(group["customer"], group["name"]) for group in result["customers"]] == [
+		("CUST-1", "Smith Ltd"),
+		("CUST-2", "Smith Ltd"),
 	]
 
 
-def test_ageing_from_one_day_and_oldest_first_within_a_customer() -> None:
-	result = domain.overdue_by_customer(INVOICES, TODAY, 1, 50)
-	coastal = result["customers"][0]
-	assert coastal["total_overdue"] == 190474.5
-	assert [row["days_overdue"] for row in coastal["invoices"]] == [51, 1]
-	assert result["invoice_count"] == 4
-
-
-def test_the_row_cap_keeps_honest_totals() -> None:
-	result = domain.overdue_by_customer(INVOICES, TODAY, 1, 2)
-	assert result["invoices_listed"] == 2
-	assert result["invoice_count"] == 4
-	assert result["total_overdue"] == 235969.97
-	assert result["customers"][-1]["invoice_count"] == 1
-	assert result["customers"][-1]["invoices"] == []
-
-
-def test_mixed_currencies_are_marked_per_invoice() -> None:
+def test_mixed_currencies_are_reported() -> None:
 	result = domain.overdue_by_customer(
-		[_invoice("A", "X", date(2026, 11, 1), 10), _invoice("B", "Y", date(2026, 11, 1), 5, "AUD")],
-		TODAY,
-		1,
-		50,
+		[_invoice("A", "X", date(2026, 11, 1), 10), _invoice("B", "Y", date(2026, 11, 1), 5, "AUD")], TODAY, 0
 	)
 	assert result["currencies"] == ["AUD", "NZD"]
-	assert result["customers"][0]["invoices"][0]["currency"] == "NZD"
 
 
 # Purchasing
@@ -297,6 +303,35 @@ def test_outstanding_and_timing() -> None:
 	assert domain.timing(TODAY, TODAY) == {"timing": "due today"}
 	assert domain.timing(date(2026, 12, 1), TODAY) == {"timing": "overdue", "days_overdue": 9}
 	assert domain.timing(None, TODAY) == {"timing": "no date"}
+	assert domain.show_timing(date(2026, 12, 11), TODAY) == "11 Dec (in 1 day)"
+	assert domain.show_timing(date(2026, 12, 1), TODAY) == "1 Dec (9 days late)"
+	assert domain.show_timing(TODAY, TODAY) == "10 Dec (today)"
+
+
+def test_on_order_converts_to_the_stock_unit() -> None:
+	lines = [
+		{
+			"name": "PO-1",
+			"item_code": "BOLT",
+			"qty": 10,
+			"received_qty": 4,
+			"conversion_factor": 100,
+			"expected_delivery_date": date(2026, 12, 15),
+		},
+		{
+			"name": "PO-2",
+			"item_code": "BOLT",
+			"qty": 50,
+			"received_qty": 0,
+			"conversion_factor": 1,
+			"schedule_date": date(2026, 12, 12),
+		},
+		{"name": "PO-3", "item_code": "BOLT", "qty": 5, "received_qty": 5, "conversion_factor": 1},
+	]
+	result = domain.on_order_by_item(lines)["BOLT"]
+	assert result["qty"] == 650
+	assert result["next_due"] == date(2026, 12, 12)
+	assert result["orders"] == ["PO-1", "PO-2"]
 
 
 @pytest.mark.parametrize(
@@ -315,6 +350,54 @@ def test_price_change_needs_two_prices() -> None:
 	assert domain.price_change(None, 3.12) is None
 
 
+def test_price_change_is_written_out() -> None:
+	assert domain.show_change(domain.price_change(2.85, 3.12)) == "Up $0.27 (+9.5%)"
+	assert domain.show_change(domain.price_change(3.12, 2.85)) == "Down $0.27 (-8.7%)"
+	assert domain.show_change(domain.price_change(4.9, 4.9)) == "Unchanged"
+
+
+def _line(order: str, day: int, qty: float, rate: float, factor: float = 1, month: int = 11) -> dict:
+	return {
+		"name": order,
+		"supplier": "Pacific",
+		"transaction_date": date(2026, month, day),
+		"qty": qty,
+		"stock_qty": qty * factor,
+		"conversion_factor": factor,
+		"rate": rate,
+		"amount": qty * rate,
+	}
+
+
+def test_order_prices_are_one_row_per_order_weighted_by_quantity() -> None:
+	lines = [
+		_line("PO-32", 13, 300, 3.10),
+		_line("PO-32", 13, 100, 3.18),
+		_line("PO-18", 7, 700, 2.85, month=8),
+	]
+	prices = domain.order_prices(lines, 5)
+	assert [price.order for price in prices] == ["PO-32", "PO-18"]
+	assert prices[0].stock_qty == 400
+	assert round(prices[0].rate, 4) == 3.12
+	# The change compares the two orders, never two lines of one order.
+	change = domain.price_change(prices[1].rate, prices[0].rate)
+	assert (change["direction"], change["amount"]) == ("up", 0.27)
+
+
+def test_order_prices_are_per_stock_unit() -> None:
+	# A box of 100 at $300 is $3 a bolt, the same as 100 loose bolts at $3.
+	prices = domain.order_prices([_line("PO-2", 2, 1, 300, factor=100), _line("PO-1", 1, 100, 3)], 5)
+	assert [price.rate for price in prices] == [3, 3]
+	assert [
+		price.order for price in domain.order_prices([_line("PO-2", 2, 1, 3), _line("PO-1", 1, 1, 3)], 1)
+	] == ["PO-2"]
+
+
+def test_rates_show_the_stock_unit() -> None:
+	assert domain.show_rate(3.12, "Nos") == "$3.12"
+	assert domain.show_rate(147.46, "Metre") == "$147.46 per m"
+
+
 def test_reorder_follows_erpnext() -> None:
 	# The seeded bolts: 306 on hand, 480 reserved for a work order, level 500, reorder 2000.
 	assert domain.reorder_state(500, 2000, 306, -174) == {
@@ -329,6 +412,138 @@ def test_reorder_follows_erpnext() -> None:
 		"reorder_now": False,
 		"suggested_order_qty": 0,
 	}
+
+
+def _bin(warehouse: str = "Store", **quantities: float) -> dict:
+	projected = sum(quantities.get(key, 0) for key in domain.PROJECTED_ADDITIONS) - sum(
+		quantities.get(key, 0) for key in domain.PROJECTED_DEDUCTIONS
+	)
+	return {"item_code": "FAS-M12-40", "warehouse": warehouse, "projected_qty": projected, **quantities}
+
+
+def test_reorder_fact_explains_itself_from_the_bin() -> None:
+	quantities = domain.sum_bins([_bin(actual_qty=1380, reserved_qty_for_production=560)])
+	assert quantities["projected_qty"] == 820
+	state = domain.reorder_state(1000, 5000, quantities["actual_qty"], quantities["projected_qty"])
+	fact = domain.reorder_fact(
+		label="M12 x 40 purlin bolt (FAS-M12-40)",
+		unit="Nos",
+		quantities=quantities,
+		level=1000,
+		state=state,
+		supplier="Pacific Fasteners Ltd",
+	)
+	assert fact == (
+		"M12 x 40 purlin bolt (FAS-M12-40): 1,380 on hand, 560 reserved for work orders, 0 on order, so "
+		"projected stock is 820, below the reorder level of 1,000. Suggested order 5,000 from Pacific "
+		"Fasteners Ltd."
+	)
+
+
+def test_reorder_fact_when_on_hand_is_already_low() -> None:
+	quantities = domain.sum_bins([_bin(actual_qty=306, reserved_qty_for_production=480)])
+	state = domain.reorder_state(500, 2000, 306, quantities["projected_qty"])
+	fact = domain.reorder_fact(
+		label="Bolt (B)", unit="Nos", quantities=quantities, level=500, state=state, supplier=None
+	)
+	assert "projected stock is -174, below the reorder level of 500. On hand alone is at or below" in fact
+	assert fact.endswith("Suggested order 2,000.")
+
+
+def test_warehouse_group_sums_its_bins() -> None:
+	totals = domain.sum_bins([_bin("A", actual_qty=10, ordered_qty=5), _bin("B", actual_qty=7)])
+	assert (totals["actual_qty"], totals["ordered_qty"], totals["projected_qty"]) == (17, 5, 22)
+
+
+# Stock available to a build
+
+
+def test_work_order_reservation_follows_erpnext() -> None:
+	reserved = domain.work_order_reserved
+	assert reserved(required=248, transferred=0, consumed=0, subcontracted=0, skip_transfer=False) == 248
+	assert reserved(required=248, transferred=100, consumed=0, subcontracted=0, skip_transfer=False) == 148
+	assert reserved(required=248, transferred=300, consumed=0, subcontracted=0, skip_transfer=False) == 0
+	assert reserved(required=248, transferred=0, consumed=48, subcontracted=0, skip_transfer=True) == 200
+	assert reserved(required=248, transferred=0, consumed=0, subcontracted=200, skip_transfer=False) == 48
+	assert reserved(required=248, transferred=0, consumed=0, subcontracted=248, skip_transfer=False) == 0
+
+
+def test_available_stock_takes_off_other_reservations_only() -> None:
+	bins = [
+		{"item_code": "UB", "warehouse": "Yard", "actual_qty": 176.4, "reserved_qty_for_production": 248},
+		{
+			"item_code": "BOLT",
+			"warehouse": "Store",
+			"actual_qty": 306,
+			"reserved_qty_for_production": 480,
+			"reserved_qty": 6,
+		},
+		{"item_code": "BOLT", "warehouse": "Site", "actual_qty": 20},
+	]
+	sources = {"UB": "Yard", "BOLT": "Store"}
+	# Another product's work order holds all the beams.
+	free, others, elsewhere = domain.available_stock(bins, sources, {})
+	assert free == {"UB": 0, "BOLT": 0}
+	assert others == {"UB": 248, "BOLT": 486}
+	assert elsewhere == {"BOLT": 20}
+	# This product's own work order holds them: they count, but a sales order's six bolts do not.
+	free, others, _elsewhere = domain.available_stock(
+		bins, sources, {("UB", "Yard"): 248, ("BOLT", "Store"): 480}
+	)
+	assert free == {"UB": 176.4, "BOLT": 300}
+	assert others == {"UB": 0, "BOLT": 6}
+
+
+def test_items_without_a_source_count_every_warehouse() -> None:
+	bins = [
+		{"item_code": "P", "warehouse": "A", "actual_qty": 2},
+		{"item_code": "P", "warehouse": "B", "actual_qty": 3},
+	]
+	free, _others, elsewhere = domain.available_stock(bins, {"P": None}, {})
+	assert (free, elsewhere) == ({"P": 5}, {})
+
+
+# Sentences
+
+
+def test_plurals() -> None:
+	assert domain.plural(1, "project") == "1 project"
+	assert domain.plural(3, "invoice") == "3 invoices"
+	assert domain.plural(1200, "line") == "1,200 lines"
+
+
+def test_project_fact_says_status_and_figures() -> None:
+	fact = domain.project_fact(
+		label="Coastal DC",
+		status="Open",
+		figures=_project(),
+		expected_end=date(2026, 11, 26),
+		overdue_tasks=2,
+		oldest_task=("Roof sheeting", date(2026, 11, 20)),
+		billed=None,
+		today=TODAY,
+	)
+	assert fact == (
+		"Coastal DC is open; over budget by $18,737, cost $244,737 of $226,000 (108%); 14 days late "
+		"(due 26 Nov); 95.5% complete; 2 overdue tasks, oldest Roof sheeting due 20 Nov."
+	)
+
+
+def test_project_fact_for_a_finished_project() -> None:
+	figures = _project(is_open=False, percent_complete=100, estimate=300000)
+	fact = domain.project_fact(
+		label="Te Rapa",
+		status="Completed",
+		figures=figures,
+		expected_end=date(2026, 6, 30),
+		overdue_tasks=0,
+		oldest_task=None,
+		billed=320000,
+		today=TODAY,
+	)
+	assert fact == (
+		"Te Rapa is completed; within budget, cost $244,737 of $300,000 (82%); 100% complete; billed $320,000."
+	)
 
 
 # Inputs
@@ -352,9 +567,9 @@ def test_domain_inputs_refuse_unknown_fields(model: type) -> None:
 def test_defaults_need_only_what_cannot_be_guessed() -> None:
 	assert CheckBomShortageInput.model_validate({"item": "PF-18"}).quantity == 1
 	assert ProjectHealthInput.model_validate({}).status == "open"
-	assert OverdueReceivablesInput.model_validate({}).min_days_overdue == 1
+	assert OverdueReceivablesInput.model_validate({}).more_than_days == 0
 	due = PurchaseOrdersDueInput.model_validate({})
-	assert (due.days_ahead, due.include_overdue) == (7, True)
+	assert (due.days_ahead, due.include_overdue, due.only_overdue) == (7, True, False)
 	assert ReorderStatusInput.model_validate({}).item is None
 	assert PurchasePriceHistoryInput.model_validate({"item": "bolt"}).orders == 5
 
@@ -365,7 +580,8 @@ def test_defaults_need_only_what_cannot_be_guessed() -> None:
 		(CheckBomShortageInput, {"item": "PF-18", "quantity": 0}),
 		(CheckBomShortageInput, {"item": ""}),
 		(ProjectHealthInput, {"status": "late"}),
-		(OverdueReceivablesInput, {"min_days_overdue": 0}),
+		(OverdueReceivablesInput, {"more_than_days": -1}),
+		(OverdueReceivablesInput, {"min_days_overdue": 30}),
 		(PurchaseOrdersDueInput, {"days_ahead": -1}),
 		(PurchasePriceHistoryInput, {"item": "bolt", "orders": 1}),
 		(PurchasePriceHistoryInput, {}),

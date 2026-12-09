@@ -98,13 +98,19 @@ class ProjectHealthInput(_Input):
 		default=None, max_length=140, description="One project's ID or part of its name. Leave empty for all."
 	)
 	status: Literal["open", "completed", "cancelled", "all"] = Field(
-		default="open", description="Which projects to include. Default open."
+		default="open",
+		description="Which projects to include when no project is named. Default open. A named project is "
+		"shown whatever its status.",
 	)
 
 
 class OverdueReceivablesInput(_Input):
-	min_days_overdue: int = Field(
-		default=1, ge=1, le=3650, description="Only invoices at least this many days past due. Default 1."
+	more_than_days: int = Field(
+		default=0,
+		ge=0,
+		le=3650,
+		description='Only invoices more than this many days past due: 30 for "more than 30 days overdue". '
+		"Default 0, every overdue invoice.",
 	)
 	customer: str | None = Field(
 		default=None, max_length=140, description="One customer's name or part of it. Leave empty for all."
@@ -120,6 +126,10 @@ class PurchaseOrdersDueInput(_Input):
 	)
 	include_overdue: bool = Field(
 		default=True, description="Also include deliveries already late. Default true."
+	)
+	only_overdue: bool = Field(
+		default=False,
+		description='Only deliveries already late, for "which orders are late". Default false.',
 	)
 	supplier: str | None = Field(default=None, max_length=140, description="Only this supplier.")
 	item: str | None = Field(default=None, max_length=140, description="Only this item code or name.")
@@ -164,10 +174,10 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 	ToolDef(
 		name="check_bom_shortage",
 		description=(
-			"Whether stock covers building a quantity of a made item from its default BOM: per component "
-			"the need, on hand, shortfall and what is on order, plus a verdict, the limiting component and "
-			"how many could be built now. Use it for 'can we build', 'what are we short of' or 'do we have "
-			"the materials'. One call answers it."
+			"Whether available stock (on hand less what other work orders and sales hold) covers building "
+			"a quantity of a made item from its default BOM: a verdict, the short components, how many "
+			"could be built now and what is on order. Use it for 'can we build', 'what are we short of' or "
+			"'do we have the materials'. One call answers it."
 		),
 		input_model=CheckBomShortageInput,
 		activity=N_("Checking materials to build {item}"),
@@ -175,10 +185,10 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 	ToolDef(
 		name="get_project_health",
 		description=(
-			"Budget and schedule of projects: estimate, cost to date, cost as a percentage of estimate, "
-			"percent complete, days late, overdue tasks, amount billed and flags for over budget, late and "
-			"at risk, with counts. Use it for any question about projects over budget, late, at risk or "
-			"how a project is tracking. One call answers it."
+			"Budget and schedule of projects: cost to date against the estimate, days late, percent "
+			"complete and overdue tasks, with flags for over budget, late and at risk. Name a project for "
+			"one project whatever its status, such as how a finished project went. Use it for any question "
+			"about projects over budget, late, at risk or how a project is tracking. One call answers it."
 		),
 		input_model=ProjectHealthInput,
 		activity=N_("Checking project budgets and dates"),
@@ -188,7 +198,7 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		description=(
 			"Sales invoices past their due date and still unpaid, grouped by customer with the amount "
 			"overdue, the oldest days overdue and grand totals. Use it for 'who owes us money', overdue "
-			"invoices or debtors, with min_days_overdue for 'more than 30 days'. One call answers it."
+			"invoices or debtors, with more_than_days 30 for 'more than 30 days overdue'. One call answers it."
 		),
 		input_model=OverdueReceivablesInput,
 		activity=N_("Checking overdue invoices"),
@@ -197,8 +207,8 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		name="get_purchase_orders_due",
 		description=(
 			"Purchase order lines still to be received, due within some days or already late: supplier, "
-			"order, item, quantity outstanding, expected date and days until or overdue. Use it for what "
-			"is arriving, deliveries due this week, or late orders. One call answers it."
+			"order, item, quantity outstanding and expected date. Use it for what is arriving or deliveries "
+			"due this week; set only_overdue for which orders are late. One call answers it."
 		),
 		input_model=PurchaseOrdersDueInput,
 		activity=N_("Checking purchase orders due"),
@@ -206,9 +216,10 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 	ToolDef(
 		name="get_reorder_status",
 		description=(
-			"Items at or below the reorder level set for a warehouse: on hand there and elsewhere, reorder "
-			"level and quantity, on order, preferred supplier and last purchase rate. Use it for what needs "
-			"reordering, what is running low, or items below their reorder level. One call answers it."
+			"Items due for reordering as ERPNext decides it: projected stock (on hand plus on order, less "
+			"reserved) at or below the reorder level, with why, the suggested order and preferred supplier. "
+			"Use it for what needs reordering, what is running low, or items below their reorder level. One "
+			"call answers it."
 		),
 		input_model=ReorderStatusInput,
 		activity=N_("Checking reorder levels"),
@@ -217,8 +228,8 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		name="get_purchase_price_history",
 		description=(
 			"Recent purchase order prices for an item, or for each item matching a word such as bolt: date, "
-			"supplier, quantity and rate, the change between the latest two orders, and current supplier "
-			"and standard buying prices. Use it for price rises, what we paid, or the last price."
+			"supplier, quantity and price per stock unit, the change between the latest two orders, and "
+			"current price list rates. Use it for price rises, what we paid, or the last price."
 		),
 		input_model=PurchasePriceHistoryInput,
 		activity=N_("Checking purchase prices for {item}"),

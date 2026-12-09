@@ -3,41 +3,44 @@
 - get_purchase_orders_due is built from Purchase Order. One row per order line still to be received,
   so each row has one item and one quantity; the expected date is the line's expected delivery date,
   else its required-by date. Quantities are outstanding in the line's own unit.
-- get_reorder_status is built from Item and Bin and follows ERPNext's automatic reorder: a rule is due
-  when projected quantity in its warehouse is at or below the level. Expected dates of open orders
-  are supplementary (Purchase Order).
-- get_purchase_price_history is built from Purchase Order and Item. Current price list rates are
-  supplementary (Item Price).
+- get_reorder_status is built from Item and Bin and follows ERPNext's automatic reorder
+  (`erpnext.stock.reorder_item`): a rule is due when projected quantity in its warehouse, or summed over
+  its warehouse group, is at or below the level. Each reason is written from the Bin's own fields.
+  Expected dates of open orders (Purchase Order) and warehouse groups (Warehouse) are supplementary.
+- get_purchase_price_history is built from Purchase Order and Item. One price per order: the
+  quantity-weighted rate per stock unit in the company currency, so an item on two lines of one order
+  and orders in other units still compare. Current price list rates are supplementary (Item Price).
 
-Supplementary parts the user cannot read are left out and named in `left_out`; a missing core record
-type refuses the whole call.
+Supplementary parts that cannot be read are left out and named in `left_out` with the reason; a
+missing core record type refuses the whole call.
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import frappe
 from frappe import _
 
-from foreman.agent.tooling import MAX_ROWS, ToolContext, ToolError, ToolResult, Trace
+from foreman.agent.tooling import ToolContext, ToolError, ToolResult, Trace
 from foreman.tools import domain
 from foreman.tools.base import (
 	CANDIDATES,
+	LeftOut,
 	doc_ref,
 	expected_failures,
 	find_record,
-	left_out_note,
 	match_items,
-	may_read,
 	one_item,
-	readable_fields,
 	require,
 	site_today,
 )
 from foreman.tools.inputs import PurchaseOrdersDueInput, PurchasePriceHistoryInput, ReorderStatusInput
-from foreman.tools.manufacturing import OPEN_PO_STATUSES, on_order, open_order_lines
+from foreman.tools.manufacturing import OPEN_PO_STATUSES, open_order_lines
 from foreman.tools.shaping import list_route, render_condition
 
+LINE_LIMIT = 500
+RULE_LIMIT = 500
+MAX_FACTS = 8
 LINE_FIELDS = [
 	"name",
 	"supplier",
@@ -52,7 +55,7 @@ LINE_FIELDS = [
 ]
 
 
-def _supplier(text: str | None) -> str | None:
+def find_supplier(text: str | None) -> str | None:
 	if not text:
 		return None
 	require("Supplier")
@@ -61,14 +64,18 @@ def _supplier(text: str | None) -> str | None:
 
 def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext) -> ToolResult:
 	today = site_today(ctx.now)
-	until = today + timedelta(days=tool_input.days_ahead)
+	until = (
+		today - timedelta(days=1)
+		if tool_input.only_overdue
+		else today + timedelta(days=tool_input.days_ahead)
+	)
 	filters: list[list[Any]] = [["docstatus", "=", 1], ["status", "in", list(OPEN_PO_STATUSES)]]
 	conditions = [render_condition(_("Status"), "in", list(OPEN_PO_STATUSES))]
 	route: list[tuple[str, str, Any]] = [("docstatus", "=", 1), ("status", "in", list(OPEN_PO_STATUSES))]
 	item = None
 	with expected_failures(_("purchase orders")):
 		require("Purchase Order")
-		supplier = _supplier(tool_input.supplier)
+		supplier = find_supplier(tool_input.supplier)
 		if supplier:
 			filters.append(["supplier", "=", supplier])
 			conditions.append(render_condition(_("Supplier"), "=", supplier))
@@ -79,7 +86,7 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 			filters.append(["Purchase Order Item", "item_code", "=", item])
 			conditions.append(render_condition(_("Item"), "=", item))
 		rows = frappe.get_list(
-			"Purchase Order", filters=filters, fields=LINE_FIELDS, order_by="name asc", limit=2000
+			"Purchase Order", filters=filters, fields=LINE_FIELDS, order_by="name asc", limit=LINE_LIMIT
 		)
 	conditions.append(render_condition(_("Expected by"), "<=", until.isoformat()))
 
@@ -91,85 +98,81 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 		expected = domain.as_date(row["expected_delivery_date"] or row["schedule_date"])
 		if not outstanding or expected is None or expected > until:
 			continue
-		when = domain.timing(expected, today)
-		if when["timing"] == "overdue" and not tool_input.include_overdue:
+		late = expected < today
+		if late and not tool_input.include_overdue and not tool_input.only_overdue:
 			continue
-		lines.append(
+		lines.append({**row, "outstanding": outstanding, "expected": expected, "late": late})
+	lines.sort(key=lambda line: (line["expected"], line["name"], line["item_code"]))
+	orders: dict[str, dict[str, Any]] = {}
+	for line in lines:
+		entry = orders.setdefault(
+			line["name"],
 			{
-				"supplier": row["supplier"],
-				"order": row["name"],
-				"name": row["item_name"],
-				"item": row["item_code"],
-				"qty_outstanding": domain.qty(outstanding),
-				"unit": row["uom"],
-				"expected": expected.isoformat(),
-				**when,
-			}
+				"order": line["name"],
+				"supplier": line["supplier"],
+				"lines": 0,
+				"expected": line["expected"],
+				"late": False,
+			},
 		)
-	lines.sort(key=lambda line: (line["expected"], line["order"], line["item"]))
-	shown = lines[:MAX_ROWS]
-	overdue = [line for line in lines if line["timing"] == "overdue"]
-	orders = list(dict.fromkeys(line["order"] for line in lines))
-	overdue_orders = list(dict.fromkeys(line["order"] for line in overdue))
-	content: dict[str, Any] = {
-		"today": today.isoformat(),
-		"due_by": until.isoformat(),
-		"includes_overdue": tool_input.include_overdue,
-		"order_count": len(orders),
-		"line_count": len(lines),
-		"overdue_order_count": len(overdue_orders),
-		"overdue_line_count": len(overdue),
-		"lines": shown,
-	}
+		entry["lines"] += 1
+		entry["late"] = entry["late"] or line["late"]
+	late_orders = [entry for entry in orders.values() if entry["late"]]
+
+	window = "already late" if tool_input.only_overdue else f"due by {domain.show_date(until, today)}"
+	facts = [
+		f"{domain.plural(len(orders), 'purchase order')} with {domain.plural(len(lines), 'line')} still to "
+		f"receive {window}" + ("" if tool_input.only_overdue else f", {len(late_orders)} of them late") + "."
+	]
+	for entry in (late_orders if late_orders else list(orders.values()))[:4]:
+		facts.append(
+			f"{entry['order']} from {entry['supplier']}: {domain.plural(entry['lines'], 'line')}, expected "
+			f"{domain.show_timing(entry['expected'], today)}."
+		)
+	if len(rows) == LINE_LIMIT:
+		facts.append(f"Only the first {LINE_LIMIT} open order lines were read; there may be more.")
+	content: dict[str, Any] = {"key_facts": facts}
 	if lines:
 		content["display"] = domain.display(
 			["Supplier", "Item", "Qty", "Expected"],
 			[
 				[
-					f"{line['supplier']} ({line['order']})",
-					line["name"],
-					domain.show_qty(line["qty_outstanding"], line["unit"]),
-					_when(line, today),
+					f"{line['supplier']} ({line['name']})",
+					line["item_name"] or line["item_code"],
+					domain.show_qty(line["outstanding"], line["uom"]),
+					domain.show_timing(line["expected"], today),
 				]
 				for line in lines
 			],
 		)
-	if len(lines) > len(shown):
-		content["note"] = f"Only the first {len(shown)} of {len(lines)} lines are shown."
-	if not lines:
-		content["note"] = "No purchase order line is due in this window."
+	content["orders"] = [
+		{"order": entry["order"], "supplier": entry["supplier"]}
+		for entry in list(orders.values())[: domain.DISPLAY_ROWS]
+	]
 	status = {row["name"]: row["status"] for row in rows}
+	# Late orders first, then the soonest due.
+	about = late_orders + [entry for entry in orders.values() if not entry["late"]]
 	return ToolResult(
 		content=content,
-		summary=_("Found {0} purchase orders due by {1}, {2} overdue").format(
-			len(orders), until.isoformat(), len(overdue_orders)
+		summary=_("Found {0} {1}, {2} late").format(
+			domain.plural(len(orders), "purchase order"), window, len(late_orders)
 		),
 		trace=Trace(
 			doctype="Purchase Order",
 			report=None,
 			filters=tuple(conditions),
-			row_count=len(shown),
+			row_count=len(lines),
 			total_count=len(lines),
 			list_route=list_route("Purchase Order", route),
 		),
-		# Late orders first, then the soonest due.
 		refs=tuple(
-			doc_ref("Purchase Order", {"name": name, "status": status.get(name)})
-			for name in orders[: domain.MAX_REFS]
+			doc_ref("Purchase Order", {"name": entry["order"], "status": status.get(entry["order"])})
+			for entry in about[: domain.MAX_REFS]
 		),
 	)
 
 
-def _when(line: dict[str, Any], today: Any) -> str:
-	day = domain.show_date(line["expected"], today)
-	if line["timing"] == "overdue":
-		return f"{day} ({domain.show_days(line['days_overdue'])} late)"
-	if line["timing"] == "due":
-		return f"{day} (in {domain.show_days(line['days_until'])})"
-	return f"{day} (today)" if line["timing"] == "due today" else day
-
-
-def _item_codes(text: str | None) -> list[str] | None:
+def item_codes(text: str | None) -> list[str] | None:
 	if not text:
 		return None
 	rows = match_items(text.strip())
@@ -181,7 +184,7 @@ def _item_codes(text: str | None) -> list[str] | None:
 	return [row["name"] for row in rows]
 
 
-def _defaults(codes: list[str], company: str) -> dict[str, str]:
+def default_suppliers(codes: list[str], company: str) -> dict[str, str]:
 	rows = frappe.get_list(
 		"Item",
 		filters={"name": ["in", codes]},
@@ -193,12 +196,34 @@ def _defaults(codes: list[str], company: str) -> dict[str, str]:
 	}
 
 
+def group_members(groups: list[str]) -> dict[str, set[str]]:
+	"""The warehouses inside each warehouse group, the group itself included, by its nested set."""
+	members: dict[str, set[str]] = {}
+	for group in frappe.get_list(
+		"Warehouse", filters={"name": ["in", groups]}, fields=["name", "lft", "rgt"], limit=len(groups)
+	):
+		inside = frappe.get_list(
+			"Warehouse",
+			filters=[["lft", ">=", group["lft"]], ["rgt", "<=", group["rgt"]]],
+			pluck="name",
+			limit=500,
+		)
+		members[group["name"]] = {group["name"], *inside}
+	return members
+
+
 def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> ToolResult:
+	today = site_today(ctx.now)
 	conditions = []
+	left_out = LeftOut()
 	with expected_failures(_("reorder levels")):
 		require("Item", "Bin")
-		filters: list[list[Any]] = [["disabled", "=", 0], ["Item Reorder", "warehouse", "is", "set"]]
-		codes = _item_codes(tool_input.item)
+		filters: list[list[Any]] = [
+			["disabled", "=", 0],
+			["is_stock_item", "=", 1],
+			["Item Reorder", "warehouse", "is", "set"],
+		]
+		codes = item_codes(tool_input.item)
 		if codes:
 			filters.append(["name", "in", codes])
 			conditions.append(render_condition(_("Item"), "in", codes))
@@ -206,7 +231,6 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 			group = tool_input.item_group.strip()
 			filters.append(["item_group", "like", f"%{group.removesuffix('s')}%"])
 			conditions.append(render_condition(_("Item Group"), "like", group))
-		rate_readable = "last_purchase_rate" in readable_fields("Item")
 		rules = frappe.get_list(
 			"Item",
 			filters=filters,
@@ -214,147 +238,148 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 				"name",
 				"item_name",
 				"stock_uom",
-				*(["last_purchase_rate"] if rate_readable else []),
 				"reorder_levels.warehouse as warehouse",
+				"reorder_levels.warehouse_group as warehouse_group",
 				"reorder_levels.warehouse_reorder_level as level",
 				"reorder_levels.warehouse_reorder_qty as reorder_qty",
 			],
 			order_by="name asc",
-			limit=2000,
+			limit=RULE_LIMIT,
 		)
+		rules = [rule for rule in rules if rule.get("warehouse")]
 		items = list(dict.fromkeys(rule["name"] for rule in rules))
 		bins = (
 			frappe.get_list(
 				"Bin",
 				filters={"item_code": ["in", items]},
-				fields=["item_code", "warehouse", "actual_qty", "projected_qty", "ordered_qty"],
+				fields=[
+					"item_code",
+					"warehouse",
+					*domain.PROJECTED_ADDITIONS,
+					*domain.PROJECTED_DEDUCTIONS,
+					"projected_qty",
+				],
 				limit=len(items) * 50,
 			)
 			if items
 			else []
 		)
-		left_out = []
-		expected: dict[str, dict[str, Any]] = {}
-		if items and may_read("Purchase Order"):
-			expected = on_order(open_order_lines(items))
-		elif items:
-			left_out.append("expected dates of open purchase orders (Purchase Order)")
-		suppliers = _defaults(items, ctx.user.company) if items else {}
+		groups = sorted({rule["warehouse_group"] for rule in rules if rule.get("warehouse_group")})
+		members: dict[str, set[str]] = {}
+		if groups and left_out.readable(
+			"Warehouse", "warehouse groups, so those rules use their own warehouse"
+		):
+			members = group_members(groups)
+		on_order: dict[str, dict[str, Any]] = {}
+		if items and left_out.readable("Purchase Order", "when open purchase orders are expected"):
+			on_order = domain.on_order_by_item(open_order_lines(items))
+		suppliers = default_suppliers(items, ctx.user.company) if items else {}
 
-	stock: dict[tuple[str, str], dict[str, Any]] = {(row["item_code"], row["warehouse"]): row for row in bins}
-	totals: dict[str, float] = {}
-	for row in bins:
-		totals[row["item_code"]] = totals.get(row["item_code"], 0.0) + float(row["actual_qty"] or 0)
 	due = []
 	for rule in rules:
-		if not rule.get("warehouse"):
-			continue
-		where = stock.get((rule["name"], rule["warehouse"]), {})
-		on_hand = float(where.get("actual_qty") or 0)
-		projected = float(where.get("projected_qty") or 0)
+		where = members.get(rule.get("warehouse_group") or "", {rule["warehouse"]})
+		quantities = domain.sum_bins(
+			row for row in bins if row["item_code"] == rule["name"] and row["warehouse"] in where
+		)
 		level = float(rule["level"] or 0)
-		state = domain.reorder_state(level, float(rule["reorder_qty"] or 0), on_hand, projected)
+		state = domain.reorder_state(
+			level, float(rule["reorder_qty"] or 0), quantities["actual_qty"], quantities["projected_qty"]
+		)
 		if not (state["reorder_now"] or state["on_hand_at_or_below_level"]):
 			continue
-		entry: dict[str, Any] = {
-			"name": rule["item_name"],
-			"item": rule["name"],
-			"unit": rule["stock_uom"],
-			"warehouse": rule["warehouse"],
-			"on_hand": domain.qty(on_hand),
-			"reorder_level": domain.qty(level),
-			"reorder_qty": domain.qty(rule["reorder_qty"]),
-			"projected": domain.qty(projected),
-			**state,
-			"on_order": domain.qty(where.get("ordered_qty")),
-		}
-		elsewhere = totals.get(rule["name"], 0.0) - on_hand
-		if elsewhere > domain.TOLERANCE:
-			entry["on_hand_elsewhere"] = domain.qty(elsewhere)
-		if expected.get(rule["name"], {}).get("next_due"):
-			entry["next_due"] = expected[rule["name"]]["next_due"].isoformat()
-		if suppliers.get(rule["name"]):
-			entry["preferred_supplier"] = suppliers[rule["name"]]
-		if rate_readable and rule.get("last_purchase_rate"):
-			entry["last_purchase_rate"] = domain.rate(rule["last_purchase_rate"])
-		due.append(entry)
-	# Items already below their level on the shelf come first; then those only reserved below it.
+		label = f"{rule['item_name']} ({rule['name']})"
+		fact = domain.reorder_fact(
+			label=label,
+			unit=rule["stock_uom"],
+			quantities=quantities,
+			level=level,
+			state=state,
+			supplier=suppliers.get(rule["name"]),
+		)
+		coming = on_order.get(rule["name"], {})
+		if quantities["ordered_qty"] > domain.TOLERANCE and coming.get("next_due"):
+			fact += f" The next order is due {domain.show_timing(coming['next_due'], today)}."
+		if len([r for r in rules if r["name"] == rule["name"]]) > 1:
+			fact = fact.replace(
+				f"{label}:", f"{label} in {rule.get('warehouse_group') or rule['warehouse']}:", 1
+			)
+		due.append({"rule": rule, "state": state, "quantities": quantities, "fact": fact, "label": label})
+	# Items already at or below their level on the shelf come first; then those only projected below it.
 	due.sort(
-		key=lambda entry: (not entry["on_hand_at_or_below_level"], not entry["reorder_now"], entry["item"])
+		key=lambda entry: (
+			not entry["state"]["on_hand_at_or_below_level"],
+			not entry["state"]["reorder_now"],
+			entry["rule"]["name"],
+		)
 	)
-	shown = due[:MAX_ROWS]
-	rule_count = sum(1 for rule in rules if rule.get("warehouse"))
-	content: dict[str, Any] = {
-		"rules_checked": rule_count,
-		"items_due": len(due),
-		"key_facts": [
-			f"{entry['name']} ({entry['item']}): {_why(entry)}" for entry in due[: domain.DISPLAY_ROWS]
-		],
-		"currency": ctx.user.currency,
-		"items": shown,
-	}
+
+	def suggestion(entry: dict[str, Any]) -> str:
+		if not entry["state"]["reorder_now"]:
+			return "None: enough on order"
+		text = domain.show_qty(entry["state"]["suggested_order_qty"], entry["rule"]["stock_uom"])
+		supplier = suppliers.get(entry["rule"]["name"])
+		return f"{text} from {supplier}" if supplier else text
+
+	facts = [
+		f"{domain.plural(len(due), 'item')} of {domain.plural(len(rules), 'reorder level')} checked "
+		+ ("need ordering." if len(due) != 1 else "needs ordering.")
+	]
+	facts += [entry["fact"] for entry in due[: MAX_FACTS - 1]]
+	if len(due) > MAX_FACTS - 1:
+		facts[-1:] = [facts[-1], f"{len(due) - (MAX_FACTS - 1)} more are in the table."]
+	content: dict[str, Any] = {"key_facts": facts[:MAX_FACTS]}
 	if due:
 		content["display"] = domain.display(
 			["Item", "On hand", "Reorder level", "Suggested order"],
 			[
 				[
-					f"{entry['name']} ({entry['item']})",
-					domain.show_qty(entry["on_hand"], entry["unit"]),
-					domain.show_qty(entry["reorder_level"], entry["unit"]),
-					_suggestion(entry),
+					entry["label"],
+					domain.show_qty(entry["quantities"]["actual_qty"], entry["rule"]["stock_uom"]),
+					domain.show_qty(entry["rule"]["level"], entry["rule"]["stock_uom"]),
+					suggestion(entry),
 				]
 				for entry in due
 			],
 		)
-	if len(due) > len(shown):
-		content["note"] = f"Only the first {len(shown)} of {len(due)} are shown."
-	if not due:
-		content["note"] = f"All {rule_count} reorder levels checked are above their level."
-	if left_out:
-		content["left_out"] = left_out_note(left_out)
+	content["items"] = [
+		{
+			"item": entry["rule"]["name"],
+			"name": entry["rule"]["item_name"],
+			"suggested_qty": entry["state"]["suggested_order_qty"],
+			"supplier": suppliers.get(entry["rule"]["name"]),
+		}
+		for entry in due[: domain.DISPLAY_ROWS]
+	]
+	if len(rules) == RULE_LIMIT:
+		content["not_checked"] = (
+			f"Only the first {RULE_LIMIT} reorder levels were checked; name an item or group."
+		)
+	if note := left_out.note():
+		content["left_out"] = note
+	shown = list(dict.fromkeys(entry["rule"]["name"] for entry in due))
 	return ToolResult(
 		content=content,
-		summary=_("Checked {0} reorder levels: {1} at or below").format(rule_count, len(due)),
+		summary=_("Checked {0}: {1} due").format(domain.plural(len(rules), "reorder level"), len(due)),
 		trace=Trace(
 			doctype="Bin",
 			report=None,
 			filters=tuple(conditions),
-			row_count=len(shown),
-			total_count=len(due),
-			list_route=list_route("Bin", [("item_code", "in", [entry["item"] for entry in shown])])
+			row_count=len(due),
+			total_count=len(rules),
+			list_route=list_route("Bin", [("item_code", "in", shown)])
 			if shown
 			else list_route("Item", [("item_code", "in", items)] if items else []),
 		),
 		refs=tuple(
-			doc_ref("Item", {"name": code, "item_name": name})
-			for code, name in list(dict.fromkeys((entry["item"], entry["name"]) for entry in shown))[
-				: domain.MAX_REFS
-			]
-		),
+			doc_ref("Item", {"name": entry["rule"]["name"], "item_name": entry["rule"]["item_name"]})
+			for entry in {entry["rule"]["name"]: entry for entry in due}.values()
+		)[: domain.MAX_REFS],
 	)
 
 
-def _why(entry: dict[str, Any]) -> str:
-	unit = entry["unit"]
-	on_hand = domain.show_qty(entry["on_hand"], unit)
-	level = domain.show_qty(entry["reorder_level"], unit)
-	if entry["on_hand_at_or_below_level"]:
-		return f"{on_hand} on hand is at or below the reorder level of {level}."
-	projected = domain.show_qty(entry["projected"], unit)
-	return (
-		f"{on_hand} on hand is above the reorder level of {level}, but after what is reserved for work "
-		f"orders and sales, and what is on order, {projected} is projected, so ERPNext would reorder."
-	)
-
-
-def _suggestion(entry: dict[str, Any]) -> str:
-	if not entry["reorder_now"]:
-		return "None: enough on order"
-	text = domain.show_qty(entry["suggested_order_qty"], entry["unit"])
-	return f"{text} from {entry['preferred_supplier']}" if entry.get("preferred_supplier") else text
-
-
-def _history(code: str, supplier: str | None, count: int) -> list[dict[str, Any]]:
+def order_lines(code: str, supplier: str | None, orders: int) -> list[dict[str, Any]]:
+	"""Lines of submitted purchase orders for one item, newest orders first, enough for `orders`
+	orders even when the item appears on several lines of one."""
 	filters: list[list[Any]] = [["docstatus", "=", 1], ["Purchase Order Item", "item_code", "=", code]]
 	if supplier:
 		filters.append(["supplier", "=", supplier])
@@ -365,21 +390,21 @@ def _history(code: str, supplier: str | None, count: int) -> list[dict[str, Any]
 			"name",
 			"supplier",
 			"transaction_date",
-			"currency",
 			"status",
 			"items.item_code as item_code",
 			"items.qty as qty",
-			"items.uom as uom",
-			"items.rate as rate",
+			"items.stock_qty as stock_qty",
 			"items.conversion_factor as conversion_factor",
+			"items.rate as rate",
+			"items.base_amount as amount",
 		],
 		order_by="transaction_date desc, name desc",
-		limit=count * 4,
+		limit=orders * 10,
 	)
-	return [row for row in rows if row["item_code"] == code][:count]
+	return [row for row in rows if row["item_code"] == code]
 
 
-def _prices(codes: list[str], today: Any) -> dict[str, list[dict[str, Any]]]:
+def current_prices(codes: list[str], today: date) -> dict[str, list[dict[str, Any]]]:
 	rows = frappe.get_list(
 		"Item Price",
 		filters={"item_code": ["in", codes], "buying": 1},
@@ -398,7 +423,9 @@ def _prices(codes: list[str], today: Any) -> dict[str, list[dict[str, Any]]]:
 
 def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolContext) -> ToolResult:
 	today = site_today(ctx.now)
+	currency = ctx.user.currency
 	conditions = []
+	left_out = LeftOut()
 	with expected_failures(_("purchase prices")):
 		require("Purchase Order", "Item")
 		items = match_items(tool_input.item.strip())
@@ -413,94 +440,115 @@ def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolC
 				"more specific word.",
 				summary=_("Found too many items matching {0}").format(tool_input.item),
 			)
-		supplier = _supplier(tool_input.supplier)
+		supplier = find_supplier(tool_input.supplier)
 		conditions.append(render_condition(_("Item"), "in", [row["name"] for row in items]))
 		if supplier:
 			conditions.append(render_condition(_("Supplier"), "=", supplier))
 		# Several items share the row budget; each still gets its latest two orders to compare.
 		per_item = tool_input.orders if len(items) == 1 else min(tool_input.orders, 3)
-		histories = {row["name"]: _history(row["name"], supplier, per_item) for row in items}
-		left_out = []
+		lines = {row["name"]: order_lines(row["name"], supplier, per_item) for row in items}
 		prices: dict[str, list[dict[str, Any]]] = {}
-		if may_read("Item Price"):
-			prices = _prices([row["name"] for row in items], today)
-		else:
-			left_out.append("current price list rates (Item Price)")
+		see_prices = left_out.readable("Item Price", "current price list rates")
+		if see_prices:
+			prices = current_prices([row["name"] for row in items], today)
 
 	results = []
 	for item in items:
-		history = histories[item["name"]]
-		orders = [
-			{
-				"order": row["name"],
-				"date": domain.as_date(row["transaction_date"]).isoformat(),
-				"supplier": row["supplier"],
-				"qty": domain.qty(row["qty"]),
-				"unit": row["uom"],
-				"rate": domain.rate(row["rate"]),
-				**({"currency": row["currency"]} if row["currency"] != ctx.user.currency else {}),
-			}
-			for row in history
-		]
-		entry: dict[str, Any] = {"name": item["item_name"], "item": item["name"], "orders": orders}
-		if len(history) >= 2:
-			# Compared per stock unit, so orders in different units still compare.
-			latest, previous = (
-				float(row["rate"] or 0) / float(row["conversion_factor"] or 1) for row in history[:2]
-			)
-			entry["change_since_previous_order"] = domain.price_change(previous, latest)
-		elif not history:
-			entry["note"] = "No submitted purchase order for this item" + (
-				f" from {supplier}." if supplier else "."
-			)
-		if not left_out:
-			price_rows = prices.get(item["name"], [])
-			wanted = supplier or (history[0]["supplier"] if history else None)
-			supplier_rate = next((row for row in price_rows if wanted and row["supplier"] == wanted), None)
-			standard = next((row for row in price_rows if not row["supplier"]), None)
-			if supplier_rate:
-				entry["supplier_price"] = {
-					"supplier": wanted,
-					"rate": domain.rate(supplier_rate["price_list_rate"]),
-					"price_list": supplier_rate["price_list"],
-				}
-			if standard:
-				entry["standard_buying_rate"] = {
-					"rate": domain.rate(standard["price_list_rate"]),
-					"price_list": standard["price_list"],
-				}
-		results.append(entry)
+		history = domain.order_prices(lines[item["name"]], per_item)
+		change = domain.price_change(history[1].rate, history[0].rate) if len(history) >= 2 else None
+		results.append({"item": item, "history": history, "change": change})
+	unit_of = {entry["item"]["name"]: entry["item"]["stock_uom"] for entry in results}
 
-	changes = [entry.get("change_since_previous_order") for entry in results]
-	up = sum(1 for change in changes if change and change["direction"] == "up")
-	down = sum(1 for change in changes if change and change["direction"] == "down")
-	content: dict[str, Any] = {"currency": ctx.user.currency, "items": results}
-	if supplier:
-		content["supplier"] = supplier
-	if len(results) > 1:
-		content["summary"] = f"{len(results)} items: {up} up, {down} down since their previous order"
-	if left_out:
-		content["left_out"] = left_out_note(left_out)
-	content["display"] = _price_display(results, ctx.user.currency, today)
-	# The orders behind a price change first: the latest two of each item that moved.
-	moved = sorted(
-		results,
-		key=lambda entry: (
-			(entry.get("change_since_previous_order") or {}).get("direction") not in ("up", "down")
-		),
-	)
-	order_names = list(dict.fromkeys(order["order"] for entry in moved for order in entry["orders"][:2]))[
-		: domain.MAX_REFS
-	]
-	status = {row["name"]: row["status"] for history in histories.values() for row in history}
-	first = results[0]
-	change = first.get("change_since_previous_order")
-	if len(results) == 1 and change:
-		summary = _("{0}: latest price {1}, {2} {3}% on the previous order").format(
-			first["item"], first["orders"][0]["rate"], _(change["direction"]), change["percent"]
+	def price(code: str, order: domain.OrderPrice) -> str:
+		return (
+			f"{domain.show_rate(order.rate, unit_of[code], currency)} ({domain.show_date(order.date, today)})"
+		)
+
+	facts = []
+	for entry in sorted(
+		results, key=lambda entry: (entry["change"] or {}).get("direction") not in ("up", "down")
+	):
+		code, history, change = entry["item"]["name"], entry["history"], entry["change"]
+		label = f"{entry['item']['item_name']} ({code})"
+		if change:
+			facts.append(
+				f"{label}: {domain.show_change(change, currency)} on the previous order, from "
+				f"{price(code, history[1])} to {price(code, history[0])}."
+			)
+		elif history:
+			facts.append(f"{label}: only one order, at {price(code, history[0])}; nothing to compare with.")
+		else:
+			facts.append(
+				f"{label}: no submitted purchase order" + (f" from {supplier}." if supplier else ".")
+			)
+		if see_prices:
+			rows = prices.get(code, [])
+			wanted = supplier or (history[0].supplier if history else None)
+			listed = next((row for row in rows if wanted and row["supplier"] == wanted), None)
+			standard = next((row for row in rows if not row["supplier"]), None)
+			parts = []
+			if listed:
+				parts.append(
+					f"{domain.show_rate(listed['price_list_rate'], unit_of[code], currency)} from {wanted}"
+				)
+			if standard:
+				parts.append(
+					f"{domain.show_rate(standard['price_list_rate'], unit_of[code], currency)} standard"
+				)
+			if parts:
+				facts.append(f"{label} price list now: " + "; ".join(parts) + ".")
+	content: dict[str, Any] = {"key_facts": facts[:MAX_FACTS]}
+	if len(results) == 1:
+		code = results[0]["item"]["name"]
+		content["display"] = domain.display(
+			["Date", "Supplier", "Qty", "Price"],
+			[
+				[
+					domain.show_date(order.date, today),
+					order.supplier,
+					domain.show_qty(order.stock_qty, unit_of[code]),
+					domain.show_rate(order.rate, unit_of[code], currency),
+				]
+				for order in results[0]["history"]
+			],
 		)
 	else:
-		summary = _("Checked purchase prices for {0} items: {1} up, {2} down").format(len(results), up, down)
+		rows = []
+		for entry in sorted(
+			results, key=lambda entry: (entry["change"] or {}).get("direction") in (None, "unchanged")
+		):
+			code, history, change = entry["item"]["name"], entry["history"], entry["change"]
+			rows.append(
+				[
+					f"{entry['item']['item_name']} ({code})",
+					price(code, history[1]) if len(history) > 1 else "",
+					price(code, history[0]) if history else "",
+					domain.show_change(change, currency)
+					if change
+					else ("Only one order" if history else "No orders"),
+				]
+			)
+		content["display"] = domain.display(["Item", "Previous order", "Latest order", "Change"], rows)
+	content["items"] = [
+		{"item": entry["item"]["name"], "orders": [order.order for order in entry["history"]]}
+		for entry in results
+	]
+	if supplier:
+		content["supplier"] = supplier
+	if note := left_out.note():
+		content["left_out"] = note
+
+	# The orders behind a price change first: the latest two of each item that moved.
+	moved = sorted(results, key=lambda entry: (entry["change"] or {}).get("direction") not in ("up", "down"))
+	order_names = list(dict.fromkeys(order.order for entry in moved for order in entry["history"][:2]))
+	status = {row["name"]: row["status"] for rows in lines.values() for row in rows}
+	first = results[0]
+	if len(results) == 1 and first["change"]:
+		summary = _("{0}: {1} on the previous order").format(
+			first["item"]["name"], domain.show_change(first["change"], currency)
+		)
+	else:
+		summary = _("Checked purchase prices for {0}").format(domain.plural(len(results), "item"))
 	return ToolResult(
 		content=content,
 		summary=summary,
@@ -508,59 +556,15 @@ def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolC
 			doctype="Purchase Order",
 			report=None,
 			filters=tuple(conditions),
-			row_count=sum(len(entry["orders"]) for entry in results),
+			row_count=sum(len(entry["history"]) for entry in results),
 			total_count=None,
 			list_route=list_route(
 				"Purchase Order",
 				[("docstatus", "=", 1), *([("supplier", "=", supplier)] if supplier else [])],
 			),
 		),
-		refs=tuple(doc_ref("Purchase Order", {"name": name, "status": status[name]}) for name in order_names),
-	)
-
-
-def _price_display(results: list[dict[str, Any]], currency: str, today: Any) -> dict[str, Any]:
-	def price(order: dict[str, Any]) -> str:
-		return f"{domain.show_money(order['rate'], currency)} ({domain.show_date(order['date'], today)})"
-
-	if len(results) == 1:
-		return domain.display(
-			["Date", "Supplier", "Qty", "Rate"],
-			[
-				[
-					domain.show_date(order["date"], today),
-					order["supplier"],
-					domain.show_qty(order["qty"], order["unit"]),
-					domain.show_money(order["rate"], currency),
-				]
-				for order in results[0]["orders"]
-			],
-		)
-	rows = []
-	# Items whose price moved first.
-	for entry in sorted(
-		results,
-		key=lambda entry: (
-			(entry.get("change_since_previous_order") or {}).get("direction") in (None, "unchanged")
+		refs=tuple(
+			doc_ref("Purchase Order", {"name": name, "status": status[name]})
+			for name in order_names[: domain.MAX_REFS]
 		),
-	):
-		orders = entry["orders"]
-		change = entry.get("change_since_previous_order")
-		if change:
-			sign = "+" if change["amount"] > 0 else ""
-			moved = (
-				f"{sign}{domain.show_money(change['amount'], currency)} ({sign}{change['percent']}%)"
-				if change["direction"] != "unchanged"
-				else "No change"
-			)
-		else:
-			moved = "Only one order" if orders else "No orders"
-		rows.append(
-			[
-				f"{entry['name']} ({entry['item']})",
-				price(orders[1]) if len(orders) > 1 else "",
-				price(orders[0]) if orders else "",
-				moved,
-			]
-		)
-	return domain.display(["Item", "Previous order", "Latest order", "Change"], rows)
+	)
