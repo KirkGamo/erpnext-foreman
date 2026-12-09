@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en-NZ" data-theme="light">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Foreman panel harness</title>
+		<!-- Built by build.sh: the real panel bundle and stylesheet, and Desk's own stylesheet. -->
+		<script src="manifest.js"></script>
+		<script>
+			(function () {
+				const params = new URLSearchParams(location.hash.slice(1));
+				const theme = params.get("theme") === "dark" ? "dark" : "light";
+				document.documentElement.setAttribute("data-theme", theme);
+				for (const href of [HARNESS_ASSETS.desk_css, HARNESS_ASSETS.panel_css]) {
+					document.write('<link rel="stylesheet" href="' + href + '" />');
+				}
+			})();
+		</script>
+		<style>
+			/* Harness furniture only: a stand-in page behind the panel and the controls. */
+			body {
+				margin: 0;
+				background: var(--surface-base);
+				color: var(--ink-gray-8);
+				font-family: var(--font-stack);
+			}
+			.harness-page {
+				padding: 24px;
+				max-width: 720px;
+			}
+			.harness-page h1 {
+				font-size: var(--text-3xl, 20px);
+				font-weight: var(--font-weight-semibold);
+				color: var(--ink-gray-9);
+				margin: 12px 0;
+			}
+			.harness-page p {
+				color: var(--ink-gray-6);
+			}
+			.harness-controls {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 8px 16px;
+				align-items: center;
+				font-size: var(--text-sm);
+			}
+			.harness-controls select,
+			.harness-controls button {
+				height: 28px;
+				max-width: 100%;
+			}
+			#ctl-scenario {
+				max-width: 240px;
+			}
+		</style>
+	</head>
+	<body>
+		<main class="harness-page">
+			<div class="harness-controls" role="region" aria-label="Harness controls">
+				<button
+					id="launcher"
+					type="button"
+					aria-expanded="false"
+					aria-controls="fm-drawer"
+				>
+					Foreman (Ctrl+J)
+				</button>
+				<label
+					>Scenario
+					<select id="ctl-scenario"></select
+				></label>
+				<label
+					>Theme
+					<select id="ctl-theme">
+						<option>light</option>
+						<option>dark</option>
+					</select></label
+				>
+				<label
+					>Speed
+					<select id="ctl-speed">
+						<option value="1">recorded</option>
+						<option value="0.3">fast</option>
+						<option value="0.1">very fast</option>
+						<option value="0">instant</option>
+					</select></label
+				>
+				<label><input id="ctl-wide" type="checkbox" /> Wide</label>
+			</div>
+			<h1>Harbour Warehouse</h1>
+			<p>A stand-in for the Desk page behind the panel. Project PROJ-0003.</p>
+		</main>
+
+		<script src="stubs.js"></script>
+		<script src="scenarios.js"></script>
+		<script>
+			(function () {
+				const params = new URLSearchParams(location.hash.slice(1));
+				const select = document.getElementById("ctl-scenario");
+				for (const [name, scenario] of Object.entries(H.SCENARIOS)) {
+					select.add(new Option(scenario.label, name, false, name === H.scenario));
+				}
+				document.getElementById("ctl-theme").value = params.get("theme") || "light";
+				document.getElementById("ctl-speed").value = params.get("speed") || "1";
+				document.getElementById("ctl-wide").checked = params.get("wide") === "1";
+
+				function go() {
+					const next = new URLSearchParams({
+						scenario: select.value,
+						theme: document.getElementById("ctl-theme").value,
+						speed: document.getElementById("ctl-speed").value,
+					});
+					if (document.getElementById("ctl-wide").checked) next.set("wide", "1");
+					location.hash = next.toString();
+				}
+				document
+					.querySelectorAll(".harness-controls select, #ctl-wide")
+					.forEach((el) => el.addEventListener("change", go));
+				// Each scenario starts from a fresh page: the panel is a singleton.
+				window.addEventListener("hashchange", () => location.reload());
+
+				document
+					.getElementById("launcher")
+					.addEventListener("click", () => foreman.panel.toggle());
+				window.addEventListener(
+					"keydown",
+					(event) => {
+						if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "j") {
+							event.preventDefault();
+							foreman.panel.toggle();
+						}
+					},
+					true
+				);
+
+				const script = document.createElement("script");
+				script.src = HARNESS_ASSETS.panel_js;
+				script.onload = () => H.start();
+				document.body.append(script);
+			})();
+		</script>
+	</body>
+</html>
