@@ -1,0 +1,233 @@
+# ERPNext v16 with the foreman app, for local development and demos.
+# Derived from frappe_docker v4.4.0+f16 pwd.yml. Run from the repository root:
+#   docker compose -f docker/compose.yaml up -d --build
+name: foreman
+
+x-app: &app
+  image: foreman-erpnext:dev
+  # The backend service builds this tag; the others reuse it and must never try to pull it.
+  pull_policy: never
+  networks:
+    - frappe_network
+  volumes:
+    - sites:/home/frappe/frappe-bench/sites
+    - logs:/home/frappe/frappe-bench/logs
+
+x-redis-env: &redis-env
+  FRAPPE_REDIS_CACHE: redis://redis-cache:6379
+  FRAPPE_REDIS_QUEUE: redis://redis-queue:6379
+
+x-after-site: &after-site
+  depends_on:
+    create-site:
+      condition: service_completed_successfully
+
+services:
+  configurator:
+    <<: *app
+    restart: "no"
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        ls -1 apps > sites/apps.txt
+        bench set-config -g db_host "$$DB_HOST"
+        bench set-config -gp db_port "$$DB_PORT"
+        bench set-config -g redis_cache "redis://$$REDIS_CACHE"
+        bench set-config -g redis_queue "redis://$$REDIS_QUEUE"
+        bench set-config -g redis_socketio "redis://$$REDIS_QUEUE"
+        bench set-config -gp socketio_port "$$SOCKETIO_PORT"
+        # The realtime server checks each socket's session with the web server. Without these it
+        # would call the public site name, which does not resolve inside the network.
+        bench set-config -g webserver_host "$$WEBSERVER_HOST"
+        bench set-config -gp webserver_port "$$WEBSERVER_PORT"
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      REDIS_CACHE: redis-cache:6379
+      REDIS_QUEUE: redis-queue:6379
+      SOCKETIO_PORT: "9000"
+      WEBSERVER_HOST: backend
+      WEBSERVER_PORT: "8000"
+
+  create-site:
+    <<: *app
+    restart: "no"
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        if [ -d "sites/$$SITE_NAME" ]; then
+          # new-site does not clean up after a failure, so a site folder alone proves nothing.
+          installed=$$(bench --site "$$SITE_NAME" list-apps 2>/dev/null || true)
+          if grep -q '^erpnext[[:space:]]' <<<"$$installed" && grep -q '^foreman[[:space:]]' <<<"$$installed"; then
+            echo "Site $$SITE_NAME exists; running migrate"
+            bench --site "$$SITE_NAME" migrate
+          else
+            echo "Site $$SITE_NAME was not created completely." >&2
+            echo "Reset it with: docker compose -f docker/compose.yaml down -v" >&2
+            exit 1
+          fi
+        else
+          echo "Creating site $$SITE_NAME"
+          bench new-site "$$SITE_NAME" \
+            --mariadb-user-host-login-scope='%' \
+            --db-root-username=root \
+            --db-root-password="$$DB_ROOT_PASSWORD" \
+            --admin-password="$$ADMIN_PASSWORD" \
+            --install-app erpnext \
+            --install-app foreman \
+            --set-default
+        fi
+        bench --site "$$SITE_NAME" set-config -p mute_emails 1
+        bench --site "$$SITE_NAME" set-config host_name "http://$$SITE_NAME:8080"
+        echo "Site $$SITE_NAME is ready"
+    environment:
+      SITE_NAME: foreman.localhost
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      DB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-admin}
+    depends_on:
+      configurator:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+
+  backend:
+    <<: [*app, *after-site]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    pull_policy: missing
+    restart: unless-stopped
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "-H", "Host: foreman.localhost", "http://localhost:8000/api/method/ping"]
+      start_period: 60s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  websocket:
+    <<: [*app, *after-site]
+    restart: unless-stopped
+    command: ["node", "/home/frappe/frappe-bench/apps/frappe/socketio.js"]
+    environment:
+      <<: *redis-env
+    healthcheck:
+      # Any HTTP response means the server is listening; a refused connection fails.
+      test: ["CMD", "curl", "-sS", "-o", "/dev/null", "http://localhost:9000/socket.io/?EIO=4&transport=polling"]
+      start_period: 20s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  frontend:
+    <<: *app
+    restart: unless-stopped
+    command: ["nginx-entrypoint.sh"]
+    stop_signal: SIGQUIT
+    stop_grace_period: 10s
+    environment:
+      BACKEND: backend:8000
+      SOCKETIO: websocket:9000
+      FRAPPE_SITE_NAME_HEADER: foreman.localhost
+      UPSTREAM_REAL_IP_ADDRESS: 127.0.0.1
+      UPSTREAM_REAL_IP_HEADER: X-Forwarded-For
+      UPSTREAM_REAL_IP_RECURSIVE: "off"
+      PROXY_READ_TIMEOUT: 120
+      CLIENT_MAX_BODY_SIZE: 50m
+    ports:
+      - "8080:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+      websocket:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/api/method/ping"]
+      start_period: 20s
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  queue-short:
+    <<: [*app, *after-site]
+    restart: unless-stopped
+    command: ["bench", "worker", "--queue", "short,default"]
+    environment:
+      <<: *redis-env
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+  queue-long:
+    <<: [*app, *after-site]
+    restart: unless-stopped
+    command: ["bench", "worker", "--queue", "long,default,short"]
+    environment:
+      <<: *redis-env
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+  scheduler:
+    <<: [*app, *after-site]
+    restart: unless-stopped
+    command: ["bench", "schedule"]
+
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    networks:
+      - frappe_network
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --innodb-snapshot-isolation=OFF
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-admin}
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      start_period: 10s
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - db-data:/var/lib/mysql
+
+  redis-cache:
+    image: redis:6.2-alpine
+    restart: unless-stopped
+    networks:
+      - frappe_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-queue:
+    image: redis:6.2-alpine
+    restart: unless-stopped
+    networks:
+      - frappe_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - redis-queue-data:/data
+
+volumes:
+  sites:
+  logs:
+  db-data:
+  redis-queue-data:
+
+networks:
+  frappe_network:
