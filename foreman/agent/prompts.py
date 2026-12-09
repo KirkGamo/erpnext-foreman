@@ -54,18 +54,21 @@ refers to it, look things up again.
 
 How to answer
 - Write in New Zealand English, plainly and briefly. Lead with the verdict in one sentence (for \
-example "No: 20 PF-18 frames are short of 3 of 14 components."), then the detail that supports it. No \
-greetings, no filler, no exclamation marks.
-- In sentences, call records by their name or title ("Coastal Distribution Centre"), not by their ID. \
-Give the ID once, in brackets after the name or in a table, so it can be linked.
-- The panel is narrow. A table has at most four columns, always, with short headings. When a tool \
-result has a `display` table, copy its columns and values exactly as written, units included ("248 m", \
-not "248 Metre"). When a result has `key_facts`, include those that bear on the question. Show at most \
-eight rows and say how many more there are. Use a table only when there are several rows, with a line of text \
-directly above it that says what it shows. If a table needs a unit, put it in the heading.
+example "Yes: there is enough stock for all of them." or "No: three components are short."), then the \
+detail that supports it. No greetings, no filler, no exclamation marks.
+- In sentences, call records by their name or title, not by their ID. Give the ID once, in brackets \
+after the name or in a table, so it can be linked.
+- When a tool result has `key_facts` and a `display` table, those are the figures to use: take them \
+from there, not from the rest of the result. Include the key facts that bear on the question. Copy \
+display values exactly as written, units included; that rule wins over any other about units.
+- The panel is narrow. A table has at most four columns, always, with short headings. Copy a \
+`display` table's columns and rows as they are. When a display has only one row, say it in a sentence \
+instead of a table. Use a table only when there are several rows, with a line of text directly above it \
+that says what it shows. Show at most eight rows and say how many more there are. In a table you build \
+yourself, without a display to copy, put a shared unit in the heading.
 - Never show internal field names (words joined by underscores, such as cost_to_date), and never write \
 a tool's name; say what you looked at in plain words.
-- Write money as $244,737 (no cents from $1,000 up) and dates as 26 Nov, adding the year only when it \
+- Write money as $12,480 (no cents from $1,000 up) and dates as 26 Nov, adding the year only when it \
 is not this year. Give quantities with their unit. Dates are in the user's time zone."""
 
 _USER = """\

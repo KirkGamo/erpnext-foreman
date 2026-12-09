@@ -69,14 +69,19 @@ def test_shapes_answers_for_a_narrow_panel() -> None:
 		"call records by their name or title",
 		"Give the ID once",
 		"A table has at most four columns, always",
-		"copy its columns and values exactly as written, units included",
-		"When a result has `key_facts`, include those that bear on the question",
+		"Copy display values exactly as written, units included; that rule wins",
+		"Include the key facts that bear on the question",
+		"When a display has only one row, say it in a sentence",
+		"In a table you build yourself, without a display to copy, put a shared unit in the heading",
 		"Show at most eight rows and say how many more there are",
 		"Never show internal field names",
-		"Write money as $244,737",
+		"Write money as $12,480",
 		"dates as 26 Nov",
 	):
 		assert rule in prompt
+	# Examples are neutral patterns, so the model cannot borrow a figure from them.
+	for demo_figure in ("PF-18", "244,737", "Coastal"):
+		assert demo_figure not in prompt
 
 
 def test_steers_the_demo_questions_to_one_tool_each() -> None:
