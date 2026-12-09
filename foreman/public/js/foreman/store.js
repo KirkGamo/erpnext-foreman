@@ -1,15 +1,34 @@
-// The panel's reactive state. The rules for changing it live in turns.js.
+// The panel's reactive state, wired to Frappe and the browser. The conversation with the server is
+// in client.js and its rules in turns.js; this file adds Vue, Frappe, storage and the page.
 
-import { reactive } from "vue";
-import * as turns from "./turns";
+import { reactive, watch } from "vue";
+import * as turns from "./turns.js";
+import { make_client } from "./client.js";
+import { page_context } from "./routes.js";
 
 export const EVENT_NAME = "foreman_event";
+const API = "foreman.api.";
+const WATCHDOG_MS = 1000;
 
 export const state = reactive(turns.make_state());
+
+// What is not the conversation: the page the user is on, starter prompts and layout.
+export const ui = reactive({
+	page: null,
+	page_label: null,
+	page_removed: false,
+	prompts: null,
+	prompts_for: null,
+	last_prompt: "",
+	wide: false,
+	// A clock for "still working", ticked by the watchdog.
+	now: Date.now(),
+});
 
 const messages = {
 	send_failed: () => __("Couldn't send your message. Try again."),
 	stalled: () => __("No reply yet. Check your connection and try again."),
+	new_conversation: () => __("New conversation started."),
 };
 
 let ref_counter = 0;
@@ -20,15 +39,177 @@ function new_client_ref() {
 	return `fm-${Date.now().toString(36)}-${ref_counter}-${random}`;
 }
 
-export const is_busy = () => turns.is_busy(state);
+// ---------------------------------------------------------------------------------------------
+// Remembered per user in this browser
 
-export const add_local_turn = (text) => turns.add_local_turn(state, text, new_client_ref());
+function storage_key(name) {
+	return `foreman:${name}:${frappe.session.user}`;
+}
 
-export const accept_response = (turn, response) =>
-	turns.accept_response(state, turn, response, Date.now(), messages.send_failed());
+const storage = {
+	get(name) {
+		try {
+			return localStorage.getItem(storage_key(name));
+		} catch {
+			return null;
+		}
+	},
+	set(name, value) {
+		try {
+			if (value === null || value === undefined || value === false) {
+				localStorage.removeItem(storage_key(name));
+			} else {
+				localStorage.setItem(storage_key(name), String(value));
+			}
+		} catch {
+			// Storage can be full or blocked; the panel works without it.
+		}
+	},
+};
 
-export const fail_send = (turn) => turns.fail_send(state, turn, messages.send_failed());
+function call(method, args, type) {
+	return new Promise((resolve, reject) => {
+		frappe
+			.call({ method: API + method, type, args })
+			.then((r) => resolve(r && r.message), reject);
+	});
+}
 
-export const expire_stalled = () => turns.expire_stalled(state, Date.now(), messages.stalled());
+const client = make_client({
+	state,
+	call,
+	storage,
+	now: () => Date.now(),
+	new_ref: new_client_ref,
+	messages,
+	on_reset: () => load_prompts(),
+});
 
-export const apply_event = (event) => turns.apply_event(state, event, Date.now());
+export const resync = client.resync;
+export const retry = client.retry;
+export const resend = client.resend;
+export const stop = client.stop;
+
+export function send(text) {
+	if (turns.is_busy(state) || state.closed || !(text || "").trim()) return false;
+	const page = ui.page_removed ? null : ui.page;
+	client.send(text, page);
+	ui.last_prompt = text.trim();
+	// The chip comes back for the next message.
+	ui.page_removed = false;
+	return true;
+}
+
+export function new_conversation() {
+	client.new_conversation();
+	load_prompts();
+}
+
+// ---------------------------------------------------------------------------------------------
+// The page the user is on
+
+function page_title(page, route) {
+	if (page.view === "workspace") return route[1] ? String(route[1]) : null;
+	if (page.view !== "form") return page.doctype || null;
+	const frm = window.cur_frm;
+	if (frm && frm.doctype === page.doctype && frm.docname === page.docname && frm.doc) {
+		try {
+			const title = frm.get_title ? frm.get_title() : null;
+			if (title) return String(title);
+		} catch {
+			// Fall back to the record's name.
+		}
+	}
+	return page.docname;
+}
+
+export function update_page() {
+	const route = typeof frappe.get_route === "function" ? frappe.get_route() : [];
+	const page = page_context(route, window.location.pathname);
+	const changed = JSON.stringify(page) !== JSON.stringify(ui.page);
+	ui.page = page;
+	ui.page_label = page.view === "other" ? null : page_title(page, route || []);
+	if (changed) {
+		ui.page_removed = false;
+		if (!state.turns.length) load_prompts();
+	}
+}
+
+export function remove_page() {
+	ui.page_removed = true;
+	ui.prompts_for = null;
+	if (!state.turns.length) load_prompts();
+}
+
+export function load_prompts() {
+	const page = ui.page_removed ? null : ui.page;
+	const key = JSON.stringify(page);
+	if (ui.prompts_for === key) return;
+	ui.prompts_for = key;
+	const args = page ? { page: JSON.stringify(page) } : {};
+	call("get_starter_prompts", args, "GET").then(
+		(r) => {
+			if (ui.prompts_for === key) ui.prompts = (r && r.ok && r.prompts) || [];
+		},
+		() => {
+			if (ui.prompts_for === key) ui.prompts = [];
+		}
+	);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Start-up
+
+export function set_wide(wide) {
+	ui.wide = wide;
+	storage.set("wide", wide ? "1" : null);
+}
+
+// Called each time the panel opens: pick up the remembered conversation and bring it up to date.
+export function on_open() {
+	update_page();
+	client.recover();
+	if (!state.turns.length) load_prompts();
+}
+
+let watchdog = null;
+let stop_watching = null;
+
+// The clock runs only while the panel is open and a turn is waiting on the server.
+function set_watchdog(running) {
+	if (running && !watchdog) {
+		ui.now = Date.now();
+		watchdog = setInterval(() => {
+			ui.now = Date.now();
+			client.tick();
+		}, WATCHDOG_MS);
+	} else if (!running && watchdog) {
+		clearInterval(watchdog);
+		watchdog = null;
+	}
+}
+
+export function start() {
+	ui.wide = storage.get("wide") === "1";
+	frappe.realtime.on(EVENT_NAME, client.on_event);
+	// After a dropped connection the panel may have missed events.
+	const socket = frappe.realtime.socket;
+	if (socket && typeof socket.on === "function") {
+		let connected_once = socket.connected;
+		socket.on("connect", () => {
+			if (connected_once && state.open) client.recover();
+			connected_once = true;
+		});
+	}
+	if (window.$) $(document).on("page-change", () => setTimeout(update_page, 0));
+	stop_watching = watch(
+		() => state.open && turns.is_busy(state),
+		(running) => set_watchdog(running),
+		{ immediate: true }
+	);
+}
+
+export function stop_watchdog() {
+	if (stop_watching) stop_watching();
+	set_watchdog(false);
+}

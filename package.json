@@ -1,0 +1,9 @@
+{
+	"name": "foreman",
+	"private": true,
+	"description": "Browser dependencies of the Foreman panel, bundled by bench build",
+	"license": "GPL-3.0-only",
+	"dependencies": {
+		"dompurify": "3.4.18"
+	}
+}
