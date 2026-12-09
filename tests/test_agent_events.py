@@ -1,6 +1,16 @@
 import pytest
 
-from foreman.agent.events import ENVELOPE_KEYS, TurnEvents
+from foreman.agent.events import ENVELOPE_KEYS, TurnEvents, action_updated
+
+
+def test_action_updated_carries_the_whole_action_and_no_sequence() -> None:
+	action = {"id": "act_1", "status": "executed"}
+	event = action_updated("ses_1", "turn_1", action)
+	assert event["type"] == "action_updated"
+	assert event["seq"] is None
+	assert (event["session"], event["turn"], event["action"]) == ("ses_1", "turn_1", action)
+	with pytest.raises(ValueError):
+		action_updated("", "turn_1", action)
 
 
 def fields(event: dict) -> dict:

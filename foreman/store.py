@@ -12,6 +12,7 @@ from typing import Any
 import frappe
 
 from foreman.access import store_writes
+from foreman.agent import actions
 from foreman.agent.events import iso_utc
 from foreman.agent.llm import Message
 from foreman.agent.loop import ActionOutcome, MessageMeta, ToolLogEntry, TurnResult
@@ -55,21 +56,55 @@ def action_status(status: str, expires_at: datetime | None, now: datetime | None
 	return ACTION_STATUS.get(status, status.lower().replace(" ", "_"))
 
 
-def action_dict(doc: Any) -> dict[str, Any]:
+def draft_state(doc: Any) -> actions.DraftState | None:
+	"""What `discard_draft` needs to know about the record an executed action created."""
+	if not (doc.result_doctype and doc.result_name):
+		return None
+	row = frappe.db.get_value(
+		doc.result_doctype, doc.result_name, ["docstatus", "modified", "owner"], as_dict=True
+	)
+	if not row:
+		return actions.DraftState(False, 0, None, None, "", False)
+	return actions.DraftState(
+		exists=True,
+		docstatus=int(row.docstatus or 0),
+		modified=from_db(row.modified),
+		created_modified=from_db(doc.result_modified),
+		owner=row.owner,
+		may_delete=bool(
+			frappe.has_permission(doc.result_doctype, "delete", doc=doc.result_name, user=doc.user)
+		),
+	)
+
+
+def _result_ref(doc: Any, preview: dict[str, Any]) -> dict[str, Any] | None:
+	"""The record the receipt links to: the draft, or for a comment the record it is on."""
+	if not (doc.result_doctype and doc.result_name):
+		return None
+	if doc.result_doctype == "Comment":
+		target = next((f["value"] for f in preview.get("fields") or [] if f.get("type") == "doc"), None)
+		if isinstance(target, dict):
+			return {**target, "status": None, "indicator": None}
+	submittable = frappe.get_meta(doc.result_doctype).is_submittable
+	return {
+		"doctype": doc.result_doctype,
+		"name": doc.result_name,
+		"title": None,
+		# A draft is shown as ERPNext words and colours it.
+		"status": "Draft" if submittable else None,
+		"indicator": "red" if submittable else None,
+	}
+
+
+def action_dict(doc: Any, *, with_draft_state: bool = True) -> dict[str, Any]:
 	"""A Foreman Action row in the shape of section 4.1."""
 	preview = loads(doc.preview, {}) or {}
 	expires_at = from_db(doc.expires_at)
 	decided_at = from_db(doc.decided_at)
 	status = action_status(doc.status, expires_at)
-	result = None
-	if doc.result_doctype and doc.result_name:
-		result = {
-			"doctype": doc.result_doctype,
-			"name": doc.result_name,
-			"title": None,
-			"status": None,
-			"indicator": None,
-		}
+	can_discard_draft = False
+	if status == "executed" and with_draft_state:
+		can_discard_draft = actions.draft_refusal(doc.status, doc.user, draft_state(doc)) is None
 	return {
 		**preview,
 		"id": doc.name,
@@ -80,7 +115,9 @@ def action_dict(doc: Any) -> dict[str, Any]:
 		"doctype": doc.reference_doctype or preview.get("doctype"),
 		"expires_at": iso_utc(expires_at) if expires_at else None,
 		"decided_at": iso_utc(decided_at) if decided_at else None,
-		"doc": result,
+		"decided_by": doc.decided_by or None,
+		"doc": _result_ref(doc, preview),
+		"can_discard_draft": can_discard_draft,
 		"message": doc.error if status == "failed" else None,
 	}
 
@@ -89,10 +126,13 @@ def _outcome_line(row: Any) -> str:
 	"""How the context block tells the model what became of a proposal. Not translated: the model
 	reads it, not the user."""
 	target = f"{row.result_doctype} {row.result_name}" if row.result_name else row.reference_doctype
+	draft = bool(row.result_doctype) and bool(frappe.get_meta(row.result_doctype).is_submittable)
 	match row.status:
 		case "Executed":
+			if row.result_doctype == "Comment":
+				return "approved: the comment was added"
 			verb = {"Update": "updated", "Submit": "submitted"}.get(row.kind, "created")
-			suffix = "" if row.kind == "Submit" else " as a draft"
+			suffix = " as a draft" if draft and row.kind != "Submit" else ""
 			return f"approved: {verb} {target}{suffix}"
 		case "Discarded":
 			return "discarded by the user"
@@ -269,4 +309,4 @@ class FrappeStore:
 		return stop_requested(turn_id)
 
 	def get_action(self, action_id: str) -> dict[str, Any]:
-		return action_dict(frappe.get_doc(ACTION, action_id))
+		return action_dict(frappe.get_doc(ACTION, action_id), with_draft_state=False)

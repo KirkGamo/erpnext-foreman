@@ -35,6 +35,9 @@ fixtures = [{"dt": "Role", "filters": [["name", "=", "Foreman User"]]}]
 after_install = "foreman.settings.ensure_defaults"
 after_migrate = "foreman.settings.ensure_defaults"
 
+# A Foreman Action names the draft it created; that audit record must not stop the user deleting the draft.
+ignore_links_on_delete = ["Foreman Action"]
+
 # A Foreman User reads only their own sessions, turns, actions and tool log entries
 # (docs/contracts.md section 7).
 has_permission = {

@@ -11,16 +11,18 @@ import frappe
 from frappe import _
 
 from foreman.access import can_use_foreman, store_writes
-from foreman.agent import messages
-from foreman.agent.events import iso_utc
+from foreman.agent import actions, messages
+from foreman.agent.events import EVENT_NAME, action_updated, iso_utc
+from foreman.agent.tooling import ToolContext
 from foreman.codec import dumps, loads
 from foreman.context import system_prompt, user_context
 from foreman.failures import failure_message
 from foreman.realtime import CACHE_GRACE_SECONDS, read_snapshot, request_stop
 from foreman.settings import Config, load_config
 from foreman.starter_prompts import select_prompts
-from foreman.store import ACTION, SESSION, TURN, action_dict
+from foreman.store import ACTION, SESSION, TURN, action_dict, draft_state
 from foreman.times import from_db, to_db, utcnow
+from foreman.tools import writes
 from foreman.tools.registry import get_registry
 
 # A running turn older than its timeout plus this is dead: its worker is gone (section 5.1).
@@ -420,3 +422,223 @@ def list_sessions(start: int = 0, page_length: int = 20) -> dict[str, Any]:
 def get_starter_prompts(page: str | dict | None = None) -> dict[str, Any]:
 	_require_foreman_user()
 	return {"ok": True, "prompts": select_prompts(frappe.get_roles(), messages.clean_page(page))}
+
+
+# ---------------------------------------------------------------------------------------------
+# Signing off a proposal (section 5.1: confirm_action, discard_action, discard_draft)
+
+ACTION_FIELDS = [
+	"session",
+	"turn",
+	"call_id",
+	"status",
+	"kind",
+	"tool_name",
+	"reference_doctype",
+	"expires_at",
+	"decided_at",
+	"decided_by",
+	"result_doctype",
+	"result_name",
+	"result_modified",
+	"error",
+	"payload",
+	"payload_hash",
+	"preview",
+]
+
+
+def _publish_action(row: Any) -> dict[str, Any]:
+	"""The action as the panel draws it, sent to its user once this request commits."""
+	action = action_dict(frappe.get_doc(ACTION, row.name))
+	frappe.publish_realtime(
+		EVENT_NAME, action_updated(row.session, row.turn, action), user=row.user, after_commit=True
+	)
+	return action
+
+
+def _current(row: Any) -> dict[str, Any]:
+	return action_dict(frappe.get_doc(ACTION, row.name))
+
+
+def _set_action(name: str, values: dict[str, Any]) -> None:
+	with store_writes():
+		frappe.db.set_value(ACTION, name, values)
+
+
+def _own_action(action: str | None) -> Any:
+	# The row lock serialises two sign-offs of the same action: the second waits, then finds it done.
+	return _own(ACTION, action, ACTION_FIELDS, for_update=True)
+
+
+def _action_not_found() -> dict[str, Any]:
+	return _reject("not_found", _("That proposal no longer exists."))
+
+
+def _expired(row: Any) -> dict[str, Any]:
+	if row.status == actions.PENDING:
+		_set_action(row.name, {"status": actions.EXPIRED})
+		action = _publish_action(row)
+	else:
+		action = _current(row)
+	return {
+		**_reject("not_pending", _("This proposal expired. Ask Foreman again for a fresh one.")),
+		"action": action,
+	}
+
+
+def _not_pending(row: Any) -> dict[str, Any]:
+	return {**_reject("not_pending", _("This proposal has already been decided.")), "action": _current(row)}
+
+
+def _session_closed(row: Any) -> bool:
+	session = frappe.db.get_value(
+		SESSION,
+		row.session,
+		["status", "provider", "model", "tools_fingerprint", "turn_count"],
+		as_dict=True,
+	)
+	if not session or (session.status or "Open") != "Open":
+		return True
+	return closed_reason(session, load_config(), get_registry().fingerprint()) == "session_closed"
+
+
+def _tool_context(row: Any, now: Any) -> ToolContext:
+	return ToolContext(
+		user=user_context(frappe.session.user),
+		session_id=row.session,
+		turn_id=row.turn,
+		call_id=row.call_id or "",
+		page=None,
+		now=now,
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def confirm_action(action: str | None = None, payload_hash: str | None = None) -> dict[str, Any]:
+	"""Write the document a pending action proposed, once, as a draft, as the signed-in user.
+
+	`payload_hash` is the hash of the docket the panel shows; when given it must match the stored one.
+	"""
+	_require_foreman_user()
+	row = _own_action(action)
+	if row is None:
+		return _action_not_found()
+	now = utcnow()
+	match actions.confirm_refusal(row.status, from_db(row.expires_at), now):
+		case "executed":
+			# A second click or a replayed request gets the first result.
+			return {"ok": True, "action": _current(row)}
+		case "expired":
+			return _expired(row)
+		case "not_pending":
+			return _not_pending(row)
+	if _session_closed(row):
+		return _reject(
+			"session_closed",
+			_("This conversation is closed, so its proposals can't be signed off. Ask again in a new one."),
+		)
+	failure = None
+	code = "changed"
+	if payload_hash is not None and payload_hash != row.payload_hash:
+		failure = _("This proposal is not the one shown in the panel, so nothing was created.")
+	else:
+		try:
+			doc = writes.execute(row, _tool_context(row, now), get_registry())
+		except writes.Changed as error:
+			failure = str(error)
+		except writes.Rejected as error:
+			failure = _("ERPNext rejected this {0}: {1}").format(_(row.reference_doctype).lower(), str(error))
+			code = "rejected"
+	if failure is not None:
+		_set_action(
+			row.name,
+			{
+				"status": actions.FAILED,
+				"error": failure,
+				"decided_at": to_db(now),
+				"decided_by": frappe.session.user,
+			},
+		)
+		return {**_reject(code, failure), "action": _publish_action(row)}
+	_set_action(
+		row.name,
+		{
+			"status": actions.EXECUTED,
+			"decided_at": to_db(now),
+			"decided_by": frappe.session.user,
+			"result_doctype": doc.doctype,
+			"result_name": doc.name,
+			"result_modified": frappe.db.get_value(doc.doctype, doc.name, "modified"),
+			"error": None,
+		},
+	)
+	return {"ok": True, "action": _publish_action(row)}
+
+
+@frappe.whitelist(methods=["POST"])
+def discard_action(action: str | None = None) -> dict[str, Any]:
+	"""Turn a pending proposal down. Nothing was written, so nothing is undone."""
+	_require_foreman_user()
+	row = _own_action(action)
+	if row is None:
+		return _action_not_found()
+	now = utcnow()
+	match actions.discard_refusal(row.status, from_db(row.expires_at), now):
+		case "discarded":
+			return {"ok": True, "action": _current(row)}
+		case "expired":
+			return _expired(row)
+		case "not_pending":
+			return _not_pending(row)
+	_set_action(
+		row.name,
+		{"status": actions.DISCARDED, "decided_at": to_db(now), "decided_by": frappe.session.user},
+	)
+	return {"ok": True, "action": _publish_action(row)}
+
+
+def _draft_refusal_message(code: str) -> str:
+	match code:
+		case "not_executed":
+			return _("There is no draft to discard: this proposal was not signed off.")
+		case "gone":
+			return _("The draft no longer exists.")
+		case "not_draft":
+			return _(
+				"The document is no longer a draft, so Foreman won't delete it. Cancel it in ERPNext if it "
+				"should not stand."
+			)
+		case "not_owner":
+			return _("You didn't create this document, so Foreman won't delete it.")
+		case "changed":
+			return _(
+				"The draft has been changed since Foreman created it, so Foreman won't delete it. Delete it "
+				"in ERPNext if you no longer need it."
+			)
+		case "no_permission":
+			return _("You don't have permission to delete it in ERPNext.")
+	return _("The draft can't be discarded.")
+
+
+@frappe.whitelist(methods=["POST"])
+def discard_draft(action: str | None = None) -> dict[str, Any]:
+	"""Delete the draft an action created, while it is still the untouched draft Foreman wrote."""
+	_require_foreman_user()
+	row = _own_action(action)
+	if row is None:
+		return _action_not_found()
+	if row.status == actions.DRAFT_DISCARDED:
+		return {"ok": True, "action": _current(row)}
+	refusal = actions.draft_refusal(row.status, frappe.session.user, draft_state(row))
+	if refusal is not None:
+		return {**_reject("not_draft", _draft_refusal_message(refusal)), "action": _current(row)}
+	try:
+		# Deleted with the user's own delete permission, which ERPNext checks again.
+		frappe.delete_doc(row.result_doctype, row.result_name)
+	except (frappe.PermissionError, frappe.ValidationError) as error:
+		frappe.clear_messages()
+		message = frappe.utils.strip_html(str(error)) or _("ERPNext refused to delete it.")
+		return {**_reject("not_draft", message), "action": _current(row)}
+	_set_action(row.name, {"status": actions.DRAFT_DISCARDED})
+	return {"ok": True, "action": _publish_action(row)}
