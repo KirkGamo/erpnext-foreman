@@ -40,6 +40,7 @@ from foreman.agent.tooling import (
 	Trace,
 	UserContext,
 )
+from tests.fakes.openai_server import OpenAIScripted
 from tests.fakes.store import FakeClock, MemoryStore
 
 SESSION = "ses_1"
@@ -173,6 +174,13 @@ def h() -> Harness:
 	return Harness()
 
 
+@pytest.fixture(params=["scripted", "chat-completions"])
+def make_llm(request: pytest.FixtureRequest) -> Callable[..., Any]:
+	"""For tests that hold whatever the provider: the scripted client, or `OpenAICompatibleClient`
+	playing the same replies over HTTP in Gemini's streaming shape."""
+	return ScriptedClient if request.param == "scripted" else OpenAIScripted
+
+
 def fields(event: dict[str, Any]) -> dict[str, Any]:
 	return {key: value for key, value in event.items() if key not in ENVELOPE_KEYS}
 
@@ -226,8 +234,8 @@ def test_request_carries_the_system_prompt_tools_and_time_left(h: Harness) -> No
 	)
 
 
-def test_one_tool_round(h: Harness) -> None:
-	llm = ScriptedClient([use(call("c1"), text=("Checking.",)), say("There are 12.")])
+def test_one_tool_round(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm([use(call("c1"), text=("Checking.",)), say("There are 12.")])
 	outcome = h.run(llm)
 	assert outcome.status == "completed"
 	assert outcome.text == "Checking.\n\nThere are 12."
@@ -261,7 +269,7 @@ def test_one_tool_round(h: Harness) -> None:
 	assert h.events[4]["text"] == "\n\n"
 	assert h.last("turn_completed")["refs"] == done["refs"]
 	second = llm.requests[1].messages
-	assert second[1] == Message("assistant", (TextBlock("Checking."), call("c1")))
+	assert (second[1].role, second[1].blocks) == ("assistant", (TextBlock("Checking."), call("c1")))
 	assert second[2] == Message(
 		"user", (ToolResultBlock("c1", {"item_code": "M20", "qty": 12.0, "uom": "Nos"}, False),)
 	)
@@ -277,8 +285,8 @@ def test_one_tool_round(h: Harness) -> None:
 	assert outcome.activity == (fields(done),)
 
 
-def test_several_tool_rounds(h: Harness) -> None:
-	llm = ScriptedClient(
+def test_several_tool_rounds(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm(
 		[use(call("c1")), use(call("c2", item_code="M24")), say("M20: 12, M24: 12.", usage=Usage(1, 1))]
 	)
 	outcome = h.run(llm)
@@ -297,8 +305,8 @@ def test_several_tool_rounds(h: Harness) -> None:
 	assert "\n\n" not in [e.get("text") for e in h.events if e["type"] == "text_delta"]
 
 
-def test_parallel_tool_calls_are_answered_together_in_order(h: Harness) -> None:
-	llm = ScriptedClient([use(call("c1"), call("c2", item_code="M24")), say("Done.")])
+def test_parallel_tool_calls_are_answered_together_in_order(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm([use(call("c1"), call("c2", item_code="M24")), say("Done.")])
 	h.run(llm)
 	results = llm.requests[1].messages[-1]
 	assert results.role == "user"
@@ -309,8 +317,8 @@ def test_parallel_tool_calls_are_answered_together_in_order(h: Harness) -> None:
 # Tool failures go back to the model
 
 
-def test_invalid_tool_input_is_returned_to_the_model(h: Harness) -> None:
-	llm = ScriptedClient([use(call("c1", "get_stock", sku="M20")), say("Let me fix that.")])
+def test_invalid_tool_input_is_returned_to_the_model(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm([use(call("c1", "get_stock", sku="M20")), say("Let me fix that.")])
 	outcome = h.run(llm)
 	assert outcome.status == "completed"
 	result = llm.requests[1].messages[-1].blocks[0]
@@ -322,8 +330,10 @@ def test_invalid_tool_input_is_returned_to_the_model(h: Harness) -> None:
 	assert "schema" in h.store.tool_log[0].outcome
 
 
-def test_handler_exception_is_logged_and_returned_as_an_error(h: Harness) -> None:
-	llm = ScriptedClient([use(call("c1", "crash_tool")), say("That tool failed.")])
+def test_handler_exception_is_logged_and_returned_as_an_error(
+	h: Harness, make_llm: Callable[..., Any]
+) -> None:
+	llm = make_llm([use(call("c1", "crash_tool")), say("That tool failed.")])
 	outcome = h.run(llm)
 	assert outcome.status == "completed"
 	assert len(h.store.errors) == 1
@@ -336,17 +346,17 @@ def test_handler_exception_is_logged_and_returned_as_an_error(h: Harness) -> Non
 	assert h.last("activity")["summary"] == "Could not run crash_tool: unexpected error"
 
 
-def test_unknown_tool_is_returned_to_the_model(h: Harness) -> None:
-	llm = ScriptedClient([use(call("c1", "drop_tables")), say("I cannot do that.")])
+def test_unknown_tool_is_returned_to_the_model(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm([use(call("c1", "drop_tables")), say("I cannot do that.")])
 	outcome = h.run(llm)
 	assert outcome.status == "completed"
 	assert llm.requests[1].messages[-1].blocks[0].content["error"] == "unknown_tool"
 	assert h.last("activity")["label"] == "drop_tables"
 
 
-def test_write_tool_proposes_and_emits_action_proposed(h: Harness) -> None:
+def test_write_tool_proposes_and_emits_action_proposed(h: Harness, make_llm: Callable[..., Any]) -> None:
 	order = ToolCallBlock("c1", "propose_purchase_order", {"supplier": "Pacific Fasteners", "qty": 2000})
-	llm = ScriptedClient([use(order), say("The purchase order is waiting for your sign-off.")])
+	llm = make_llm([use(order), say("The purchase order is waiting for your sign-off.")])
 	outcome = h.run(llm)
 	assert outcome.status == "completed"
 	assert h.types() == [
@@ -393,52 +403,52 @@ def test_stop_before_the_model_is_called(h: Harness) -> None:
 	assert h.types() == ["turn_started", "turn_failed"]
 
 
-def test_stop_while_streaming_keeps_the_partial_text(h: Harness) -> None:
+def test_stop_while_streaming_keeps_the_partial_text(h: Harness, make_llm: Callable[..., Any]) -> None:
 	def stop_on_second_piece(event: dict[str, Any]) -> None:
 		if event.get("text") == "two ":
 			h.store.stop_requested.add("turn_1")
 
 	h.on_event = stop_on_second_piece
-	outcome = h.run(ScriptedClient([say("one ", "two ", "three")]))
+	outcome = h.run(make_llm([say("one ", "two ", "three")]))
 	assert_failed(h, outcome, "stopped", False, "one two ")
 
 
-def test_stop_between_tool_calls(h: Harness) -> None:
+def test_stop_between_tool_calls(h: Harness, make_llm: Callable[..., Any]) -> None:
 	h.on_tool = lambda call_id: h.store.stop_requested.add("turn_1")
-	llm = ScriptedClient([use(call("c1"), call("c2")), say("never")])
+	llm = make_llm([use(call("c1"), call("c2")), say("never")])
 	outcome = h.run(llm)
 	assert_failed(h, outcome, "stopped", False)
 	assert [entry.call_id for entry in h.store.tool_log] == ["c1"]
 	assert len(llm.requests) == 1
 
 
-def test_stop_after_a_tool_round_before_the_next_call(h: Harness) -> None:
+def test_stop_after_a_tool_round_before_the_next_call(h: Harness, make_llm: Callable[..., Any]) -> None:
 	def stop_after_tools(event: dict[str, Any]) -> None:
 		if event["type"] == "activity" and event["state"] == "done":
 			h.store.stop_requested.add("turn_1")
 
 	h.on_event = stop_after_tools
-	llm = ScriptedClient([use(call("c1"), text=("Checking.",)), say("never")])
+	llm = make_llm([use(call("c1"), text=("Checking.",)), say("never")])
 	outcome = h.run(llm)
 	assert_failed(h, outcome, "stopped", False, "Checking.")
 	assert len(llm.requests) == 1
 
 
-def test_deadline_passing_during_a_tool_is_a_timeout(h: Harness) -> None:
+def test_deadline_passing_during_a_tool_is_a_timeout(h: Harness, make_llm: Callable[..., Any]) -> None:
 	h.on_tool = lambda call_id: h.clock.advance(91)
-	llm = ScriptedClient([use(call("c1")), say("never")])
+	llm = make_llm([use(call("c1")), say("never")])
 	outcome = h.run(llm)
 	assert_failed(h, outcome, "timeout", False)
 	assert len(llm.requests) == 1
 
 
-def test_deadline_passing_while_streaming_is_a_timeout(h: Harness) -> None:
+def test_deadline_passing_while_streaming_is_a_timeout(h: Harness, make_llm: Callable[..., Any]) -> None:
 	def slow(event: dict[str, Any]) -> None:
 		if event["type"] == "text_delta":
 			h.clock.advance(60)
 
 	h.on_event = slow
-	outcome = h.run(ScriptedClient([say("one ", "two ", "three")]))
+	outcome = h.run(make_llm([say("one ", "two ", "three")]))
 	assert_failed(h, outcome, "timeout", False, "one two ")
 
 
@@ -449,14 +459,14 @@ def test_deadline_runs_from_when_the_turn_was_accepted(h: Harness) -> None:
 	assert llm.requests == []
 
 
-def test_time_left_is_passed_to_the_client(h: Harness) -> None:
-	llm = ScriptedClient([say("Hi")])
+def test_time_left_is_passed_to_the_client(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm([say("Hi")])
 	h.run(llm, started_at=h.clock.now - timedelta(seconds=30))
 	assert llm.requests[0].timeout == 60.0
 
 
-def test_tool_round_limit(h: Harness) -> None:
-	llm = ScriptedClient([use(call("c1")), use(call("c2")), use(call("c3"), text=("More.",))])
+def test_tool_round_limit(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm([use(call("c1")), use(call("c2")), use(call("c3"), text=("More.",))])
 	outcome = h.run(llm, limits=Limits(max_tool_rounds=2))
 	assert_failed(h, outcome, "tool_limit", False, "More.")
 	assert len(llm.requests) == 3
@@ -472,47 +482,57 @@ def test_token_ceiling_counts_output_and_uncached_input(h: Harness) -> None:
 	assert outcome.usage == heavy
 
 
-def test_cache_reads_do_not_count_towards_the_token_ceiling(h: Harness) -> None:
+def test_cache_reads_do_not_count_towards_the_token_ceiling(h: Harness, make_llm: Callable[..., Any]) -> None:
 	cached = Usage(input_tokens=10, output_tokens=10, cache_read_tokens=50_000, cache_write_tokens=0)
-	llm = ScriptedClient([use(call("c1"), usage=cached), use(call("c2"), usage=cached), say("Done.")])
+	llm = make_llm([use(call("c1"), usage=cached), use(call("c2"), usage=cached), say("Done.")])
 	outcome = h.run(llm, limits=Limits(max_turn_tokens=1000))
 	assert outcome.status == "completed"
 	assert outcome.usage.cache_read_tokens == 100_000
 
 
-def test_cut_off_reply_is_truncated_and_runs_no_tools(h: Harness) -> None:
-	llm = ScriptedClient(
-		[ScriptedTurn(chunks=("A long ",), tool_calls=(call("c1"),), stop_reason="max_tokens")]
-	)
+def test_cut_off_reply_is_truncated_and_runs_no_tools(h: Harness, make_llm: Callable[..., Any]) -> None:
+	llm = make_llm([ScriptedTurn(chunks=("A long ",), tool_calls=(call("c1"),), stop_reason="max_tokens")])
 	outcome = h.run(llm)
 	assert_failed(h, outcome, "truncated", False, "A long ")
 	assert h.store.tool_log == []
 
 
-def test_refusal_keeps_no_text(h: Harness) -> None:
-	outcome = h.run(ScriptedClient([say("I was about to ", stop_reason="refusal")]))
+def test_refusal_keeps_no_text(h: Harness, make_llm: Callable[..., Any]) -> None:
+	outcome = h.run(make_llm([say("I was about to ", stop_reason="refusal")]))
 	assert_failed(h, outcome, "refused", False, "")
 	assert h.types() == ["turn_started", "text_delta", "turn_failed"]
 
 
-def test_unreachable_model_is_retryable(h: Harness) -> None:
-	outcome = h.run(ScriptedClient([ScriptedTurn(chunks=("Half",), error="unavailable")]))
+def test_unreachable_model_is_retryable(h: Harness, make_llm: Callable[..., Any]) -> None:
+	outcome = h.run(make_llm([ScriptedTurn(chunks=("Half",), error="unavailable")]))
 	assert_failed(h, outcome, "model_unreachable", True, "Half")
 
 
 def test_rate_limit_is_retryable(h: Harness) -> None:
 	outcome = h.run(ScriptedClient([ScriptedTurn(error="rate_limited", retry_after=20)]))
 	assert_failed(h, outcome, "rate_limited", True)
+	assert outcome.retry_after == 20
 
 
-def test_unrecognised_stop_reason_is_internal(h: Harness) -> None:
-	outcome = h.run(ScriptedClient([say("Hmm", stop_reason="other")]))
+def test_used_up_daily_quota_is_not_retryable(h: Harness) -> None:
+	outcome = h.run(ScriptedClient([ScriptedTurn(error="rate_limited", retry_after=3600)]))
+	assert_failed(h, outcome, "rate_limited", False)
+	assert outcome.retry_after == 3600
+
+
+def test_retry_after_is_kept_only_for_rate_limits(h: Harness) -> None:
+	outcome = h.run(ScriptedClient([ScriptedTurn(chunks=("Half",), error="unavailable")]))
+	assert outcome.retry_after is None
+
+
+def test_unrecognised_stop_reason_is_internal(h: Harness, make_llm: Callable[..., Any]) -> None:
+	outcome = h.run(make_llm([say("Hmm", stop_reason="other")]))
 	assert_failed(h, outcome, "internal", True, "Hmm")
 	assert len(h.store.errors) == 1
 
 
-def test_tool_use_without_calls_is_internal(h: Harness) -> None:
-	outcome = h.run(ScriptedClient([say("x", stop_reason="tool_use")]))
+def test_tool_use_without_calls_is_internal(h: Harness, make_llm: Callable[..., Any]) -> None:
+	outcome = h.run(make_llm([say("x", stop_reason="tool_use")]))
 	assert_failed(h, outcome, "internal", True, "x")
 
 
@@ -541,8 +561,8 @@ def test_store_failure_is_internal(h: Harness) -> None:
 	assert "ConnectionError" in h.store.errors[0][1]
 
 
-def test_failed_turn_messages_are_kept_for_the_audit_trail(h: Harness) -> None:
-	outcome = h.run(ScriptedClient([say("Partial", stop_reason="max_tokens")]))
+def test_failed_turn_messages_are_kept_for_the_audit_trail(h: Harness, make_llm: Callable[..., Any]) -> None:
+	outcome = h.run(make_llm([say("Partial", stop_reason="max_tokens")]))
 	assert outcome.status == "failed"
 	stored = h.store.turn_messages("turn_1")
 	assert [m.role for m in stored] == ["user", "assistant"]
@@ -695,12 +715,49 @@ def test_history_replays_only_completed_turns_with_an_unchanged_prefix(h: Harnes
 	assert [m.role for m in history] == ["user", "assistant"] * 5
 
 
+def test_chat_completions_history_keeps_its_bytes_and_signatures(h: Harness) -> None:
+	turns = [
+		("turn_1", [use(call("c1"), text=("Checking.",)), say("12 on hand.")], None),
+		("turn_2", [say("Partial ", "answer", stop_reason="max_tokens")], None),
+		("turn_3", [say("Still 12.")], "truncated"),
+		("turn_4", [use(call("c9"), call("c10", item_code="M24")), say("Yes.")], None),
+	]
+	bodies = []
+	for turn_id, replies, previous in turns:
+		llm = OpenAIScripted(replies)
+		h.run(llm, turn_id=turn_id, previous_turn=previous)
+		bodies += [json.loads(body) for body in llm.bodies]
+
+	assert len({json.dumps(body["tools"]) for body in bodies}) == 1
+	encoded = [
+		[json.dumps(m, ensure_ascii=False, separators=(",", ":")) for m in body["messages"]]
+		for body in bodies
+	]
+	# Every request starts with the exact bytes of the request before it, except the failed turn's own.
+	completed = [messages for i, messages in enumerate(encoded) if i != 2]
+	for before, after in itertools.pairwise(completed):
+		assert after[: len(before)] == before
+	last = bodies[-1]["messages"]
+	assert [m["role"] for m in last] == [
+		"system",
+		*["user", "assistant", "tool", "assistant"],
+		*["user", "assistant"],
+		*["user", "assistant", "tool", "tool"],
+	]
+	signed = [m["tool_calls"] for m in last if "tool_calls" in m]
+	assert [[call.get("extra_content") for call in calls] for calls in signed] == [
+		[{"google": {"thought_signature": "sig-c1"}}],
+		[{"google": {"thought_signature": "sig-c9"}}, None],
+	]
+	assert "Partial" not in json.dumps(last)
+
+
 # Event order
 
 
-def test_event_order_and_seq_for_a_full_turn(h: Harness) -> None:
+def test_event_order_and_seq_for_a_full_turn(h: Harness, make_llm: Callable[..., Any]) -> None:
 	order = ToolCallBlock("c2", "propose_purchase_order", {"supplier": "Pacific Fasteners", "qty": 2000})
-	llm = ScriptedClient([use(call("c1"), text=("Checking stock.",)), use(order), say("Proposal ", "ready.")])
+	llm = make_llm([use(call("c1"), text=("Checking stock.",)), use(order), say("Proposal ", "ready.")])
 	h.run(llm)
 	assert h.types() == [
 		"turn_started",
@@ -723,12 +780,14 @@ def test_event_order_and_seq_for_a_full_turn(h: Harness) -> None:
 
 
 @pytest.mark.parametrize("chunks", [(), ("  \n",)], ids=["no text", "blank text"])
-def test_empty_final_reply_is_internal_and_never_replayed(h: Harness, chunks: tuple[str, ...]) -> None:
-	outcome = h.run(ScriptedClient([ScriptedTurn(chunks=chunks)]))
+def test_empty_final_reply_is_internal_and_never_replayed(
+	h: Harness, make_llm: Callable[..., Any], chunks: tuple[str, ...]
+) -> None:
+	outcome = h.run(make_llm([ScriptedTurn(chunks=chunks)]))
 	assert_failed(h, outcome, "internal", True, "".join(chunks))
 	assert any("empty reply" in title for title, _ in h.store.errors)
 	assert [m.role for m in h.store.turn_messages("turn_1")] == ["user"]
-	later = ScriptedClient([say("Hello.")])
+	later = make_llm([say("Hello.")])
 	h.run(later, turn_id="turn_2")
 	assert [m.role for m in later.requests[0].messages] == ["user"]
 
@@ -742,13 +801,13 @@ def test_empty_user_text_is_refused_before_any_request(h: Harness) -> None:
 	assert h.types() == ["turn_failed"]
 
 
-def test_provider_failure_at_the_deadline_is_a_timeout(h: Harness) -> None:
+def test_provider_failure_at_the_deadline_is_a_timeout(h: Harness, make_llm: Callable[..., Any]) -> None:
 	def slow(event: dict[str, Any]) -> None:
 		if event["type"] == "text_delta":
 			h.clock.advance(91)
 
 	h.on_event = slow
-	outcome = h.run(ScriptedClient([ScriptedTurn(chunks=("Half",), error="unavailable")]))
+	outcome = h.run(make_llm([ScriptedTurn(chunks=("Half",), error="unavailable")]))
 	assert_failed(h, outcome, "timeout", False, "Half")
 
 
@@ -812,13 +871,15 @@ def test_failing_error_log_does_not_stop_the_turn_finishing(h: Harness) -> None:
 	assert h.types()[-1] == "turn_failed"
 
 
-def test_failure_inside_the_tool_round_keeps_the_audit_trail(h: Harness) -> None:
+def test_failure_inside_the_tool_round_keeps_the_audit_trail(
+	h: Harness, make_llm: Callable[..., Any]
+) -> None:
 	def missing(action_id: str) -> dict[str, Any]:
 		raise KeyError(action_id)
 
 	h.store.get_action = missing
 	order = ToolCallBlock("c1", "propose_purchase_order", {"supplier": "Pacific Fasteners", "qty": 2000})
-	outcome = h.run(ScriptedClient([use(order, text=("Preparing it.",)), say("never")]))
+	outcome = h.run(make_llm([use(order, text=("Preparing it.",)), say("never")]))
 	assert_failed(h, outcome, "internal", True, "Preparing it.")
 	stored = h.store.turn_messages("turn_1")
 	assert [m.role for m in stored] == ["user", "assistant"]
@@ -827,13 +888,15 @@ def test_failure_inside_the_tool_round_keeps_the_audit_trail(h: Harness) -> None
 	assert h.store.finish_calls == ["turn_1"]
 
 
-def test_failing_event_inside_the_tool_round_keeps_the_audit_trail(h: Harness) -> None:
+def test_failing_event_inside_the_tool_round_keeps_the_audit_trail(
+	h: Harness, make_llm: Callable[..., Any]
+) -> None:
 	def refuse_activity(event: dict[str, Any]) -> None:
 		if event["type"] == "activity" and event["state"] == "done":
 			raise ConnectionError("realtime is down")
 
 	h.on_event = refuse_activity
-	outcome = h.run(ScriptedClient([use(call("c1")), say("never")]))
+	outcome = h.run(make_llm([use(call("c1")), say("never")]))
 	assert outcome.error_code == "internal"
 	assert [m.role for m in h.store.turn_messages("turn_1")] == ["user", "assistant"]
 	assert h.store.finish_calls == ["turn_1"]
