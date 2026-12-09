@@ -125,15 +125,16 @@
   },
   {
    "fieldname": "system_prompt",
-   "fieldtype": "Long Text",
+   "fieldtype": "Code",
    "ignore_xss_filter": 1,
-   "label": "System prompt"
+   "label": "System prompt",
+   "permlevel": 1
   }
  ],
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-11 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Chat Session",
@@ -149,6 +150,11 @@
    "read": 1,
    "report": 1,
    "role": "Foreman User"
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "System Manager"
   }
  ],
  "row_format": "Dynamic",

@@ -45,9 +45,10 @@
   },
   {
    "fieldname": "summary",
-   "fieldtype": "Small Text",
+   "fieldtype": "Code",
    "in_list_view": 1,
-   "label": "Summary"
+   "label": "Summary",
+   "ignore_xss_filter": 1
   },
   {
    "fieldname": "row_count",
@@ -86,8 +87,9 @@
   },
   {
    "fieldname": "outcome",
-   "fieldtype": "Small Text",
-   "label": "Error text"
+   "fieldtype": "Code",
+   "label": "Error text",
+   "ignore_xss_filter": 1
   },
   {
    "fieldname": "input_section",
@@ -96,14 +98,15 @@
   },
   {
    "fieldname": "input",
-   "fieldtype": "JSON",
-   "label": "Input"
+   "fieldtype": "Code",
+   "label": "Input",
+   "ignore_xss_filter": 1
   }
  ],
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-11 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Tool Log",

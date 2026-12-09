@@ -97,8 +97,9 @@
   },
   {
    "fieldname": "error_message",
-   "fieldtype": "Small Text",
-   "label": "Error message"
+   "fieldtype": "Code",
+   "label": "Error message",
+   "ignore_xss_filter": 1
   },
   {
    "fieldname": "last_seq",
@@ -112,20 +113,21 @@
   },
   {
    "fieldname": "user_text",
-   "fieldtype": "Long Text",
+   "fieldtype": "Code",
    "ignore_xss_filter": 1,
    "label": "User text"
   },
   {
    "fieldname": "answer_text",
-   "fieldtype": "Long Text",
+   "fieldtype": "Code",
    "ignore_xss_filter": 1,
    "label": "Answer"
   },
   {
    "fieldname": "page",
-   "fieldtype": "JSON",
-   "label": "Page"
+   "fieldtype": "Code",
+   "label": "Page",
+   "ignore_xss_filter": 1
   },
   {
    "collapsible": 1,
@@ -135,13 +137,15 @@
   },
   {
    "fieldname": "activity",
-   "fieldtype": "JSON",
-   "label": "Activity"
+   "fieldtype": "Code",
+   "label": "Activity",
+   "ignore_xss_filter": 1
   },
   {
    "fieldname": "refs",
-   "fieldtype": "JSON",
-   "label": "Documents mentioned"
+   "fieldtype": "Code",
+   "label": "Documents mentioned",
+   "ignore_xss_filter": 1
   },
   {
    "fieldname": "usage_section",
@@ -166,7 +170,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-11 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Chat Turn",
