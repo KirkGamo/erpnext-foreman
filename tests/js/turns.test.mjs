@@ -1,5 +1,5 @@
 // The panel's conversation state (turns.js) and the activity line rules (activity.js).
-// Run with `node --test tests/js/`.
+// Run with `node --test "tests/js/*.test.mjs"`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -268,7 +268,9 @@ test("trace entries show record type, filters, rows as 'N of M' and safe list li
 test("stopped keeps the partial text and says nothing was changed", () => {
 	const { state, turn } = started();
 	turns.apply_event(state, event("turn_started", 1, { client_ref: "fm-1" }), 1);
-	assert.equal(turns.request_stop(state, turn), T);
+	assert.equal(turns.request_stop(state, turn), true);
+	assert.deepEqual(turns.take_pending_stops(state), [T]);
+	assert.deepEqual(turns.take_pending_stops(state), []);
 	turns.apply_event(
 		state,
 		event("turn_failed", 2, {
@@ -285,18 +287,60 @@ test("stopped keeps the partial text and says nothing was changed", () => {
 	assert.deepEqual(view, {
 		tone: "quiet",
 		icon: "minus-circle",
-		message: "Stopped. Nothing was changed.",
+		message: "Stopped. Nothing was changed. Foreman won't remember this answer.",
 		retry: false,
 	});
-	assert.equal(state.announcement, "Stopped. Nothing was changed.");
+	assert.equal(
+		state.announcement,
+		"Stopped. Nothing was changed. Foreman won't remember this answer."
+	);
 });
 
 test("Stop before the server has named the turn is sent once the turn has an id", () => {
 	const state = turns.make_state();
 	const turn = turns.add_local_turn(state, { text: "Hi", client_ref: "fm-1", now: 0 });
-	assert.equal(turns.request_stop(state, turn), null);
-	const outcome = turns.accept_response(state, turn, { ok: true, session: S, turn: T }, 1);
-	assert.equal(outcome.stop, true);
+	assert.equal(turns.request_stop(state, turn), true);
+	assert.deepEqual(turns.take_pending_stops(state), []);
+	turns.accept_response(state, turn, { ok: true, session: S, turn: T }, 1);
+	assert.deepEqual(turns.take_pending_stops(state), [T]);
+});
+
+test("Stop pressed while sending is kept when get_session already drew the turn", () => {
+	const state = turns.make_state();
+	state.session = S;
+	const turn = turns.add_local_turn(state, {
+		text: "Can we build 20?",
+		client_ref: "fm-1",
+		now: 0,
+	});
+	turns.request_stop(state, turn);
+	// The reload finds the turn running under its id, with the same text: one copy, Stop kept.
+	turns.begin_sync(state);
+	turns.load_session(state, structuredClone(SESSION_PAYLOAD), 1);
+	assert.equal(state.turns.filter((t) => t.user_text === "Can we build 20?").length, 1);
+	assert.equal(turn.turn, T);
+	assert.deepEqual(turns.take_pending_stops(state), [T]);
+	// The late response changes nothing.
+	turns.accept_response(state, turn, { ok: true, session: S, turn: T }, 2);
+	assert.equal(state.turns.length, 3);
+	assert.deepEqual(turns.take_pending_stops(state), []);
+});
+
+test("Stop is kept when the response finds the turn already drawn by a reload", () => {
+	const state = turns.make_state();
+	state.session = S;
+	const turn = turns.add_local_turn(state, {
+		text: "Different text",
+		client_ref: "fm-1",
+		now: 0,
+	});
+	turns.request_stop(state, turn);
+	turns.begin_sync(state);
+	turns.load_session(state, structuredClone(SESSION_PAYLOAD), 1);
+	assert.equal(state.turns.length, 4);
+	turns.accept_response(state, turn, { ok: true, session: S, turn: T }, 2);
+	assert.equal(state.turns.length, 3);
+	assert.deepEqual(turns.take_pending_stops(state), [T]);
 });
 
 test("each failure code is shown with its own treatment", () => {
@@ -415,6 +459,9 @@ test("rejections: hourly limit, busy, disabled and not configured stay on the tu
 		assert.equal(turns.failure_view(turn.error).retry, false, code);
 		// The server is working on a turn this panel did not see: reload the conversation.
 		assert.equal(outcome.resync, code === "busy");
+		// The message was not taken: its text goes back into the composer.
+		const restored = code === "hourly_limit" || code === "busy";
+		assert.equal(state.restore_draft, restored ? "Hi" : null, code);
 	}
 });
 
@@ -424,11 +471,176 @@ test("a message that never reached the server can be sent again", () => {
 	turns.fail_send(state, turn, "Couldn't send your message. Try again.");
 	assert.equal(turn.status, "rejected");
 	assert.equal(turns.failure_view(turn.error).resend, true);
+	assert.equal(state.restore_draft, "Hi");
 	// Sent again with the same client_ref, so the server can recognise a repeat.
-	const args = turns.start_resend(state, turn, { now: 5 });
-	assert.deepEqual(args, { text: "Hi", client_ref: "fm-1" });
+	const outcome = turns.start_resend(state, turn, { now: 5 });
+	assert.deepEqual(outcome, { args: { text: "Hi", client_ref: "fm-1" } });
 	assert.equal(turn.status, "sending");
 	assert.equal(state.turns.length, 1);
+});
+
+test("a failed send whose turn the server started comes back with its own events", () => {
+	const state = turns.make_state();
+	const turn = turns.add_local_turn(state, { text: "Hi", client_ref: "fm-1", now: 0 });
+	turns.fail_send(state, turn, "Couldn't send your message. Try again.");
+	assert.equal(turns.is_busy(state), false);
+	assert.equal(
+		turns.apply_event(state, event("turn_started", 1, { client_ref: "fm-1" }), 5),
+		"applied"
+	);
+	assert.equal(turn.status, "running");
+	assert.equal(turn.error, null);
+	assert.equal(turn.turn, T);
+	assert.equal(state.session, S);
+	turns.apply_event(state, event("turn_completed", 2, { text: "Done", refs: [] }), 6);
+	assert.equal(turn.status, "completed");
+	assert.equal(state.turns.length, 1);
+});
+
+test("resending a turn the server has already named asks where it is instead of posting", () => {
+	const state = turns.make_state();
+	state.session = S;
+	const turn = turns.add_local_turn(state, { text: "Hi", client_ref: "fm-1", now: 0 });
+	turns.apply_event(state, event("turn_started", 1, { client_ref: "fm-1" }), 1);
+	turns.fail_send(state, turn, "Couldn't send your message. Try again.");
+	assert.deepEqual(turns.start_resend(state, turn, { now: 2 }), { resync: true });
+	assert.equal(turn.status, "running");
+});
+
+test("a response for a turn no longer shown changes nothing", () => {
+	const state = turns.make_state();
+	const turn = turns.add_local_turn(state, { text: "Old", client_ref: "fm-1", now: 0 });
+	turns.request_stop(state, turn);
+	turns.new_conversation(state);
+	const outcome = turns.accept_response(state, turn, { ok: true, session: S, turn: T }, 1);
+	assert.deepEqual(outcome, { resync: false, orphan: true });
+	assert.equal(turn.turn, T);
+	assert.equal(state.session, null);
+	assert.equal(state.turns.length, 0);
+	// Its events are not drawn either.
+	assert.equal(
+		turns.apply_event(state, event("turn_started", 1, { client_ref: "fm-1" }), 2),
+		"ignored"
+	);
+	assert.equal(state.turns.length, 0);
+	// A late network failure for it says nothing.
+	turns.fail_send(state, turn, "Couldn't send");
+	assert.equal(state.announcement, "");
+	assert.equal(state.restore_draft, null);
+	assert.equal(state.turns.length, 0);
+});
+
+test("an ended turn shows no spinner: running entries become interrupted", () => {
+	for (const ending of [
+		event("turn_failed", 3, { code: "internal", message: "Broke", retryable: true, text: "" }),
+		event("turn_completed", 3, { text: "Done", refs: [] }),
+	]) {
+		const { state, turn } = started();
+		turns.apply_event(state, event("turn_started", 1, { client_ref: "fm-1" }), 1);
+		turns.apply_event(
+			state,
+			event("activity", 2, { call_id: "a", state: "running", label: "Checking stock" }),
+			2
+		);
+		assert.equal(collapsed_line(turn.activity).running, true);
+		turns.apply_event(state, ending, 3);
+		const line = collapsed_line(turn.activity);
+		assert.equal(line.running, false, ending.type);
+		assert.equal(line.label, "Checking stock");
+		assert.equal(turn.activity[0].state, "interrupted");
+		assert.equal(trace_entries(turn.activity)[0].summary, "Checking stock");
+	}
+});
+
+test("a stalled turn and a failed turn from get_session show no spinner", () => {
+	const { state, turn } = started();
+	turns.apply_event(state, event("turn_started", 1, { client_ref: "fm-1" }), 1);
+	turns.apply_event(
+		state,
+		event("activity", 2, { call_id: "a", state: "running", label: "Reading" }),
+		2
+	);
+	turns.mark_stalled(state, 2 + turns.RESYNC_AFTER_MS, "No reply yet.");
+	assert.equal(collapsed_line(turn.activity).running, false);
+
+	const fresh = turns.make_state();
+	fresh.session = S;
+	const payload = structuredClone(SESSION_PAYLOAD);
+	payload.turns[2].status = "failed";
+	payload.turns[2].error = { code: "timeout", message: "Took too long", retryable: false };
+	turns.begin_sync(fresh);
+	turns.load_session(fresh, payload, 1);
+	assert.equal(collapsed_line(fresh.turns[2].activity).running, false);
+	assert.equal(collapsed_line(fresh.turns[2].activity).label, "Reading the BOM");
+	// A turn still running keeps its spinner.
+	const running = turns.make_state();
+	running.session = S;
+	turns.begin_sync(running);
+	turns.load_session(running, structuredClone(SESSION_PAYLOAD), 1);
+	assert.equal(collapsed_line(running.turns[2].activity).running, true);
+});
+
+test("a retry refused as busy or not retryable does not duplicate the message after a reload", () => {
+	for (const code of ["busy", "not_retryable"]) {
+		const state = turns.make_state();
+		state.session = S;
+		turns.begin_sync(state);
+		turns.load_session(state, structuredClone(SESSION_PAYLOAD), 1);
+		const failed = state.turns[1];
+		turns.start_retry(state, failed, { client_ref: "fm-9", now: 2 });
+		const outcome = turns.accept_response(
+			state,
+			failed,
+			{ ok: false, error: { code, message: `m-${code}` } },
+			3
+		);
+		assert.equal(outcome.resync, code === "busy");
+		assert.equal(failed.turn, "turn_2222222222222222");
+		assert.equal(failed.status, "failed");
+		turns.begin_sync(state);
+		turns.load_session(state, structuredClone(SESSION_PAYLOAD), 4);
+		assert.equal(state.turns.filter((t) => t.user_text === "Overdue?").length, 1, code);
+		assert.equal(state.turns.length, 3);
+		// Busy can be tried again once the other turn ends; not_retryable cannot.
+		assert.equal(turns.can_retry(failed), code === "busy");
+		assert.equal(state.restore_draft, null);
+	}
+});
+
+test("a retry on its way is not doubled by a reload that still has the old turn", () => {
+	const state = turns.make_state();
+	state.session = S;
+	turns.begin_sync(state);
+	turns.load_session(state, structuredClone(SESSION_PAYLOAD), 1);
+	const failed = state.turns[1];
+	turns.start_retry(state, failed, { client_ref: "fm-9", now: 2 });
+	turns.begin_sync(state);
+	turns.load_session(state, structuredClone(SESSION_PAYLOAD), 3);
+	assert.equal(state.turns.filter((t) => t.user_text === "Overdue?").length, 1);
+	assert.equal(state.turns[1], failed);
+	assert.equal(failed.status, "sending");
+});
+
+test("after a reload, local turns the server never saw keep their place", () => {
+	const state = turns.make_state();
+	state.session = S;
+	turns.begin_sync(state);
+	const first = structuredClone(SESSION_PAYLOAD);
+	first.turns = first.turns.slice(0, 2);
+	turns.load_session(state, first, 1);
+	const refused = turns.add_local_turn(state, { text: "Refused", client_ref: "fm-5", now: 2 });
+	turns.accept_response(
+		state,
+		refused,
+		{ ok: false, error: { code: "hourly_limit", message: "Limit" } },
+		3
+	);
+	turns.begin_sync(state);
+	turns.load_session(state, structuredClone(SESSION_PAYLOAD), 4);
+	assert.deepEqual(
+		state.turns.map((t) => t.user_text),
+		["How much 310UB40?", "Overdue?", "Refused", "Can we build 20?"]
+	);
 });
 
 test("activity labels, summaries and filters stay plain strings for text interpolation", () => {

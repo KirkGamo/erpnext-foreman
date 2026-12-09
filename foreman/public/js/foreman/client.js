@@ -1,0 +1,158 @@
+// The panel's conversation with the server: sends, Stop, recovery and the watchdog, over the rules
+// in turns.js. Everything it needs from Frappe and the browser is handed in, so it runs under
+// Node's test runner with stubs; store.js wires it to the real ones.
+
+import * as turns from "./turns.js";
+
+// Reloading the conversation more often than this in a row means something else is wrong.
+export const MAX_RESYNC_ATTEMPTS = 3;
+
+// deps:
+//   state     the conversation (turns.make_state(), reactive in Desk)
+//   call      (method, args, type) => Promise of the method's message
+//   storage   { get(name), set(name, value) }, remembered per user
+//   now       () => milliseconds
+//   new_ref   () => a fresh client_ref
+//   messages  { send_failed, stalled, new_conversation } => text
+//   on_reset  called when the conversation is gone and the panel starts afresh
+export function make_client(deps) {
+	const { state, call, storage, now, new_ref, messages } = deps;
+	const on_reset = deps.on_reset || (() => {});
+	let resync_attempts = 0;
+
+	function remember_session() {
+		if (storage.get("session") !== (state.session || null)) {
+			storage.set("session", state.session || null);
+		}
+	}
+
+	function stop_turn(turn_id) {
+		call("stop_turn", { turn: turn_id }, "POST").catch(() => {});
+	}
+
+	// Send every Stop that was waiting for its turn to be named.
+	function flush_stops() {
+		for (const turn_id of turns.take_pending_stops(state)) stop_turn(turn_id);
+	}
+
+	// Rebuild the conversation from get_session (contracts section 4, "Ordering and recovery").
+	function resync({ from_watchdog = false } = {}) {
+		if (!state.session || state.syncing) return Promise.resolve();
+		const session = state.session;
+		turns.begin_sync(state);
+		return call("get_session", { session }, "GET").then(
+			(payload) => {
+				if (state.session !== session) {
+					// The user started another conversation meanwhile.
+					turns.end_sync_failed(state, now());
+					return;
+				}
+				const result = turns.load_session(state, payload, now());
+				remember_session();
+				flush_stops();
+				if (result === "not_found") on_reset();
+				if (result === "gap" && resync_attempts < MAX_RESYNC_ATTEMPTS) {
+					resync_attempts += 1;
+					return resync({ from_watchdog });
+				}
+				resync_attempts = 0;
+			},
+			() => {
+				resync_attempts = 0;
+				const result = turns.end_sync_failed(state, now());
+				if (from_watchdog || result === "gap") {
+					turns.mark_stalled(state, now(), messages.stalled());
+				}
+			}
+		);
+	}
+
+	function on_event(event) {
+		const result = turns.apply_event(state, event, now());
+		if (result === "gap") {
+			resync();
+			return;
+		}
+		if (result === "applied") {
+			remember_session();
+			flush_stops();
+		}
+	}
+
+	function post_message(turn, args) {
+		// Left out until there is one: form encoding would send null as an empty string.
+		if (state.session) args.session = state.session;
+		return call("send_message", args, "POST").then(
+			(response) => {
+				const outcome = turns.accept_response(state, turn, response, now());
+				if (outcome.orphan) {
+					// The user moved on; a Stop pressed on the way still reaches the server.
+					if (turn.stop_requested && turn.turn) stop_turn(turn.turn);
+					return;
+				}
+				remember_session();
+				flush_stops();
+				if (outcome.resync) return resync();
+			},
+			() => turns.fail_send(state, turn, messages.send_failed())
+		);
+	}
+
+	function send(text, page = null) {
+		const clean = (text || "").trim();
+		if (!clean || turns.is_busy(state) || state.closed) return null;
+		const turn = turns.add_local_turn(state, {
+			text: clean,
+			client_ref: new_ref(),
+			page,
+			now: now(),
+		});
+		const args = { text: clean, client_ref: turn.client_ref };
+		if (page) args.page = JSON.stringify(page);
+		return post_message(turn, args);
+	}
+
+	function retry(turn) {
+		if (turns.is_busy(state)) return null;
+		const args = turns.start_retry(state, turn, { client_ref: new_ref(), now: now() });
+		return args ? post_message(turn, args) : null;
+	}
+
+	// Send again a message that never reached the server, under its first client_ref.
+	function resend(turn) {
+		if (turns.is_busy(state)) return null;
+		const outcome = turns.start_resend(state, turn, { now: now() });
+		if (!outcome) return null;
+		return outcome.resync ? resync() : post_message(turn, outcome.args);
+	}
+
+	function stop() {
+		if (turns.request_stop(state, turns.active_turn(state))) flush_stops();
+	}
+
+	// A running turn is stopped on the server first, so it does not carry on unseen.
+	function new_conversation() {
+		const active = turns.active_turn(state);
+		if (active && turns.request_stop(state, active)) flush_stops();
+		turns.new_conversation(state);
+		remember_session();
+		turns.announce(state, messages.new_conversation());
+	}
+
+	// The watchdog, once a second while a turn is open: ask the server about a silent turn.
+	function tick() {
+		if (turns.needs_resync(state, now())) return resync({ from_watchdog: true });
+		return null;
+	}
+
+	// Called when the panel opens and after a dropped connection comes back.
+	function recover() {
+		if (!state.session) {
+			const remembered = storage.get("session");
+			if (remembered) state.session = remembered;
+		}
+		return state.session ? resync() : Promise.resolve();
+	}
+
+	return { resync, on_event, send, retry, resend, stop, new_conversation, tick, recover };
+}

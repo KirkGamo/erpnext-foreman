@@ -3,7 +3,13 @@
 import { __ } from "./text.js";
 import { safe_desk_route } from "./routes.js";
 
-const FINISHED = new Set(["done", "error"]);
+// "interrupted": the turn ended while the tool was still running (failed, stopped, timed out or
+// recovered from get_session that way). It keeps its label and loses the spinner.
+const FINISHED = new Set(["done", "error", "interrupted"]);
+
+function words(entry) {
+	return entry.summary || entry.label;
+}
 
 // Insert or replace an entry by its call_id; a running entry is replaced when it finishes.
 export function upsert_entry(entries, event) {
@@ -21,6 +27,14 @@ export function upsert_entry(entries, event) {
 	return entries;
 }
 
+// A turn that has ended has nothing running any more.
+export function settle_entries(entries) {
+	for (const entry of entries || []) {
+		if (entry.state === "running") entry.state = "interrupted";
+	}
+	return entries;
+}
+
 // The collapsed line. While a tool runs it shows that tool's label. Once tools have finished it
 // shows the last finished entry's summary, plus "and N more" when there were several.
 export function collapsed_line(entries) {
@@ -34,7 +48,7 @@ export function collapsed_line(entries) {
 	const more = finished.length - 1;
 	return {
 		running: false,
-		label: more ? __("{0} and {1} more", [last.summary, more]) : last.summary,
+		label: more ? __("{0} and {1} more", [words(last), more]) : words(last),
 		error: last.state === "error",
 		expandable: more > 0 || finished.some((entry) => Boolean(entry.trace)),
 	};
@@ -58,7 +72,7 @@ export function trace_entries(entries, format_number = String) {
 			const trace = entry.trace || null;
 			return {
 				call_id: entry.call_id,
-				summary: entry.summary,
+				summary: words(entry),
 				error: entry.state === "error",
 				record_type: trace ? trace.doctype || trace.report || null : null,
 				filters: trace && Array.isArray(trace.filters) ? trace.filters : [],

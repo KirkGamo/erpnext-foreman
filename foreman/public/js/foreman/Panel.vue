@@ -46,6 +46,7 @@
 				ref="composer"
 				:busy="busy"
 				:error="state.composer_error"
+				:disabled="!configured"
 				:last_prompt="ui.last_prompt"
 				:restore="state.restore_draft"
 				@restored="state.restore_draft = null"
@@ -95,6 +96,9 @@ export default {
 		},
 	},
 	watch: {
+		"ui.wide"() {
+			this.place();
+		},
 		"state.announcements"() {
 			this.spoken = "";
 			clearTimeout(this.announce_timer);
@@ -111,6 +115,7 @@ export default {
 	beforeUnmount() {
 		window.removeEventListener("resize", this.on_resize);
 		store.stop_watchdog();
+		this.set_page_inert(false);
 	},
 	methods: {
 		open() {
@@ -149,6 +154,24 @@ export default {
 				window.innerWidth > SHEET_MAX_WIDTH &&
 				window.innerWidth - width >= MIN_PAGE_WIDTH;
 			root.classList.toggle("fm-docked", docked);
+			// The full-screen sheet is modal: Tab stays inside it rather than reaching the page
+			// it covers.
+			this.set_page_inert(state.open && window.innerWidth <= SHEET_MAX_WIDTH);
+		},
+		set_page_inert(on) {
+			const host = this.$el.parentElement;
+			if (on) {
+				this.made_inert = this.made_inert || [];
+				for (const element of document.body.children) {
+					if (element === host || element.inert || element.tagName === "SCRIPT")
+						continue;
+					element.inert = true;
+					this.made_inert.push(element);
+				}
+			} else if (this.made_inert) {
+				for (const element of this.made_inert) element.inert = false;
+				this.made_inert = null;
+			}
 		},
 		// The composer, or "Start a new conversation" when the conversation can take no more.
 		focus_input() {
@@ -188,7 +211,6 @@ export default {
 		},
 		toggle_wide() {
 			store.set_wide(!ui.wide);
-			this.place();
 		},
 	},
 };

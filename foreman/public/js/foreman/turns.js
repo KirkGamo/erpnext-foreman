@@ -3,7 +3,7 @@
 // watchdog. Plain functions over a plain state object, with no Vue or Frappe imports, so they can
 // be tested on their own.
 
-import { upsert_entry } from "./activity.js";
+import { settle_entries, upsert_entry } from "./activity.js";
 import { plain_text } from "./markdown.js";
 import { __ } from "./text.js";
 
@@ -59,6 +59,8 @@ function make_turn(fields) {
 		last_seq: 0,
 		last_event_at: null,
 		stop_requested: false,
+		// stop_turn has been sent for this turn.
+		stop_sent: false,
 		...fields,
 	};
 }
@@ -119,20 +121,28 @@ export function start_retry(state, turn, { client_ref, now }) {
 		last_seq: 0,
 		last_event_at: now,
 		stop_requested: false,
+		stop_sent: false,
 	});
 	state.composer_error = null;
 	return { retry_of: turn.retry_of, client_ref };
 }
 
 // Send again a message that never got an answer from the server. The client_ref stays the same,
-// so if the first request did arrive, the server returns the turn it already started.
+// so if the first request did arrive, the server returns the turn it already started. When the
+// turn's own events have already named it, the server has it: ask where it is instead
+// ({ resync: true }).
 export function start_resend(state, turn, { now }) {
 	if (!turn || turn.status !== "rejected" || !turn.error?.resend) return null;
-	Object.assign(turn, { status: "sending", error: null, last_event_at: now });
 	state.composer_error = null;
+	state.restore_draft = null;
+	if (turn.turn) {
+		Object.assign(turn, { status: "running", error: null, last_event_at: now });
+		return { resync: true };
+	}
+	Object.assign(turn, { status: "sending", error: null, last_event_at: now });
 	const args = { text: turn.user_text, client_ref: turn.client_ref };
 	if (turn.page) args.page = JSON.stringify(turn.page);
-	return args;
+	return { args };
 }
 
 export function can_retry(turn) {
@@ -148,6 +158,14 @@ function remove_turn(state, turn) {
 const CLOSING = new Set(["session_full", "session_closed", "not_found"]);
 // Codes about the text itself: it goes back into the composer.
 const ABOUT_TEXT = new Set(["too_long", "empty"]);
+// Codes where the message was not taken: its text goes back into the composer as well.
+const NOT_TAKEN = new Set(["hourly_limit", "busy"]);
+
+// A refused or unsent retry leaves the failed turn as it was, under its own id.
+function undo_retry(turn) {
+	turn.turn = turn.retry_of;
+	turn.retry_of = null;
+}
 
 // An expected rejection from send_message (section 5.1). Returns true when the panel should ask
 // the server for the conversation again (it is busy with a turn this panel did not see).
@@ -155,44 +173,60 @@ export function apply_rejection(state, turn, error) {
 	const code = (error && error.code) || "unknown";
 	const message = (error && error.message) || __("Couldn't send your message. Try again.");
 	announce(state, message);
+	settle_entries(turn.activity);
+	const retrying = Boolean(turn.retry_of);
+	if (retrying) undo_retry(turn);
 	if (CLOSING.has(code)) {
-		if (!turn.retry_of) {
+		if (!retrying) {
 			remove_turn(state, turn);
 			state.restore_draft = turn.user_text;
 		} else {
-			Object.assign(turn, { status: "failed", error: { code, message, retryable: false } });
+			Object.assign(turn, {
+				status: "failed",
+				error: { code, message, retryable: false },
+				last_event_at: null,
+			});
 		}
 		state.closed = { code, message };
 		return false;
 	}
-	if (ABOUT_TEXT.has(code) && !turn.retry_of) {
+	if (ABOUT_TEXT.has(code) && !retrying) {
 		remove_turn(state, turn);
 		state.restore_draft = turn.user_text;
 		state.composer_error = message;
 		return false;
 	}
+	if (NOT_TAKEN.has(code) && !retrying) state.restore_draft = turn.user_text;
 	Object.assign(turn, {
-		status: turn.retry_of ? "failed" : "rejected",
-		error: { code, message, retryable: false },
+		status: retrying ? "failed" : "rejected",
+		// A retry refused because another turn was running can be tried again once it ends.
+		error: { code, message, retryable: retrying && code === "busy" },
 		last_event_at: null,
 	});
 	return code === "busy";
 }
 
-// The response to send_message. Returns { stop } when Stop was pressed before the turn had an id,
-// and { resync } when the panel should reload the conversation.
+// The response to send_message. Returns { resync } when the panel should reload the
+// conversation, and { orphan } when the turn is no longer shown (the user started a new
+// conversation while it was on its way): nothing changes, and the caller stops it on the server
+// if Stop was pressed.
 export function accept_response(state, turn, response, now) {
+	if (!state.turns.includes(turn)) {
+		if (response && response.ok === true && !turn.turn) turn.turn = response.turn;
+		return { resync: false, orphan: true };
+	}
 	if (!response || response.ok !== true) {
 		const resync = apply_rejection(state, turn, response && response.error);
-		return { stop: false, resync };
+		return { resync, orphan: false };
 	}
 	if (!state.session) state.session = response.session;
 	if (!turn.turn) {
 		// get_session may already have drawn this turn under its id; keep that copy.
 		const known = state.turns.find((other) => other !== turn && other.turn === response.turn);
 		if (known) {
+			if (turn.stop_requested) known.stop_requested = true;
 			remove_turn(state, turn);
-			return { stop: turn.stop_requested, resync: false };
+			return { resync: false, orphan: false };
 		}
 		turn.turn = response.turn;
 	}
@@ -200,24 +234,43 @@ export function accept_response(state, turn, response, now) {
 		turn.status = "running";
 		turn.last_event_at = now;
 	}
-	return { stop: turn.stop_requested && is_open_turn(turn), resync: false };
+	return { resync: false, orphan: false };
 }
 
-// The request never reached the server, or it failed in a way the API does not describe.
+// The request never reached the server, or it failed in a way the API does not describe. The
+// turn's own events can still bring it back (the server may have started it after all).
 export function fail_send(state, turn, message) {
+	if (!state.turns.includes(turn)) return;
+	const retrying = Boolean(turn.retry_of);
+	if (retrying) undo_retry(turn);
+	else state.restore_draft = turn.user_text;
+	settle_entries(turn.activity);
 	Object.assign(turn, {
-		status: turn.retry_of ? "failed" : "rejected",
-		error: { code: "send_failed", message, retryable: false, resend: !turn.retry_of },
+		status: retrying ? "failed" : "rejected",
+		error: { code: "send_failed", message, retryable: retrying, resend: !retrying },
 		last_event_at: null,
 	});
 	announce(state, message);
 }
 
-// Stop: returns the turn id to send to stop_turn, or null until the server has named the turn.
+// Turns whose Stop has not reached the server yet and now can: the caller sends stop_turn for
+// each, and they are marked as sent.
+export function take_pending_stops(state) {
+	const ids = [];
+	for (const turn of state.turns) {
+		if (turn.stop_requested && !turn.stop_sent && turn.turn && is_open_turn(turn)) {
+			turn.stop_sent = true;
+			ids.push(turn.turn);
+		}
+	}
+	return ids;
+}
+
+// Stop: marked on the turn, and sent (take_pending_stops) as soon as the server has named it.
 export function request_stop(state, turn) {
-	if (!turn || !is_open_turn(turn)) return null;
+	if (!turn || !is_open_turn(turn)) return false;
 	turn.stop_requested = true;
-	return turn.turn;
+	return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -245,8 +298,11 @@ function claim_turn(state, event, now) {
 	return state.turns[state.turns.length - 1];
 }
 
+// Ended on the client's word only: the turn's own events show the server is still on it.
 function revivable(turn) {
-	return turn.status === "failed" && turn.error && turn.error.code === "stalled";
+	if (!turn.error) return false;
+	if (turn.status === "failed") return turn.error.code === "stalled";
+	return turn.status === "rejected" && turn.error.code === "send_failed";
 }
 
 // Apply one `foreman_event`. Returns "applied", "ignored", "buffered" (a reload is under way) or
@@ -297,6 +353,7 @@ export function apply_event(state, event, now) {
 			turn.text = event.text || "";
 			break;
 		case "turn_completed":
+			settle_entries(turn.activity);
 			Object.assign(turn, {
 				status: "completed",
 				text: event.text || "",
@@ -307,6 +364,7 @@ export function apply_event(state, event, now) {
 			announce(state, plain_text(turn.text));
 			break;
 		case "turn_failed":
+			settle_entries(turn.activity);
 			Object.assign(turn, {
 				status: "failed",
 				text: event.text || "",
@@ -368,6 +426,10 @@ function server_turn(data, now) {
 					retryable: Boolean(data.error && data.error.retryable),
 				}
 			: null;
+	const activity = Array.isArray(data.activity)
+		? data.activity.filter(Boolean).map((entry) => ({ ...entry }))
+		: [];
+	if (status !== "running") settle_entries(activity);
 	return {
 		turn: data.turn,
 		user_text: data.user_text || "",
@@ -375,7 +437,7 @@ function server_turn(data, now) {
 		status,
 		text: data.text || "",
 		refs: Array.isArray(data.refs) ? data.refs : [],
-		activity: Array.isArray(data.activity) ? data.activity.map((entry) => ({ ...entry })) : [],
+		activity,
 		error,
 		last_seq: typeof data.last_seq === "number" ? data.last_seq : 0,
 		last_event_at: status === "running" ? now : null,
@@ -410,11 +472,31 @@ export function load_session(state, payload, now) {
 			? { code: reason, message: CLOSED_MESSAGES[reason]() }
 			: null;
 
+	const server = (payload.turns || []).filter((data) => data && data.turn);
+	const known = new Set(state.turns.map((turn) => turn.turn).filter(Boolean));
+	// A retry on its way replaces the turn it reruns; the server may not have seen it yet.
+	const rerun = new Set(state.turns.map((turn) => turn.retry_of).filter(Boolean));
+	// A message still on its way that the server has already started: same text, a turn this
+	// panel has not seen. Adopting it keeps one copy, and keeps a Stop pressed meanwhile.
+	for (const local of state.turns) {
+		if (local.turn || local.status !== "sending" || local.retry_of) continue;
+		const match = server.find(
+			(data) =>
+				!known.has(data.turn) &&
+				!rerun.has(data.turn) &&
+				(data.user_text || "") === local.user_text
+		);
+		if (match) {
+			local.turn = match.turn;
+			known.add(match.turn);
+		}
+	}
+
 	const merged = [];
-	for (const data of payload.turns || []) {
-		if (!data || !data.turn) continue;
-		const fresh = server_turn(data, now);
+	for (const data of server) {
 		const local = state.turns.find((turn) => turn.turn === data.turn);
+		if (!local && rerun.has(data.turn)) continue;
+		const fresh = server_turn(data, now);
 		if (!local) {
 			merged.push(make_turn(fresh));
 			continue;
@@ -425,9 +507,18 @@ export function load_session(state, payload, now) {
 		if (!local_ahead) Object.assign(local, fresh);
 		merged.push(local);
 	}
-	// Messages still on their way to the server, and local notices the server never saw.
+	// Messages still on their way to the server, and local notices the server never saw, keep
+	// their place after the turn they followed.
+	let anchor = -1;
 	for (const turn of state.turns) {
-		if (!turn.turn && !merged.includes(turn)) merged.push(turn);
+		const at = merged.indexOf(turn);
+		if (at !== -1) {
+			anchor = at;
+			continue;
+		}
+		if (turn.turn) continue;
+		merged.splice(anchor + 1, 0, turn);
+		anchor += 1;
 	}
 	state.turns = merged;
 	return replay(state, now) ? "gap" : "loaded";
@@ -448,6 +539,7 @@ export function mark_stalled(state, now, message) {
 	for (const turn of state.turns) {
 		const quiet = silence(turn, now);
 		if (quiet === null || quiet < RESYNC_AFTER_MS) continue;
+		settle_entries(turn.activity);
 		Object.assign(turn, {
 			status: "failed",
 			error: { code: "stalled", message, retryable: false },
@@ -481,7 +573,7 @@ export function failure_view(error) {
 			return {
 				tone: "quiet",
 				icon: "minus-circle",
-				message: __("Stopped. Nothing was changed."),
+				message: __("Stopped. Nothing was changed. Foreman won't remember this answer."),
 				retry: false,
 			};
 		case "model_unreachable":

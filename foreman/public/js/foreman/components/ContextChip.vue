@@ -2,9 +2,7 @@
 	<div class="fm-context">
 		<span class="fm-chip">
 			<Icon name="file" />
-			<span class="fm-chip__text"
-				>{{ __("Looking at: {0}", [label]) }} <span>({{ kind }})</span></span
-			>
+			<span class="fm-chip__text">{{ __("Looking at: {0} ({1})", [label, kind]) }}</span>
 			<button
 				type="button"
 				class="fm-icon-btn"

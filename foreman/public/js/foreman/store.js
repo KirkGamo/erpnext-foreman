@@ -1,15 +1,14 @@
-// The panel's reactive state and its conversations with the server. The rules for changing the
-// conversation live in turns.js; this file adds Vue, Frappe and the browser.
+// The panel's reactive state, wired to Frappe and the browser. The conversation with the server is
+// in client.js and its rules in turns.js; this file adds Vue, Frappe, storage and the page.
 
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 import * as turns from "./turns.js";
+import { make_client } from "./client.js";
 import { page_context } from "./routes.js";
 
 export const EVENT_NAME = "foreman_event";
 const API = "foreman.api.";
 const WATCHDOG_MS = 1000;
-// Reloading the conversation more often than this in a row means something else is wrong.
-const MAX_RESYNC_ATTEMPTS = 3;
 
 export const state = reactive(turns.make_state());
 
@@ -47,28 +46,26 @@ function storage_key(name) {
 	return `foreman:${name}:${frappe.session.user}`;
 }
 
-function remember(name, value) {
-	try {
-		if (value === null || value === undefined || value === false) {
-			localStorage.removeItem(storage_key(name));
-		} else {
-			localStorage.setItem(storage_key(name), String(value));
+const storage = {
+	get(name) {
+		try {
+			return localStorage.getItem(storage_key(name));
+		} catch {
+			return null;
 		}
-	} catch {
-		// Storage can be full or blocked; the panel works without it.
-	}
-}
-
-function recall(name) {
-	try {
-		return localStorage.getItem(storage_key(name));
-	} catch {
-		return null;
-	}
-}
-
-// ---------------------------------------------------------------------------------------------
-// Server calls
+	},
+	set(name, value) {
+		try {
+			if (value === null || value === undefined || value === false) {
+				localStorage.removeItem(storage_key(name));
+			} else {
+				localStorage.setItem(storage_key(name), String(value));
+			}
+		} catch {
+			// Storage can be full or blocked; the panel works without it.
+		}
+	},
+};
 
 function call(method, args, type) {
 	return new Promise((resolve, reject) => {
@@ -78,108 +75,33 @@ function call(method, args, type) {
 	});
 }
 
-function set_session(session) {
-	if (session && session !== state.session) state.session = session;
-	remember("session", state.session);
-}
+const client = make_client({
+	state,
+	call,
+	storage,
+	now: () => Date.now(),
+	new_ref: new_client_ref,
+	messages,
+	on_reset: () => load_prompts(),
+});
 
-let resync_attempts = 0;
-
-// Rebuild the conversation from get_session (contracts section 4, "Ordering and recovery").
-export function resync({ from_watchdog = false } = {}) {
-	if (!state.session || state.syncing) return Promise.resolve();
-	const session = state.session;
-	turns.begin_sync(state);
-	return call("get_session", { session }, "GET").then(
-		(payload) => {
-			if (state.session !== session) {
-				// The user started another conversation meanwhile.
-				turns.end_sync_failed(state, Date.now());
-				return;
-			}
-			const result = turns.load_session(state, payload, Date.now());
-			if (result === "not_found") {
-				remember("session", null);
-				load_prompts();
-			}
-			if (result === "gap" && resync_attempts < MAX_RESYNC_ATTEMPTS) {
-				resync_attempts += 1;
-				return resync();
-			}
-			resync_attempts = 0;
-		},
-		() => {
-			const result = turns.end_sync_failed(state, Date.now());
-			if (from_watchdog) turns.mark_stalled(state, Date.now(), messages.stalled());
-			else if (result === "gap") turns.mark_stalled(state, Date.now(), messages.stalled());
-		}
-	);
-}
-
-export function on_event(event) {
-	if (turns.apply_event(state, event, Date.now()) === "gap") resync();
-}
-
-function stop_turn(turn_id) {
-	call("stop_turn", { turn: turn_id }, "POST").catch(() => {});
-}
-
-function post_message(turn, args) {
-	// Left out until there is one: form encoding would send null as an empty string.
-	if (state.session) args.session = state.session;
-	return call("send_message", args, "POST").then(
-		(response) => {
-			const outcome = turns.accept_response(state, turn, response, Date.now());
-			if (response && response.ok) set_session(response.session);
-			if (outcome.stop && turn.turn) stop_turn(turn.turn);
-			if (outcome.resync) resync();
-		},
-		() => turns.fail_send(state, turn, messages.send_failed())
-	);
-}
+export const resync = client.resync;
+export const retry = client.retry;
+export const resend = client.resend;
+export const stop = client.stop;
 
 export function send(text) {
-	const clean = (text || "").trim();
-	if (!clean || turns.is_busy(state) || state.closed) return false;
+	if (turns.is_busy(state) || state.closed || !(text || "").trim()) return false;
 	const page = ui.page_removed ? null : ui.page;
-	const turn = turns.add_local_turn(state, {
-		text: clean,
-		client_ref: new_client_ref(),
-		page,
-		now: Date.now(),
-	});
-	ui.last_prompt = clean;
+	client.send(text, page);
+	ui.last_prompt = text.trim();
 	// The chip comes back for the next message.
 	ui.page_removed = false;
-	const args = { text: clean, client_ref: turn.client_ref };
-	if (page) args.page = JSON.stringify(page);
-	post_message(turn, args);
 	return true;
 }
 
-export function retry(turn) {
-	if (turns.is_busy(state)) return;
-	const args = turns.start_retry(state, turn, { client_ref: new_client_ref(), now: Date.now() });
-	if (args) post_message(turn, args);
-}
-
-// Send again a message that never reached the server.
-export function resend(turn) {
-	if (turns.is_busy(state)) return;
-	const args = turns.start_resend(state, turn, { now: Date.now() });
-	if (args) post_message(turn, args);
-}
-
-export function stop() {
-	const turn = turns.active_turn(state);
-	const turn_id = turns.request_stop(state, turn);
-	if (turn_id) stop_turn(turn_id);
-}
-
 export function new_conversation() {
-	turns.new_conversation(state);
-	remember("session", null);
-	turns.announce(state, messages.new_conversation());
+	client.new_conversation();
 	load_prompts();
 }
 
@@ -240,41 +162,54 @@ export function load_prompts() {
 
 export function set_wide(wide) {
 	ui.wide = wide;
-	remember("wide", wide ? "1" : null);
+	storage.set("wide", wide ? "1" : null);
 }
 
 // Called each time the panel opens: pick up the remembered conversation and bring it up to date.
 export function on_open() {
 	update_page();
-	if (!state.session) {
-		const remembered = recall("session");
-		if (remembered) state.session = remembered;
-	}
-	if (state.session) resync();
+	client.recover();
 	if (!state.turns.length) load_prompts();
 }
 
 let watchdog = null;
+let stop_watching = null;
+
+// The clock runs only while the panel is open and a turn is waiting on the server.
+function set_watchdog(running) {
+	if (running && !watchdog) {
+		ui.now = Date.now();
+		watchdog = setInterval(() => {
+			ui.now = Date.now();
+			client.tick();
+		}, WATCHDOG_MS);
+	} else if (!running && watchdog) {
+		clearInterval(watchdog);
+		watchdog = null;
+	}
+}
 
 export function start() {
-	ui.wide = recall("wide") === "1";
-	frappe.realtime.on(EVENT_NAME, on_event);
+	ui.wide = storage.get("wide") === "1";
+	frappe.realtime.on(EVENT_NAME, client.on_event);
 	// After a dropped connection the panel may have missed events.
 	const socket = frappe.realtime.socket;
 	if (socket && typeof socket.on === "function") {
 		let connected_once = socket.connected;
 		socket.on("connect", () => {
-			if (connected_once) resync();
+			if (connected_once && state.open) client.recover();
 			connected_once = true;
 		});
 	}
 	if (window.$) $(document).on("page-change", () => setTimeout(update_page, 0));
-	watchdog = setInterval(() => {
-		ui.now = Date.now();
-		if (turns.needs_resync(state, ui.now)) resync({ from_watchdog: true });
-	}, WATCHDOG_MS);
+	stop_watching = watch(
+		() => state.open && turns.is_busy(state),
+		(running) => set_watchdog(running),
+		{ immediate: true }
+	);
 }
 
 export function stop_watchdog() {
-	clearInterval(watchdog);
+	if (stop_watching) stop_watching();
+	set_watchdog(false);
 }

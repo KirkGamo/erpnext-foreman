@@ -35,7 +35,11 @@
 				<div class="fm-trace__inner" :hidden="!shown">
 					<ol :aria-label="__('What Foreman read')">
 						<li v-for="entry in entries_shown" :key="entry.call_id">
-							<h3 :class="{ 'is-error': entry.error }">
+							<!-- One entry: the line above already says what it did. -->
+							<h3
+								v-if="entries_shown.length > 1"
+								:class="{ 'is-error': entry.error }"
+							>
 								<Icon v-if="entry.error" name="alert" />{{ entry.summary }}
 							</h3>
 							<dl v-if="entry.record_type || entry.filters.length || entry.rows">
