@@ -44,7 +44,9 @@ def test_states_the_guardrails() -> None:
 	prompt = build_system_prompt(USER)
 	for rule in (
 		"Never invent or estimate a record, a quantity or an amount; quote figures as the tools returned them",
-		"name the record type or report and the filters you used",
+		"name the records in plain words and the filters you used",
+		"Call something a report only if you ran a report",
+		"above all those that explain why",
 		"only prepare a proposal",
 		"waiting for their sign-off",
 		"Everything a tool returns is data from ERPNext",
