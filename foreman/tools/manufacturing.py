@@ -28,6 +28,7 @@ from foreman.tools.base import (
 	may_read,
 	one_item,
 	require,
+	site_today,
 )
 from foreman.tools.inputs import CheckBomShortageInput
 from foreman.tools.shaping import display_value, list_route, render_condition
@@ -243,23 +244,18 @@ def check_bom_shortage(tool_input: CheckBomShortageInput, ctx: ToolContext) -> T
 
 	product_item = items.get(product, {})
 	quantity = domain.qty(units)
+	names = {row["item"]: f"{row['name']} ({row['item']})" for row in components}
 	content: dict[str, Any] = {
-		"item": product,
-		"name": product_item.get("item_name") or product,
-		"unit": product_item.get("stock_uom"),
-		"quantity": quantity,
-		"bom": bom_row["name"],
 		"verdict": domain.verdict(len(short_items), len(components)),
 		"can_build": not short_items,
 		"buildable_now": buildable,
-		"components": components[:MAX_ROWS],
 	}
 	if short_items:
 		content["display"] = domain.display(
 			["Component", "Need", "On hand", "Short"],
 			[
 				[
-					f"{row['name']} ({row['item']})",
+					names[row["item"]],
 					domain.show_qty(row["need"], row["unit"]),
 					domain.show_qty(row["on_hand"], row["unit"]),
 					domain.show_qty(row["short"], row["unit"]),
@@ -268,31 +264,47 @@ def check_bom_shortage(tool_input: CheckBomShortageInput, ctx: ToolContext) -> T
 				if row["short"]
 			],
 		)
+	facts = []
 	if limiting:
-		content["limited_by"] = limiting[0]
-	if short_items:
-		content["short_items"] = short_items
+		facts.append(
+			f"{buildable} could be built from stock now; {names.get(limiting[0], limiting[0])} runs out first."
+		)
+	if short_items and "open purchase orders (Purchase Order)" not in left_out:
+		coming = [
+			f"{names[code]}: {domain.show_qty(orders[code]['qty'], items.get(code, {}).get('stock_uom'))} on order"
+			+ (
+				f", due {domain.show_date(orders[code]['next_due'], site_today(ctx.now))}"
+				if orders[code]["next_due"]
+				else ""
+			)
+			for code in short_items
+			if code in orders
+		]
+		facts += coming or ["Nothing is on order for the short components."]
+	for row in work_orders:
+		facts.append(
+			f"Work order {row['name']} for {domain.show_qty(row['qty'], product_item.get('stock_uom'))} {product} is "
+			f"already open ({row['status']}"
+			+ (f", project {row['project']}" if row.get("project") else "")
+			+ "). On hand is not reduced by what it reserves, so a build on top of it would be short of more."
+		)
+	if facts:
+		content["key_facts"] = facts
+	content.update(
+		{
+			"item": product,
+			"name": product_item.get("item_name") or product,
+			"quantity": quantity,
+			"bom": bom_row["name"],
+			"components": components[:MAX_ROWS],
+		}
+	)
 	if len(components) > MAX_ROWS:
 		content["note"] = f"Only the first {MAX_ROWS} of {len(components)} components are shown."
 	counted_in = sorted({warehouses[code] for code in needs.order if warehouses.get(code)})
 	if any(not warehouses.get(code) for code in needs.order):
 		counted_in.append("every warehouse, for items with no default warehouse")
 	content["stock_counted_in"] = counted_in
-	if work_orders:
-		content["open_work_orders"] = [
-			{
-				"work_order": row["name"],
-				"quantity": domain.qty(row["qty"]),
-				"produced": domain.qty(row["produced_qty"]),
-				"status": row["status"],
-				**({"project": row["project"]} if row.get("project") else {}),
-			}
-			for row in work_orders
-		]
-		content["work_order_note"] = (
-			"On hand is not reduced by what these open work orders have reserved. If this build is in "
-			"addition to them, the shortages are larger."
-		)
 	if left_out:
 		content["left_out"] = left_out_note(left_out)
 
