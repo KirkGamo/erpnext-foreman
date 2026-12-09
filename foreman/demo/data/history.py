@@ -35,6 +35,8 @@ class Delivery:
 	day: int
 	lines: Lines
 	pay: int | None = 0
+	# Shown on the invoice, for example why the customer is holding payment.
+	remarks: str = ""
 
 
 @dataclass(frozen=True)
@@ -75,15 +77,15 @@ JOBS = (
 			Delivery(137, (("PF-18", 5), ("SVC-DELIVERY", 2)), pay=0),
 		),
 		claims=(
-			Claim(118, (("SVC-ERECTION", 170),), pay=5),
-			Claim(88, (("SVC-ERECTION", 130), ("SVC-CRANE-25T", 32)), pay=0),
+			Claim(118, (("SVC-ERECTION", 120),), pay=5),
+			Claim(88, (("SVC-ERECTION", 80), ("SVC-CRANE-25T", 32)), pay=0),
 		),
 		lead_weeks=5,
 	),
 	Job(
 		"COASTAL-DC",
 		"Coastal Developments Ltd",
-		146,
+		147,
 		(("PF-24", 12), ("ST-4200", 2), ("SVC-DELIVERY", 7), ("SVC-ERECTION", 420), ("SVC-CRANE-55T", 40)),
 		project=COASTAL,
 		quoted=157,
@@ -94,7 +96,13 @@ JOBS = (
 		),
 		deliveries=(
 			Delivery(116, (("PF-24", 6), ("SVC-DELIVERY", 3)), pay=12),
-			Delivery(94, (("PF-24", 6), ("ST-4200", 2), ("SVC-DELIVERY", 4)), pay=None),
+			Delivery(
+				94,
+				(("PF-24", 6), ("ST-4200", 2), ("SVC-DELIVERY", 4)),
+				pay=None,
+				remarks="Coastal are holding payment until the stair unit defects (balustrade welds) are "
+				"signed off on site. The rework is on the erection punch list.",
+			),
 		),
 		claims=(
 			Claim(62, (("SVC-ERECTION", 240), ("SVC-CRANE-55T", 24)), pay=8),
@@ -105,7 +113,7 @@ JOBS = (
 	Job(
 		"HARBOUR",
 		"Harbourview Properties Ltd",
-		104,
+		105,
 		(
 			("PF-18", 26),
 			("SVC-DETAILING", 110),
@@ -114,7 +122,7 @@ JOBS = (
 			("SVC-CRANE-55T", 48),
 		),
 		project=HARBOUR,
-		quoted=113,
+		quoted=114,
 		builds=(Build("PF-18", 6, 85, 70), Build("PF-18", 20, 14, None, transfer=False)),
 		deliveries=(Delivery(66, (("PF-18", 6), ("SVC-DELIVERY", 2)), pay=3),),
 		claims=(Claim(84, (("SVC-DETAILING", 110),), pay=0),),
@@ -152,7 +160,7 @@ JOBS = (
 	Job(
 		"S02",
 		"Ridgeline Commercial Ltd",
-		170,
+		171,
 		(("PF-12", 4), ("SVC-DELIVERY", 1)),
 		quoted=176,
 		builds=(Build("PF-12", 4, 163, 154),),
@@ -163,7 +171,7 @@ JOBS = (
 		"Pukeko Construction Ltd",
 		160,
 		(("TR-12", 6), ("SVC-DELIVERY", 1)),
-		quoted=166,
+		quoted=167,
 		builds=(Build("TR-12", 6, 152, 144),),
 		deliveries=(Delivery(142, (("TR-12", 6), ("SVC-DELIVERY", 1)), pay=6),),
 	),
@@ -186,7 +194,7 @@ JOBS = (
 	Job(
 		"S06",
 		"Northbank Industrial Ltd",
-		128,
+		129,
 		(("MB-6000", 4), ("SVC-DELIVERY", 1)),
 		quoted=133,
 		builds=(Build("MB-6000", 4, 122, 114),),
@@ -247,7 +255,7 @@ JOBS = (
 		"Summit Build Group Ltd",
 		58,
 		(("TR-15", 4), ("SVC-DELIVERY", 1)),
-		quoted=64,
+		quoted=65,
 		builds=(Build("TR-15", 4, 52, 45),),
 		deliveries=(Delivery(42, (("TR-15", 4), ("SVC-DELIVERY", 1)), pay=4),),
 	),

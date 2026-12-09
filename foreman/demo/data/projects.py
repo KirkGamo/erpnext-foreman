@@ -3,6 +3,14 @@
 Days are counted back from the day of the seed: 10 is ten days ago, -30 is thirty days from now.
 Each project carries six tasks in the order the work runs. A task's status is worked out from its
 dates and its `done` share when the seed runs, so the same table gives the right picture on any day.
+
+A project's cost to date, for any tool or report that judges budget, is the sum of the Project's
+`total_costing_amount` (timesheet labour), `total_purchase_cost` (non-stock purchases such as
+galvanising and crane hire) and `total_consumed_material_cost` (stock delivered or issued to the
+project). Lateness is judged from `expected_end_date` and the tasks' `exp_end_date` and status.
+Do not use `actual_end_date` (it is only the last timesheet date) or `per_gross_margin` (it compares
+billing with cost, not cost with the estimate) to judge lateness or risk. The company's wage and
+overhead journals are not tagged to projects and do not change these figures.
 """
 
 from dataclasses import dataclass
@@ -68,14 +76,14 @@ PROJECTS = (
 		"Kowhai Construction Ltd",
 		176,
 		70,
-		151000.0,
+		140000.0,
 		(
 			Task("Shop detailing", 176, 166, 1),
 			Task("Procurement", 172, 150, 1),
 			Task("Fabrication", 166, 137, 1),
 			Task("Galvanising", 160, 140, 1),
 			Task("Delivery", 148, 137, 1),
-			Task("Erection", 136, 72, 1),
+			Task("Erection", 136, 116, 1),
 		),
 		notes="Cold store for a Te Rapa food distributor: ten 18 m portal frames, erected by our crew.",
 	),
@@ -84,19 +92,21 @@ PROJECTS = (
 		"Coastal Developments Ltd",
 		150,
 		12,
-		245000.0,
+		226000.0,
 		(
 			Task("Shop detailing", 150, 140, 1),
 			Task("Procurement", 146, 118, 1),
 			Task("Fabrication", 140, 96, 1),
 			Task("Galvanising", 112, 96, 1),
 			Task("Delivery", 116, 94, 1),
-			Task("Erection", 112, 12, 0.85),
+			Task("Erection", 112, 92, 0.85),
 		),
 		site_store="Coastal DC Site Store",
 		priority="High",
 		notes="Distribution centre at Tauriko: twelve 24 m portal frames and two stair units. Erection "
-		"ran long after wet weather and a second crane call-out.",
+		"ran three weeks long after wet weather and a second crane call-out. Coastal are holding payment "
+		"of the second delivery invoice until the stair unit defects (balustrade welds) are signed off; "
+		"the punch list is the last of the erection task.",
 	),
 	Project(
 		HARBOUR,
@@ -110,7 +120,7 @@ PROJECTS = (
 			Task("Fabrication", 86, 10, 0.25),
 			Task("Galvanising", 70, 12, 0.3),
 			Task("Delivery", 66, 8, 0.2),
-			Task("Erection", 30, 6, 0),
+			Task("Erection", 24, 10, 0),
 		),
 		site_store="Harbour Site Store",
 		priority="High",
@@ -129,7 +139,7 @@ PROJECTS = (
 			Task("Fabrication", 52, -7, 0.7),
 			Task("Galvanising", 20, -10, 0.2),
 			Task("Delivery", 33, -14, 0.5),
-			Task("Erection", 8, -35, 0.15),
+			Task("Erection", 8, -8, 0.15),
 		),
 		site_store="Library Site Store",
 		notes="Mezzanine floor and two stairs for the Whakatane library refit.",
@@ -146,7 +156,7 @@ PROJECTS = (
 			Task("Fabrication", -15, -55, 0),
 			Task("Galvanising", -30, -55, 0),
 			Task("Delivery", -50, -70, 0),
-			Task("Erection", -60, -100, 0),
+			Task("Erection", -80, -100, 0),
 		),
 		site_store="Petone Site Store",
 		notes="Trade showroom in Petone: eight 12 m portal frames and six 15 m roof trusses.",
@@ -160,7 +170,7 @@ PROJECTS_BY_NAME = {project.name: project for project in PROJECTS}
 class ActivityType:
 	name: str
 	# Cost and charge-out rate per hour. Erection is booked in crew hours (two riggers and a leading
-	# hand), so its rates are the crew's.
+	# hand), so its rates are the crew's; a big job runs two crews, booking two crew hours an hour.
 	costing_rate: float
 	billing_rate: float
 
@@ -173,25 +183,31 @@ ACTIVITY_TYPES = (
 
 @dataclass(frozen=True)
 class Labour:
-	"""Hours worked on a project's task every working day from `start` to `end`, one timesheet a week."""
+	"""Work on a project's task every working day from `start` to `end`, one timesheet a week.
+
+	Each day books between 6 and 8.5 hours for each of `crews` people or crews, varying from day to
+	day."""
 
 	project: str
 	task: str
 	activity: str
 	start: int
 	end: int
-	hours_per_day: float
+	crews: int = 1
 
 
 LABOUR = (
-	Labour(TE_RAPA, "Shop detailing", "Shop detailing", 176, 167, 6),
-	Labour(TE_RAPA, "Erection", "Steel erection", 134, 73, 7),
-	Labour(COASTAL, "Shop detailing", "Shop detailing", 150, 141, 7),
-	Labour(COASTAL, "Erection", "Steel erection", 112, 2, 7.5),
-	Labour(HARBOUR, "Shop detailing", "Shop detailing", 104, 87, 6),
-	Labour(LIBRARY, "Shop detailing", "Shop detailing", 63, 56, 5),
-	Labour(LIBRARY, "Erection", "Steel erection", 8, 1, 4),
-	Labour(PETONE, "Shop detailing", "Shop detailing", 6, 1, 6),
+	Labour(TE_RAPA, "Shop detailing", "Shop detailing", 176, 167),
+	Labour(TE_RAPA, "Erection", "Steel erection", 134, 117, crews=2),
+	Labour(COASTAL, "Shop detailing", "Shop detailing", 150, 141),
+	# Two stints: the first six frames and the stairs, then the rest after the second delivery, which
+	# ran well past the three weeks planned.
+	Labour(COASTAL, "Erection", "Steel erection", 112, 96, crews=2),
+	Labour(COASTAL, "Erection", "Steel erection", 93, 70, crews=2),
+	Labour(HARBOUR, "Shop detailing", "Shop detailing", 104, 87),
+	Labour(LIBRARY, "Shop detailing", "Shop detailing", 63, 56),
+	Labour(LIBRARY, "Erection", "Steel erection", 8, 1),
+	Labour(PETONE, "Shop detailing", "Shop detailing", 6, 1),
 )
 
 
@@ -210,10 +226,10 @@ class SiteMove:
 
 
 SITE_MOVES = (
-	SiteMove(TE_RAPA, 110, (("FAS-M20-60", 200), ("FAS-HD-M20", 24), ("FAS-M12-40", 400)), "use"),
+	SiteMove(TE_RAPA, 125, (("FAS-M20-60", 200), ("FAS-HD-M20", 24), ("FAS-M12-40", 400)), "use"),
 	SiteMove(COASTAL, 112, (("FAS-M20-60", 300), ("FAS-HD-M20", 32), ("FAS-M12-40", 600)), "send"),
 	SiteMove(COASTAL, 90, (("FAS-M20-60", 180), ("FAS-HD-M20", 32), ("FAS-M12-40", 400)), "use"),
-	SiteMove(COASTAL, 30, (("FAS-M20-60", 100), ("FAS-M12-40", 150)), "use"),
+	SiteMove(COASTAL, 78, (("FAS-M20-60", 100), ("FAS-M12-40", 150)), "use"),
 	SiteMove(HARBOUR, 62, (("FAS-HD-M20", 40),), "send"),
 	SiteMove(HARBOUR, 58, (("FAS-HD-M20", 40),), "use"),
 	SiteMove(LIBRARY, 10, (("FAS-M20-60", 60), ("FAS-HD-M20", 16)), "send"),
