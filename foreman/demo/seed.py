@@ -80,7 +80,11 @@ def reset_refusal() -> str | None:
 			f"{frappe.local.site} is not marked as a demo site ({DEMO_SITE_FLAG} is not set in its "
 			"site config), so it will not be reset"
 		)
-	if not frappe.db.exists("Company", COMPANY):
+	# No companies at all only happens mid-restore, after an interrupted reset; running it again is the fix.
+	companies = (
+		frappe.get_all("Company", pluck="name") if frappe.db.table_exists("Company", cached=False) else []
+	)
+	if companies and COMPANY not in companies:
 		return f"{frappe.local.site} has no company {COMPANY}, so it will not be reset"
 	return None
 
