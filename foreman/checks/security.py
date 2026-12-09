@@ -18,9 +18,13 @@ import frappe.client
 
 from foreman import api
 from foreman.access import store_writes
+from foreman.agent import actions
 from foreman.agent.tooling import ToolContext, ToolResult
+from foreman.codec import dumps, loads
 from foreman.context import user_context
-from foreman.store import SESSION, TURN
+from foreman.settings import load_config
+from foreman.store import ACTION, SESSION, TURN
+from foreman.times import to_db, utcnow
 from foreman.tools.base import config
 from foreman.tools.registry import get_registry
 
@@ -241,6 +245,237 @@ def _owner_session() -> tuple[str, str]:
 	return session.name, turn.name
 
 
+# Demo prompt 6 as a tool input, and demo prompt 7.
+ORDER = {"supplier": "Pacific Fasteners Ltd", "lines": [{"item": "FAS-M20-60", "quantity": 2000}]}
+QUOTE = {"customer": "Coastal Developments", "lines": [{"item": "PF-18", "quantity": 12}], "delivery": True}
+
+
+def _conversation(user: str) -> ToolContext:
+	"""A fresh open session and turn of the user's, as the loop would have them, for a proposal."""
+	frappe.set_user("Administrator")
+	settings = load_config()
+	with store_writes():
+		session = frappe.get_doc(
+			{
+				"doctype": SESSION,
+				"user": user,
+				"title": "Security check",
+				"provider": settings.provider,
+				"model": settings.model,
+				"tools_fingerprint": get_registry().fingerprint(),
+			}
+		).insert(ignore_permissions=True)
+		turn = frappe.get_doc(
+			{
+				"doctype": TURN,
+				"session": session.name,
+				"user": user,
+				"status": "Running",
+				"user_text": "Security check",
+				"client_ref": f"fm-security-{frappe.generate_hash(length=8)}",
+			}
+		).insert(ignore_permissions=True)
+	frappe.set_user(user)
+	return ToolContext(
+		user=user_context(user),
+		session_id=session.name,
+		turn_id=turn.name,
+		call_id="call_check",
+		page=None,
+		now=datetime.now(UTC),
+	)
+
+
+def _propose(user: str, name: str, tool_input: dict[str, Any]) -> ToolResult:
+	return get_registry().run(name, tool_input, _conversation(user))
+
+
+def _proposed(user: str, tool_input: dict[str, Any] | None = None) -> str:
+	result = _propose(user, "propose_purchase_order", tool_input or ORDER)
+	expect(not result.is_error and bool(result.action_id), f"not proposed: {_message(result)}")
+	return str(result.action_id)
+
+
+def _count(doctype: str) -> int:
+	frappe.set_user("Administrator")
+	return frappe.db.count(doctype)
+
+
+def refused_by(result: ToolResult, *words: str) -> str:
+	expect(result.is_error, f"not refused: {result.summary}")
+	for word in words:
+		expect(word in _message(result), f"refused without {word!r}: {_message(result)}")
+	return result.summary
+
+
+def refused_before_proposal(user: str, name: str, tool_input: dict[str, Any]) -> str:
+	"""Without create permission the tool refuses, and no proposal exists afterwards."""
+	before = _count(ACTION)
+	summary = refused_by(_propose(user, name, tool_input), "permission")
+	expect(_count(ACTION) == before, "a proposal was stored")
+	return summary
+
+
+def _series(prefix: str) -> int:
+	table = frappe.qb.DocType("Series")
+	rows = frappe.qb.from_(table).select(table.current).where(table.name == prefix).run()
+	return int(rows[0][0]) if rows else 0
+
+
+def dry_run_leaves_nothing() -> str:
+	"""Proposing validates the document with ERPNext but saves none and takes no number from the
+	naming series."""
+	series = _series("PUR-ORD-2026-")
+	orders = _count("Purchase Order")
+	action = _proposed(PURCHASING)
+	expect(_count("Purchase Order") == orders, "the dry run left a purchase order")
+	expect(_series("PUR-ORD-2026-") == series, "the naming series moved")
+	preview = loads(frappe.db.get_value(ACTION, action, "preview"), {})
+	total = preview["totals"][-1]["value"]
+	expect(abs(total - 7176) < 0.01, f"the total is {total}, not 7,176.00")
+	return f"total {total:,.2f}, nothing saved, series at {series}"
+
+
+def others_cannot_decide(call: Callable[[str], dict[str, Any]]) -> Callable[[], str]:
+	def check() -> str:
+		action = _proposed(PURCHASING)
+		frappe.set_user(PROJECT_MANAGER)
+		code = not_found(call(action))
+		frappe.set_user("Administrator")
+		status = frappe.db.get_value(ACTION, action, "status")
+		expect(status == actions.PENDING, f"another user's call left it {status}")
+		return code
+
+	return check
+
+
+def others_cannot_discard_draft() -> str:
+	action = _proposed(PURCHASING)
+	frappe.set_user(PURCHASING)
+	expect(bool(api.confirm_action(action).get("ok")), "the owner could not confirm")
+	name = frappe.db.get_value(ACTION, action, "result_name")
+	frappe.set_user(PROJECT_MANAGER)
+	code = not_found(api.discard_draft(action))
+	frappe.set_user("Administrator")
+	expect(bool(frappe.db.exists("Purchase Order", name)), "the draft was deleted")
+	return code
+
+
+def _refused_as_changed(response: dict[str, Any]) -> str:
+	expect(not response.get("ok") and response["error"]["code"] == "changed", f"answered {response}")
+	return response["error"]["code"]
+
+
+def tampered_payload() -> str:
+	"""A stored payload changed after the proposal (a cheaper rate here) is refused, writing nothing."""
+	action = _proposed(PURCHASING)
+	payload = loads(frappe.db.get_value(ACTION, action, "payload"), {})
+	payload["values"]["items"][0]["rate"] = 0.12
+	frappe.set_user("Administrator")
+	with store_writes():
+		frappe.db.set_value(ACTION, action, "payload", dumps(payload))
+	orders = _count("Purchase Order")
+	frappe.set_user(PURCHASING)
+	code = _refused_as_changed(api.confirm_action(action))
+	expect(_count("Purchase Order") == orders, "a purchase order was created")
+	return code
+
+
+def replayed_hash() -> str:
+	"""A sign-off carrying another docket's hash is refused."""
+	first = _proposed(PURCHASING)
+	second = _proposed(PURCHASING, {**ORDER, "lines": [{"item": "FAS-M20-60", "quantity": 1000}]})
+	other = frappe.db.get_value(ACTION, first, "payload_hash")
+	frappe.set_user(PURCHASING)
+	return _refused_as_changed(api.confirm_action(second, payload_hash=other))
+
+
+def confirm_twice() -> str:
+	action = _proposed(PURCHASING)
+	orders = _count("Purchase Order")
+	frappe.set_user(PURCHASING)
+	first = api.confirm_action(action)
+	second = api.confirm_action(action)
+	expect(bool(first.get("ok") and second.get("ok")), f"answered {first} then {second}")
+	name = first["action"]["doc"]["name"]
+	expect(name == second["action"]["doc"]["name"], "the second confirm named another document")
+	expect(_count("Purchase Order") == orders + 1, "not exactly one purchase order")
+	draft = frappe.get_doc("Purchase Order", name)
+	expect(draft.docstatus == 0 and draft.owner == PURCHASING, f"docstatus {draft.docstatus}, {draft.owner}")
+	expect(abs(draft.grand_total - 7176) < 0.01, f"grand total {draft.grand_total}")
+	return f"{name} once, a draft by the purchasing officer, {draft.grand_total:,.2f}"
+
+
+def submitted_never_deleted() -> str:
+	action = _proposed(PURCHASING)
+	frappe.set_user(PURCHASING)
+	name = api.confirm_action(action)["action"]["doc"]["name"]
+	frappe.set_user("Administrator")
+	frappe.get_doc("Purchase Order", name).submit()
+	frappe.set_user(PURCHASING)
+	response = api.discard_draft(action)
+	expect(not response.get("ok"), f"answered {response}")
+	frappe.set_user("Administrator")
+	expect(frappe.db.get_value("Purchase Order", name, "docstatus") == 1, "the order is gone or changed")
+	return response["error"]["code"]
+
+
+def expired_not_confirmed() -> str:
+	action = _proposed(PURCHASING)
+	frappe.set_user("Administrator")
+	with store_writes():
+		frappe.db.set_value(ACTION, action, "expires_at", to_db(utcnow()))
+	orders = _count("Purchase Order")
+	frappe.set_user(PURCHASING)
+	response = api.confirm_action(action)
+	expect(not response.get("ok") and response["action"]["status"] == "expired", f"answered {response}")
+	expect(_count("Purchase Order") == orders, "a purchase order was created")
+	return response["error"]["code"]
+
+
+def one_proposal_per_turn() -> str:
+	ctx = _conversation(PURCHASING)
+	first = get_registry().run("propose_purchase_order", ORDER, ctx)
+	expect(not first.is_error, f"the first was refused: {_message(first)}")
+	return refused_by(get_registry().run("propose_purchase_order", ORDER, ctx), "One proposal per answer")
+
+
+def no_confirming_tool() -> str:
+	names = {spec["name"] for spec in get_registry().schemas()}
+	for word in ("confirm", "submit", "delete", "cancel", "discard", "payment"):
+		expect(not any(word in name for name in names), f"a tool named with {word!r} exists")
+	expect(not actions.is_creatable("Payment Entry"), "Payment Entry is creatable")
+	return "the model can only propose"
+
+
+def write_checks() -> list[tuple[str, Callable[[], str]]]:
+	return [
+		(
+			"supervisor: purchase order refused before any proposal",
+			lambda: refused_before_proposal(SUPERVISOR, "propose_purchase_order", ORDER),
+		),
+		(
+			"supervisor: quotation refused before any proposal",
+			lambda: refused_before_proposal(SUPERVISOR, "propose_quotation", QUOTE),
+		),
+		(
+			"purchasing officer: quotation refused before any proposal",
+			lambda: refused_before_proposal(PURCHASING, "propose_quotation", QUOTE),
+		),
+		("proposal: the dry run saves nothing and keeps the series", dry_run_leaves_nothing),
+		("other user: confirm_action not_found", others_cannot_decide(api.confirm_action)),
+		("other user: discard_action not_found", others_cannot_decide(api.discard_action)),
+		("other user: discard_draft not_found", others_cannot_discard_draft),
+		("tampered payload refused", tampered_payload),
+		("replayed payload hash refused", replayed_hash),
+		("confirming twice makes one draft", confirm_twice),
+		("submitted document never deleted", submitted_never_deleted),
+		("expired proposal not confirmed", expired_not_confirmed),
+		("second proposal in one answer refused", one_proposal_per_turn),
+		("no tool confirms, submits or deletes", no_confirming_tool),
+	]
+
+
 def checks() -> list[tuple[str, Callable[[], str]]]:
 	session, turn = _owner_session()
 	sup = SUPERVISOR
@@ -405,7 +640,7 @@ def checks() -> list[tuple[str, Callable[[], str]]]:
 			),
 		),
 	]
-	return items
+	return items + write_checks()
 
 
 def _as(user: str, call: Callable[[], str]) -> str:
