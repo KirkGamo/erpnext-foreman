@@ -2,7 +2,6 @@ import json
 
 import pytest
 
-from foreman.agent.echo import MAX_CHUNKS, chunk_text
 from foreman.agent.messages import (
 	EMPTY,
 	MAX_PAGE_VALUE_LENGTH,
@@ -101,44 +100,3 @@ def test_non_string_values_never_raise(field: str, value: object) -> None:
 	assert clean_page(page) == expected
 	# The endpoint receives the page as JSON.
 	assert clean_page(json.dumps(page)) == expected
-
-
-def test_chunks_join_back_to_the_text() -> None:
-	text = "hello from the yard,\n  how much 310UB40 is left?"
-	assert "".join(chunk_text(text)) == text
-
-
-def test_chunks_hold_two_words_each_by_default() -> None:
-	assert chunk_text("hello from the yard") == ["hello from ", "the yard"]
-
-
-def test_chunk_size_can_change() -> None:
-	assert chunk_text("a b c", words_per_chunk=1) == ["a ", "b ", "c"]
-
-
-def test_single_word_is_one_chunk() -> None:
-	assert chunk_text("hello") == ["hello"]
-
-
-def test_empty_text_has_no_chunks() -> None:
-	assert chunk_text("") == []
-
-
-def test_long_text_is_capped_and_the_last_chunk_takes_the_rest() -> None:
-	text = " ".join(f"w{i}" for i in range(500))
-	chunks = chunk_text(text)
-	assert len(chunks) == MAX_CHUNKS
-	assert chunks[0] == "w0 w1 "
-	assert chunks[-1].startswith("w78 ") and chunks[-1].endswith("w499")
-	assert "".join(chunks) == text
-
-
-def test_text_at_the_cap_is_not_merged() -> None:
-	text = " ".join(f"w{i}" for i in range(MAX_CHUNKS * 2))
-	assert chunk_text(text)[-1] == f"w{MAX_CHUNKS * 2 - 2} w{MAX_CHUNKS * 2 - 1}"
-
-
-@pytest.mark.parametrize("kwargs", [{"words_per_chunk": 0}, {"max_chunks": 0}])
-def test_chunk_limits_must_be_positive(kwargs: dict) -> None:
-	with pytest.raises(ValueError):
-		chunk_text("a", **kwargs)

@@ -18,3 +18,22 @@ extend_bootinfo = "foreman.boot.extend_bootinfo"
 
 # Synced on install and on every migrate.
 fixtures = [{"dt": "Role", "filters": [["name", "=", "Foreman User"]]}]
+
+# Settings defaults and the default allowlists, without overwriting an administrator's edits.
+after_install = "foreman.settings.ensure_defaults"
+after_migrate = "foreman.settings.ensure_defaults"
+
+# A Foreman User reads only their own sessions, turns, actions and tool log entries
+# (docs/contracts.md section 7).
+has_permission = {
+	"Foreman Chat Session": "foreman.access.has_permission",
+	"Foreman Chat Turn": "foreman.access.has_permission",
+	"Foreman Action": "foreman.access.has_permission",
+	"Foreman Tool Log": "foreman.access.has_permission",
+}
+permission_query_conditions = {
+	"Foreman Chat Session": "foreman.access.permission_query_conditions",
+	"Foreman Chat Turn": "foreman.access.permission_query_conditions",
+	"Foreman Action": "foreman.access.permission_query_conditions",
+	"Foreman Tool Log": "foreman.access.permission_query_conditions",
+}

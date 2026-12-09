@@ -463,11 +463,12 @@ All in module **Foreman**.
 | Field | Type | Default |
 |---|---|---|
 | `enabled` | Check | 1 |
-| `provider` | Select: Anthropic, OpenAI-compatible, Scripted | Anthropic |
-| `model` | Data | `claude-opus-5-5` |
-| `effort` | Select: low, medium, high | medium |
-| `api_key` | Password | empty; falls back to the `ANTHROPIC_API_KEY` environment variable |
-| `base_url` | Data | empty; used by the OpenAI-compatible provider |
+| `provider` | Select: `gemini`, `anthropic`, `openai_compatible`, `scripted` | `gemini` |
+| `model` | Data | empty, meaning the provider's default: `gemini-3.5-flash-lite` for `gemini`, `claude-opus-5-5` for `anthropic`; `openai_compatible` needs one |
+| `effort` | Select: low, medium, high | low |
+| `api_key` | Password | empty; falls back to the `GEMINI_API_KEY` environment variable for `gemini` and `ANTHROPIC_API_KEY` for `anthropic`. Optional for `openai_compatible`; `scripted` needs none |
+| `base_url` | Data | empty; required by `openai_compatible`, and otherwise overrides the provider's own endpoint |
+| `anthropic_fallbacks` | Check | 1; lets the Anthropic API rerun a policy decline on a fallback model |
 | `max_tool_rounds` | Int | 12 |
 | `turn_timeout_seconds` | Int | 90 |
 | `max_turn_tokens` | Int | 500000 |
@@ -478,19 +479,25 @@ All in module **Foreman**.
 
 `effort` offers three levels on purpose; the higher levels some models accept are slower than a chat panel should be.
 
+The provider values are written as they are stored, not in sentence case, because they are identifiers that also appear in site configuration. `scripted` plays recorded replies and calls no model; its script comes from the site config key `foreman_script`. A session pins the provider and the model it resolved when it began.
+
 **Foreman Allowed DocType** (child table): `document_type` (Link to DocType), `allow_create`, `allow_update`, `allow_submit` (Check). A row allows reading.
 
 **Foreman Allowed Report** (child table): `report` (Link to Report).
 
-**Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (Long Text), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count` (completed turns), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
+**Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (permission level 1, so only a System Manager reads it in Desk or through `/api/resource`), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count` (completed turns), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
 
-**Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`.
+**Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`, `last_seq` (Int: the `seq` of the turn's last event, which `get_session` returns once the live snapshot has expired).
 
 **Foreman Chat Message**: what the model is sent. One row per message in the history. `session`, `turn`, `position` (order within the session), `role` (user, assistant), `payload` (JSON: the neutral blocks and, for assistant messages, the provider's raw form), `stop_reason`, `model`, `input_tokens`, `output_tokens`.
 
 **Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
 
 **Foreman Tool Log**: `session`, `turn`, `call_id`, `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
+
+Every field on these five doctypes that holds text a user or the model wrote, or JSON, is of fieldtype Code with the XSS filter off: `system_prompt`, `user_text`, `answer_text`, `page`, `activity`, `refs`, `error_message`, `payload`, `preview`, `error`, `input`, `summary` and `outcome`. Code is stored as the bytes written, so a message's `raw` round-trips exactly, and Desk escapes it on display in the form, list and report views. Long Text, Small Text and JSON fields are shown as HTML in list and report view, so none of these doctypes uses them. "JSON" above describes the content, not the fieldtype. The short Data fields (`title`, `client_ref`, `tool_name` and the like) keep the XSS filter, which sanitises them on save, and Desk escapes Data on display.
+
+Turns run on their own RQ queue, `foreman`, declared under `workers` in the common site config and served by a dedicated worker, so an answer never waits behind ERPNext's long jobs. The job's timeout is the turn timeout plus 45 seconds, below the dead-turn threshold of the turn timeout plus 60 seconds in 5.1.
 
 Foreman Action and Foreman Tool Log together are the audit trail: every read, every proposal, every decision and every write, with who and when. Unexpected errors also go to ERPNext's Error Log.
 

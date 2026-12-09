@@ -1,54 +1,100 @@
 """Background jobs. A turn runs here, on a worker, as the user who sent the message."""
 
-import time
-from datetime import UTC, datetime
-from typing import Any
+import traceback
+from datetime import datetime
 
 import frappe
-from frappe import _
 
-from foreman.agent.echo import chunk_text
-from foreman.realtime import Emitter
+from foreman.agent.events import TurnEvents
+from foreman.agent.llm import Usage
+from foreman.agent.loop import INTERNAL, TurnResult, run_turn
+from foreman.agent.tooling import PageContext
+from foreman.clients import build_client
+from foreman.codec import loads
+from foreman.context import user_context
+from foreman.failures import failure_message
+from foreman.realtime import CACHE_GRACE_SECONDS, Emitter, TurnLive
+from foreman.settings import load_config
+from foreman.store import SESSION, TURN, FrappeStore
+from foreman.times import from_db, utcnow
+from foreman.tools.registry import get_registry
 
-# Long enough for streaming to be visible in the panel, short enough not to drag.
-ECHO_PAUSE_SECONDS = 0.15
+
+def _page(data: object) -> PageContext | None:
+	if not isinstance(data, dict):
+		return None
+	return PageContext(
+		view=data.get("view") or "other",
+		doctype=data.get("doctype"),
+		docname=data.get("docname"),
+		route=data.get("route") or "",
+	)
 
 
-def run_echo_turn(
-	*,
-	session: str,
-	turn: str,
-	client_ref: str,
-	user_text: str,
-	page: dict[str, Any] | None,
-	started_at: str,
-) -> None:
-	"""Stand-in for the agent loop: stream the user's text back, then complete the turn.
+def run_turn_job(*, session: str, turn: str, previous_turn: str | None = None) -> None:
+	"""Run one accepted turn. A job the queue delivers late, for a turn that is no longer the session's
+	running turn, exits without calling the model (docs/contracts.md section 5.1)."""
+	row = frappe.db.get_value(
+		TURN, turn, ["status", "user", "user_text", "page", "client_ref", "started_at"], as_dict=True
+	)
+	session_row = frappe.db.get_value(
+		SESSION, session, ["running_turn", "provider", "model", "system_prompt"], as_dict=True
+	)
+	if not row or not session_row or row.status != "Running" or session_row.running_turn != turn:
+		return
 
-	Any error ends the turn with `turn_failed`, so the panel is never left waiting.
-	"""
-	emit = Emitter(session, turn, frappe.session.user)
-	streamed = ""
+	config = load_config()
+	live = TurnLive(
+		session=session,
+		turn=turn,
+		user=row.user,
+		ttl=config.limits.turn_timeout_seconds + CACHE_GRACE_SECONDS,
+	)
+	store = FrappeStore(live)
+	emit = Emitter(live)
 	try:
-		emit.turn_started(
-			client_ref=client_ref,
-			user_text=user_text,
-			page=page,
-			started_at=datetime.fromisoformat(started_at),
-			server_now=datetime.now(UTC),
-		)
-		for piece in chunk_text(user_text):
-			time.sleep(ECHO_PAUSE_SECONDS)
-			emit.text_delta(piece)
-			streamed += piece
-		emit.turn_completed(text=user_text, ended_at=datetime.now(UTC))
+		context = user_context(row.user)
+		llm = build_client(session_row.provider, session_row.model, config)
+		registry = get_registry()
 	except Exception:
-		# The traceback names the code, not the message, so no user text reaches the log.
-		frappe.log_error(title=f"Foreman turn {turn} failed", message=frappe.get_traceback())
-		emit.turn_failed(
-			code="internal",
-			message=_("Foreman hit an unexpected error and stopped. Try again."),
-			retryable=True,
-			text=streamed,
-			ended_at=datetime.now(UTC),
+		# Nothing has been sent yet: end the turn here so the panel is not left waiting.
+		_fail_before_start(store, emit, turn, session, traceback.format_exc())
+		return
+
+	run_turn(
+		session_id=session,
+		turn_id=turn,
+		user=context,
+		system=session_row.system_prompt,
+		user_text=row.user_text,
+		page=_page(loads(row.page)),
+		llm=llm,
+		registry=registry,
+		store=store,
+		emit=emit,
+		limits=config.limits,
+		clock=utcnow,
+		client_ref=row.client_ref or "",
+		started_at=from_db(row.started_at),
+		previous_turn=previous_turn,
+	)
+
+
+def _fail_before_start(store: FrappeStore, emit: Emitter, turn: str, session: str, detail: str) -> None:
+	store.log_error(f"Foreman turn {turn} could not start", detail)
+	ended: datetime = utcnow()
+	result = TurnResult(
+		status="failed",
+		text="",
+		refs=(),
+		error_code=INTERNAL,
+		retryable=True,
+		usage=Usage(),
+		ended_at=ended,
+	)
+	if store.finish_turn(turn, result):
+		emit(
+			TurnEvents(session, turn).turn_failed(
+				code=INTERNAL, message=failure_message(INTERNAL), retryable=True, text="", ended_at=ended
+			)
 		)
