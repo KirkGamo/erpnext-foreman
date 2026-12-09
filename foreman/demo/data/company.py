@@ -1,0 +1,86 @@
+"""The company, its settings and its structure."""
+
+COMPANY = "Tasman Ridge Structures Ltd"
+ABBR = "TRS"
+COUNTRY = "New Zealand"
+CURRENCY = "NZD"
+TIME_ZONE = "Pacific/Auckland"
+LANGUAGE = "English"
+DOMAIN = "tasmanridge.example.com"
+
+# The chart ERPNext ships for New Zealand (erpnext/accounts/doctype/account/chart_of_accounts/
+# verified/nz_standard_chart_of_accounts.json).
+CHART_OF_ACCOUNTS = "New Zealand - Chart of Accounts with Account Numbers"
+
+COMPANY_DETAILS = {
+	"email": f"office@{DOMAIN}",
+	"website": f"https://{DOMAIN}",
+	"date_of_incorporation": "2004-08-02",
+}
+
+COMPANY_ADDRESS = {
+	"address_title": COMPANY,
+	"address_line1": "27 Foundry Road",
+	"address_line2": "Te Rapa",
+	"city": "Hamilton",
+	"pincode": "3200",
+	"country": COUNTRY,
+	"email_id": f"office@{DOMAIN}",
+}
+
+SYSTEM_SETTINGS = {
+	"time_zone": TIME_ZONE,
+	"date_format": "dd-mm-yyyy",
+	"number_format": "#,###.##",
+	"currency": CURRENCY,
+	"currency_precision": "2",
+	"float_precision": "3",
+	"first_day_of_the_week": "Monday",
+	"country": COUNTRY,
+	"enable_scheduler": 1,
+	# Nothing that nags on first sign-in: no onboarding tours, no update or change log pop-ups.
+	"enable_onboarding": 0,
+	"disable_system_update_notification": 1,
+	"disable_change_log_notification": 1,
+	"enable_telemetry": 0,
+}
+
+CURRENCY_SETTINGS = {"symbol": "$", "number_format": "#,###.##", "smallest_currency_fraction_value": 0.1}
+
+COST_CENTRES = ["Fabrication", "Construction", "Overheads"]
+
+# ERPNext creates "Finished Goods" with the company; the seed reuses it.
+WAREHOUSES = ["Raw Steel Yard", "Fabrication WIP", "Finished Goods", "Consumables Store"]
+
+# The company's default warehouses after setup; ERPNext's own "Stores" and "Work In Progress" are
+# disabled so pickers only offer the four above.
+DEFAULT_WAREHOUSES = {
+	"default_warehouse": "Raw Steel Yard",
+	"default_wip_warehouse": "Fabrication WIP",
+	"default_fg_warehouse": "Finished Goods",
+}
+UNUSED_DEFAULT_WAREHOUSES = ["Stores", "Work In Progress"]
+
+# Account names below are as in the New Zealand chart, without their numbers and company suffix.
+
+# ERPNext picks the first account of each type, which in the NZ chart makes "Work In Progress"
+# the inventory account and "Stock Write Off" the adjustment account. These are the right ones.
+COMPANY_ACCOUNTS = {
+	"default_inventory_account": "Stock on Hand",
+	"stock_adjustment_account": "Stock Adjustment",
+}
+WAREHOUSE_ACCOUNTS = {"Fabrication WIP": "Work In Progress"}
+
+GST_RATE = 15.0
+GST_TEMPLATE = "NZ GST 15%"
+GST_SALES_ACCOUNT = "GST Payable"
+GST_PURCHASE_ACCOUNT = "GST Receivable"
+# Company creation also adds generic GST templates (from ERPNext's country_wise_tax.json) on a new
+# "GST" account under a new "Duties and Taxes" group, beside the chart's own GST accounts. The seed
+# replaces them with the templates above.
+GENERIC_TAX_TEMPLATE = "New Zealand"
+GENERIC_TAX_ACCOUNTS = ("GST", "Duties and Taxes")
+
+# Opening stock needs a balance-sheet difference account; the NZ chart has none of type
+# "Temporary", so the seed adds one under Equity.
+OPENING_ACCOUNT = "Opening Balances"
