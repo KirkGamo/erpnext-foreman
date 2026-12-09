@@ -104,7 +104,6 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 				"unit": row["uom"],
 				"expected": expected.isoformat(),
 				**when,
-				"order_status": row["status"],
 			}
 		)
 	lines.sort(key=lambda line: (line["expected"], line["order"], line["item"]))
@@ -536,7 +535,13 @@ def _price_display(results: list[dict[str, Any]], currency: str, today: Any) -> 
 			],
 		)
 	rows = []
-	for entry in results:
+	# Items whose price moved first.
+	for entry in sorted(
+		results,
+		key=lambda entry: (
+			(entry.get("change_since_previous_order") or {}).get("direction") in (None, "unchanged")
+		),
+	):
 		orders = entry["orders"]
 		change = entry.get("change_since_previous_order")
 		if change:
