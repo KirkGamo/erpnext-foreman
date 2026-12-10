@@ -36,7 +36,7 @@ from foreman.codec import dumps, loads
 from foreman.store import ACTION
 from foreman.times import from_db, to_db
 from foreman.tools import diff, domain, writes
-from foreman.tools.base import ItemHints, config, expected_failures, resolve_item, site_today
+from foreman.tools.base import ItemHints, config, expected_failures, require, resolve_item, site_today
 from foreman.tools.inputs import ProposeDraftChangesInput
 from foreman.tools.shaping import status_and_indicator
 
@@ -390,6 +390,7 @@ def resolve_lines(
 			if len(op) > 3:
 				change.lines.append(op)
 			continue
+		require("Item")
 		hints = ItemHints(supplier=doc.get("supplier"), buying=change.doctype != "Quotation")
 		item_row, assumed = resolve_item(request.item.strip(), hints)
 		if item_row["name"] in seen or any(item_row["name"] == old.item_code for old in change.before):

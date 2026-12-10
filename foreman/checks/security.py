@@ -648,6 +648,183 @@ def card_checks() -> list[tuple[str, Callable[[], str]]]:
 	return items
 
 
+# Demo prompt 10 as a tool input: the correction after prompt 6 is signed off.
+MORE_BOLTS = {"lines": [{"item": "FAS-M20-60", "quantity": 2500}]}
+
+
+def _signed_off(user: str = PURCHASING) -> tuple[ToolContext, str, str]:
+	"""A purchase order the user proposed and signed off: its conversation, create action and name."""
+	ctx = _conversation(user)
+	created = get_registry().run("propose_purchase_order", ORDER, ctx)
+	expect(not created.is_error and bool(created.action_id), f"not proposed: {_message(created)}")
+	frappe.set_user(user)
+	response = api.confirm_action(created.action_id)
+	expect(bool(response.get("ok")), f"not signed off: {response}")
+	return ctx, str(created.action_id), response["action"]["doc"]["name"]
+
+
+def _next_turn(ctx: ToolContext) -> ToolContext:
+	"""The conversation's next answer, so a proposal is not refused as a second in one answer."""
+	frappe.set_user("Administrator")
+	with store_writes():
+		turn = frappe.get_doc(
+			{
+				"doctype": TURN,
+				"session": ctx.session_id,
+				"user": ctx.user.user,
+				"status": "Running",
+				"user_text": "Make that 2,500 bolts.",
+				"client_ref": f"fm-security-{frappe.generate_hash(length=8)}",
+			}
+		).insert(ignore_permissions=True)
+	frappe.set_user(ctx.user.user)
+	return dataclasses.replace(ctx, turn_id=turn.name)
+
+
+def _change(ctx: ToolContext, tool_input: dict[str, Any] | None = None) -> ToolResult:
+	return get_registry().run("propose_draft_changes", tool_input or MORE_BOLTS, _next_turn(ctx))
+
+
+def _order_figures(name: str) -> tuple[int, float, float]:
+	frappe.set_user("Administrator")
+	doc = frappe.get_doc("Purchase Order", name)
+	return int(doc.docstatus), float(doc.items[0].qty), float(doc.grand_total)
+
+
+def change_signed_off_stays_draft() -> str:
+	"""Demo prompt 10: the change is applied as the signing user and the order stays a draft; its
+	receipt offers nothing to discard, so the create receipt stays the only way to discard it."""
+	ctx, _created, name = _signed_off()
+	change = _change(ctx)
+	expect(not change.is_error and bool(change.action_id), f"not proposed: {_message(change)}")
+	expect(_order_figures(name) == (0, 2000.0, 7176.0), "the dry run changed the draft")
+	frappe.set_user(PURCHASING)
+	response = api.confirm_action(change.action_id)
+	expect(bool(response.get("ok")), f"not signed off: {response}")
+	docstatus, qty, total = _order_figures(name)
+	expect(docstatus == 0, f"docstatus {docstatus}: the order was submitted")
+	expect(qty == 2500 and abs(total - 8970) < 0.01, f"qty {qty}, total {total}")
+	frappe.set_user("Administrator")
+	modified_by = frappe.db.get_value("Purchase Order", name, "modified_by")
+	expect(modified_by == PURCHASING, f"saved by {modified_by}")
+	frappe.set_user(PURCHASING)
+	refusal = api.discard_draft(change.action_id)
+	expect(not refusal.get("ok") and refusal["error"]["code"] == "not_draft", f"answered {refusal}")
+	return f"{name} 2,000 to 2,500, total 7,176.00 to {total:,.2f}, still a draft"
+
+
+def change_refused(user: str, name: str, *words: str) -> str:
+	"""A change the user asks for in their own conversation is refused and stores no proposal."""
+	before = _count(ACTION)
+	summary = refused_by(_change(_conversation(user), {**MORE_BOLTS, "document": name}), *words)
+	expect(_count(ACTION) == before, "a proposal was stored")
+	return summary
+
+
+def change_without_write_refused() -> str:
+	"""A Foreman User who may read the draft but not write it cannot change it, even though Foreman
+	prepared it."""
+	_ctx, _created, name = _signed_off()
+	frappe.set_user(SUPERVISOR)
+	expect(frappe.has_permission("Purchase Order", "read", doc=name), "the supervisor cannot read it")
+	expect(not frappe.has_permission("Purchase Order", "write", doc=name), "the supervisor may write it")
+	return change_refused(SUPERVISOR, name, "permission")
+
+
+def change_of_other_users_draft() -> str:
+	"""Another Foreman User with write permission on the draft may change it: ERPNext's write
+	permission is the rule, not who signed off the draft."""
+	_ctx, _created, name = _signed_off()
+	frappe.set_user(MANAGING_DIRECTOR)
+	expect(frappe.has_permission("Purchase Order", "write", doc=name), "the director cannot write it")
+	ctx = _conversation(MANAGING_DIRECTOR)
+	change = _change(ctx, {**MORE_BOLTS, "document": name})
+	expect(not change.is_error, f"refused: {_message(change)}")
+	frappe.set_user(MANAGING_DIRECTOR)
+	response = api.confirm_action(change.action_id)
+	expect(bool(response.get("ok")), f"not signed off: {response}")
+	frappe.set_user("Administrator")
+	modified_by = frappe.db.get_value("Purchase Order", name, "modified_by")
+	expect(modified_by == MANAGING_DIRECTOR, f"saved by {modified_by}")
+	return f"{name} changed by the managing director as himself"
+
+
+def change_of_submitted_refused() -> str:
+	_ctx, _created, name = _signed_off()
+	frappe.set_user("Administrator")
+	frappe.get_doc("Purchase Order", name).submit()
+	summary = change_refused(PURCHASING, name, "submitted")
+	expect(_order_figures(name) == (1, 2000.0, 7176.0), "the submitted order changed")
+	return summary
+
+
+def change_not_prepared_refused() -> str:
+	"""A draft Foreman did not prepare, here a copy of one it did, is refused."""
+	_ctx, _created, name = _signed_off()
+	frappe.set_user(PURCHASING)
+	copy = frappe.copy_doc(frappe.get_doc("Purchase Order", name)).insert()
+	expect(copy.docstatus == 0, "the copy is not a draft")
+	return change_refused(PURCHASING, copy.name, "did not prepare")
+
+
+def change_of_other_doctype_refused() -> str:
+	"""Anything but a purchase order, quotation or material request is refused, by name too."""
+	frappe.set_user("Administrator")
+	invoice = frappe.get_all("Sales Invoice", pluck="name", limit=1)
+	expect(bool(invoice), "no sales invoice to try")
+	return change_refused(PURCHASING, invoice[0], "no purchase order, quotation or material request")
+
+
+def stale_change_refused() -> str:
+	"""Someone edits the draft after the docket was prepared: signing off refuses and changes
+	nothing, and says to prepare the change again."""
+	ctx, _created, name = _signed_off()
+	change = _change(ctx)
+	expect(not change.is_error, f"not proposed: {_message(change)}")
+	frappe.set_user(PURCHASING)
+	doc = frappe.get_doc("Purchase Order", name)
+	doc.items[0].qty = 2100
+	doc.save()
+	edited = _order_figures(name)
+	frappe.set_user(PURCHASING)
+	response = api.confirm_action(change.action_id)
+	code = _refused_as_changed(response)
+	expect("Someone changed" in str(response["error"].get("message")), f"answered {response}")
+	expect(_order_figures(name) == edited, "the stale change was applied")
+	return f"{code}; {name} left at {edited[1]:,.0f}"
+
+
+def change_submitted_after_docket_refused() -> str:
+	ctx, _created, name = _signed_off()
+	change = _change(ctx)
+	expect(not change.is_error, f"not proposed: {_message(change)}")
+	frappe.set_user("Administrator")
+	frappe.get_doc("Purchase Order", name).submit()
+	frappe.set_user(PURCHASING)
+	code = _refused_as_changed(api.confirm_action(change.action_id))
+	expect(_order_figures(name) == (1, 2000.0, 7176.0), "the submitted order changed")
+	return code
+
+
+def change_with_writes_off_refused() -> str:
+	"""Turning off drafting (Allow create) or changing (Allow update) in Foreman Settings refuses the
+	change before anything is read or stored."""
+	_ctx, _created, name = _signed_off()
+	original = config()
+	results = []
+	try:
+		for flag in ("allow_create", "allow_update"):
+			allowed = {
+				doctype: dataclasses.replace(row, **{flag: False})
+				for doctype, row in original.allowed_doctypes.items()
+			}
+			frappe.local.foreman_config = dataclasses.replace(original, allowed_doctypes=allowed)
+			results.append(change_refused(PURCHASING, name, "not allowed to change"))
+	finally:
+		frappe.local.foreman_config = original
+	return "; ".join(results)
+
+
 def write_checks() -> list[tuple[str, Callable[[], str]]]:
 	return [
 		*card_checks(),
@@ -678,6 +855,15 @@ def write_checks() -> list[tuple[str, Callable[[], str]]]:
 		("expired proposal not confirmed", expired_not_confirmed),
 		("second proposal in one answer refused", one_proposal_per_turn),
 		("no tool confirms, submits or deletes", no_confirming_tool),
+		("change: signed off as the user, the order stays a draft", change_signed_off_stays_draft),
+		("change: another user with write permission may change the draft", change_of_other_users_draft),
+		("change: supervisor without write permission refused", change_without_write_refused),
+		("change: submitted document refused", change_of_submitted_refused),
+		("change: draft Foreman did not prepare refused", change_not_prepared_refused),
+		("change: another record type refused", change_of_other_doctype_refused),
+		("change: stale docket refused, nothing changed", stale_change_refused),
+		("change: submitted after the docket refused", change_submitted_after_docket_refused),
+		("change: refused with drafting or changing turned off", change_with_writes_off_refused),
 	]
 
 
