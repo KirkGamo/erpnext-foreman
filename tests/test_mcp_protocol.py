@@ -572,6 +572,25 @@ def test_an_error_message_is_escaped_too() -> None:
 	assert protocol.readable(refusal) == "No \\<b\\>access\\</b\\>"
 
 
+@pytest.mark.parametrize(
+	("text", "escaped"),
+	[
+		("- pay now", "\\- pay now"),
+		("+ pay now", "\\+ pay now"),
+		("1. pay now", "1\\. pay now"),
+		("12) pay now", "12\\) pay now"),
+		("1.5 m short", "1.5 m short"),
+		("Checked 4 projects", "Checked 4 projects"),
+	],
+)
+def test_record_text_cannot_start_a_list(text: str, escaped: str) -> None:
+	result = ToolResult(content={"left_out": text}, summary=text)
+	lines = protocol.readable(result).splitlines()
+	assert (lines[0], lines[-1]) == (escaped, escaped)
+	refusal = ToolResult(content={"message": text}, summary="Refused", is_error=True)
+	assert protocol.readable(refusal) == escaped
+
+
 def test_ordinary_figures_read_unchanged() -> None:
 	facts = ["$18,737 over the $226,000 estimate (8.3%)."]
 	plain = ToolResult(content={"key_facts": facts}, summary="Checked 4 projects")

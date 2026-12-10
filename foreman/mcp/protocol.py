@@ -20,6 +20,7 @@ headers and a `Tools` object that runs the read tools as that caller.
 import base64
 import binascii
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
@@ -63,9 +64,11 @@ CACHE_SCOPE: Final = "private"
 # tools/call is well under 4 KB; Frappe's own limit is the 25 MB file upload size.
 MAX_BODY_BYTES: Final = 64 * 1024
 # Characters that start Markdown syntax (links, images, emphasis, code, HTML, tables, headings). Record
-# text is escaped with them so a client that renders the readable block cannot be handed a live link
-# or markup by whoever typed the record.
+# text is escaped with them so whoever typed the record cannot hide a link behind other text or add
+# markup in a client that renders the readable block.
 _MARKDOWN: Final = frozenset("\\`*_[]{}<>#|!~&")
+# A number and a dot or bracket at the start of a line opens an ordered list.
+_LIST_NUMBER: Final = re.compile(r"^(\d{1,9})([.)])(?=\s|$)")
 
 # Added to every tool's description: an MCP client has no system prompt from Foreman telling its model
 # that records are data.
@@ -486,14 +489,14 @@ def readable(result: ToolResult, site_url: str = "") -> str:
 	"""
 	content = result.content if isinstance(result.content, dict) else {}
 	if result.is_error:
-		lines = [_text(content.get("message") or result.summary)]
+		lines = [_line(content.get("message") or result.summary)]
 		lines += [
 			f"- {_text(issue.get('field'))}: {_text(issue.get('problem'))}"
 			for issue in content.get("fields") or []
 			if isinstance(issue, dict)
 		]
 		return "\n".join(lines)
-	lines = [_text(result.summary)]
+	lines = [_line(result.summary)]
 	facts = [_text(fact) for fact in content.get("key_facts") or []]
 	if facts:
 		lines += ["", *(f"- {fact}" for fact in facts)]
@@ -507,17 +510,31 @@ def readable(result: ToolResult, site_url: str = "") -> str:
 		if isinstance(values, list) and values:
 			lines += ["", f"{label}: " + " ".join(_text(value) for value in values)]
 	if content.get("left_out"):
-		lines += ["", _text(content["left_out"])]
+		lines += ["", _line(content["left_out"])]
 	if site_url and result.trace and result.trace.list_route:
 		lines += ["", f"Open in ERPNext: {site_url.rstrip('/')}{result.trace.list_route}"]
 	return "\n".join(lines)
 
 
 def _text(value: Any) -> str:
-	"""Record text as one line of literal Markdown: whitespace collapsed (so it cannot start a heading,
-	list or table row of its own) and every character that opens Markdown syntax backslash-escaped."""
+	"""Record text as literal Markdown: whitespace collapsed, so it cannot break out of its line, and
+	every character that opens inline syntax backslash-escaped, so it cannot hide a link behind other
+	text or add an image, emphasis, code or HTML. A bare URL stays text that a client may still
+	autolink."""
 	flat = " ".join(str(value).split())
 	return "".join(f"\\{char}" if char in _MARKDOWN else char for char in flat)
+
+
+def _line(value: Any) -> str:
+	"""`_text` for a value that starts a line of its own: a leading `-`, `+` or `1.` is escaped too, so
+	record text cannot start a list."""
+	text = _text(value)
+	if text[:1] in "-+":
+		return "\\" + text
+	number = _LIST_NUMBER.match(text)
+	if number:
+		return f"{number.group(1)}\\{number.group(2)}{text[number.end() :]}"
+	return text
 
 
 def _cell(value: Any) -> str:
