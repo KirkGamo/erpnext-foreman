@@ -104,7 +104,7 @@ def test_a_user_with_no_known_role_still_gets_prompts() -> None:
 	assert len(role_prompts(["Foreman User"])) == 3
 
 
-@pytest.mark.parametrize("doctype", ["Item", "Project", "Sales Invoice", "Work Order"])
+@pytest.mark.parametrize("doctype", ["Batch", "Item", "Project", "Sales Invoice", "Work Order"])
 def test_form_pages_get_two_prompts_about_the_record(doctype: str) -> None:
 	assert len(page_prompts(doctype, "form")) == 2
 
