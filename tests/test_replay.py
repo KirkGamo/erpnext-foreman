@@ -25,6 +25,7 @@ INPUTS = {tool.name: tool.input_model for tool in TOOL_DEFS}
 
 # The demo prompts (PLAN.md section 8, docs/demo-script.md) and the entry each must play. Prompt 8 is prompt 3
 # asked by the shop floor supervisor; the tool refuses it and the script says so. Prompt 9 is optional.
+# Prompt 10 follows prompt 6 in the same conversation, once its draft is signed off.
 DEMO = [
 	("How much 310UB40 do we have and where?", "stock-310UB40"),
 	("Which projects are over budget or running late?", "project-health"),
@@ -34,6 +35,7 @@ DEMO = [
 	("Order 2,000 M20 bolts from our usual supplier at the last price.", "purchase-order-M20"),
 	("Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.", "quotation-coastal"),
 	("The mill has recalled heat HR24117. Where did that steel go?", "trace-heat-recall"),
+	("Make that 2,500 bolts.", "change-order-bolts"),
 	# The wording in docs/demo-script.md.
 	("Order 2,000 M20 x 60 bolts from our usual supplier at the last price.", "purchase-order-M20"),
 	("Who owes us money more than 30 days overdue? Draft reminders.", "overdue-receivables"),
@@ -63,6 +65,8 @@ def test_every_demo_prompt_plays_its_entry(prompt: str, key: str) -> None:
 		("Please order 2000 M20 bolts from our usual supplier at the last price", "purchase-order-M20"),
 		("quote coastal developments for 12 PF-18 frames plus delivery valid 30 days", "quotation-coastal"),
 		("the mill recalled heat HR24117, where did it go", "trace-heat-recall"),
+		("make that 2500 bolts", "change-order-bolts"),
+		("Change it to 2,500 bolts please", "change-order-bolts"),
 	],
 )
 def test_small_wording_changes_still_match(asked: str, key: str) -> None:
@@ -85,6 +89,9 @@ def test_small_wording_changes_still_match(asked: str, key: str) -> None:
 		"The mill has recalled heat KP41909. Where did that steel go?",
 		"Who owes us money less than 30 days overdue?",
 		"Who do we owe money more than 30 days overdue?",
+		# A correction with another figure or another item is not prompt 10.
+		"Make that 3,000 bolts.",
+		"Make that 2,500 nuts.",
 		# Saying not to do it, or to undo it.
 		"Cancel the order for 2,000 M20 bolts from our usual supplier.",
 		"Don't order 2,000 M20 bolts from our usual supplier at the last price.",
@@ -118,7 +125,7 @@ SHORT = [{"item": "410UB54", "short": 71.6, "unit": "m"}, {"item": "FAS-M20-60",
 
 def test_every_scripted_tool_call_validates_against_the_current_schemas() -> None:
 	steps = [step for entry in SCRIPT.entries for step in entry.steps if step.tool_calls]
-	assert sum(len(step.tool_calls) for step in steps) == 8
+	assert sum(len(step.tool_calls) for step in steps) == 9
 	for step in steps:
 		extra = {}
 		if step.from_result:

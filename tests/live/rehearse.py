@@ -1,9 +1,11 @@
 """Rehearse the demo prompts over HTTP as the demo users, and write a Markdown transcript.
 
-The eight prompts of the run sheet come first, then the optional ninth, the heat recall.
+The eight prompts of the run sheet come first, then the optional ninth, the heat recall, then the
+tenth, the correction to prompt 6's order in the same conversation once it is signed off.
 
 Opt-in and never run in CI: in live mode it spends the model quota. It signs off each proposal it is
-offered and then discards the draft, so the site is left as it was. Run it inside the backend
+offered and then discards the draft, so the site is left as it was. Prompt 6's draft is kept for prompt
+10, whose change is checked on the draft before the draft is discarded. Run it inside the backend
 container:
 
     docker compose -f docker/compose.yaml exec -T backend env/bin/python - \
@@ -46,6 +48,10 @@ class Prompt:
 	proposal: bool = False
 	# Prompts with the same conversation key share one conversation.
 	conversation: str | None = None
+	# Sign off but leave the draft for a later prompt in the conversation to change.
+	keep_draft: bool = False
+	# After a change is signed off: the item, its quantity and the grand total the draft must have.
+	draft: tuple[str, float, float] | None = None
 
 
 PROMPTS = [
@@ -92,6 +98,8 @@ PROMPTS = [
 		"Order 2,000 M20 bolts from our usual supplier at the last price.",
 		["$7,176", "Pacific Fasteners", "FAS-M20-60"],
 		proposal=True,
+		conversation="order",
+		keep_draft=True,
 	),
 	Prompt(
 		7,
@@ -113,6 +121,17 @@ PROMPTS = [
 		SUPERVISOR,
 		"The mill has recalled heat HR24117. Where did that steel go?",
 		["HR24117", "HR-MTC-58202", "119.2", "112.8", "Raw Steel Yard", "Harbourview Properties"],
+	),
+	# The correction after prompt 6 is signed off: the same draft changes, and stays a draft.
+	Prompt(
+		10,
+		PURCHASING,
+		"Make that 2,500 bolts.",
+		["2,500", "$8,970", "draft"],
+		refuse=["submit it for you", "shall I submit", "I can submit"],
+		proposal=True,
+		conversation="order",
+		draft=("FAS-M20-60", 2500, 8970),
 	),
 ]
 
@@ -175,9 +194,30 @@ def check(prompt: Prompt, text: str) -> list[str]:
 	return problems
 
 
+def draft_problems(site: Site, name: str | None, expected: tuple[str, float, float]) -> list[str]:
+	"""Whether the changed draft holds what the docket said, and is still a draft."""
+	code, qty, total = expected
+	path = "/api/resource/Purchase%20Order/" + urllib.parse.quote(name or "-")
+	try:
+		doc = site.call("GET", path).get("data") or {}
+	except urllib.error.HTTPError as error:
+		return [f"could not read {name}: HTTP {error.code}"]
+	lines = [line for line in doc.get("items") or [] if line.get("item_code") == code]
+	problems = []
+	if doc.get("docstatus") != 0:
+		problems.append(f"{name} is not a draft (docstatus {doc.get('docstatus')})")
+	if not lines or abs(float(lines[0].get("qty") or 0) - qty) > 0.001:
+		problems.append(f"{name} has {[line.get('qty') for line in lines]} of {code}, not {qty:,.0f}")
+	if abs(float(doc.get("grand_total") or 0) - total) > 0.01:
+		problems.append(f"{name} totals {doc.get('grand_total')}, not {total:,.2f}")
+	return problems
+
+
 def run(base: str, host: str, password: str, only: set[int]) -> tuple[list[dict], int]:
 	sites: dict[str, Site] = {}
 	sessions: dict[str, str] = {}
+	# Drafts kept for a later prompt: the signing user's site and the action that created each.
+	kept: dict[str, tuple[Site, str]] = {}
 	results = []
 	total = 0
 
@@ -232,13 +272,27 @@ def run(base: str, host: str, password: str, only: set[int]) -> tuple[list[dict]
 				payload_hash=action.get("payload_hash"),
 			)
 			name = ((done.get("action") or {}).get("doc") or {}).get("name")
-			gone = site.method("POST", "foreman.api.discard_draft", action=action["id"])
+			if not done.get("ok"):
+				problems.append(f"sign-off failed: {done.get('error')}")
+			if prompt.draft and done.get("ok"):
+				problems += draft_problems(site, name, prompt.draft)
+			if prompt.keep_draft and prompt.conversation and done.get("ok"):
+				kept[prompt.conversation] = (site, action["id"])
+				signed.append(f"{action.get('title')}: signed off as {name}, draft kept for a later prompt")
+				continue
+			# A change is discarded through the receipt that created the draft.
+			owner, created = (
+				kept.pop(prompt.conversation, (site, action["id"]))
+				if action.get("kind") == "update"
+				else (site, action["id"])
+			)
+			gone = owner.method("POST", "foreman.api.discard_draft", action=created)
 			signed.append(
 				f"{action.get('title')}: signed off as {name or 'nothing'}"
 				f"{', draft discarded' if gone.get('ok') else ', draft NOT discarded: ' + str(gone)}"
 			)
-			if not done.get("ok") or not gone.get("ok"):
-				problems.append("sign-off or discard failed")
+			if not gone.get("ok"):
+				problems.append("discard failed")
 		results.append(
 			{
 				"prompt": prompt,
@@ -258,6 +312,9 @@ def run(base: str, host: str, password: str, only: set[int]) -> tuple[list[dict]
 			and "free usage limit" in str(row["error"])
 		):
 			raise Daily(row["error"].get("message"))
+	# A kept draft no later prompt changed: discard it too, so no drafts are left behind.
+	for owner, created in kept.values():
+		owner.method("POST", "foreman.api.discard_draft", action=created)
 	return results, total
 
 
@@ -297,6 +354,9 @@ def main() -> int:
 		print("DEMO_USER_PASSWORD is not set; nothing was run")
 		return 2
 	only = {int(n) for n in args.only.split(",") if n.strip()}
+	# Prompt 10 changes the draft prompt 6 makes, in the same conversation.
+	if 10 in only:
+		only.add(6)
 	try:
 		results, total = run(args.base, args.host, password, only)
 	except Daily as error:

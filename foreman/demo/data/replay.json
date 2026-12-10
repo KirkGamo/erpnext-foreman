@@ -178,6 +178,40 @@
 			]
 		},
 		{
+			"name": "change-order-bolts",
+			"prompts": [
+				"Make that 2,500 bolts.",
+				"Make it 2,500 bolts",
+				"Change that to 2,500 bolts",
+				"Change the order to 2,500 bolts"
+			],
+			"require": [
+				["make that", "make it", "change"],
+				["bolt", "bolts"]
+			],
+			"steps": [
+				{
+					"tool_calls": [
+						{
+							"name": "propose_draft_changes",
+							"input": {
+								"lines": [
+									{
+										"item": "M20 bolts",
+										"quantity": 2500
+									}
+								]
+							}
+						}
+					]
+				},
+				{
+					"say": "{{fact 1}} It is waiting for your sign-off in the panel. {{warnings}}",
+					"if_error": "I couldn't prepare that change. I can change only a draft I prepared in this conversation that you signed off, so sign off the bolt order first, or name the draft."
+				}
+			]
+		},
+		{
 			"name": "quotation-coastal",
 			"prompts": [
 				"Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.",
