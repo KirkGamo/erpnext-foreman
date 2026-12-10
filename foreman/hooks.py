@@ -16,6 +16,13 @@ app_include_css = "foreman.bundle.css"
 
 extend_bootinfo = "foreman.boot.extend_bootinfo"
 
+# The browser tab's icon on Desk and on the sign-in page, which both take it from the website
+# context: the last installed app's hook wins over ERPNext's, and Website Settings' own favicon, when
+# set, wins over both (the demo seed sets the Tasman Ridge mark). /favicon.ico redirects to whichever
+# icon that is (foreman/favicon.py).
+website_context = {"favicon": "/assets/foreman/images/foreman-mark.svg"}
+page_renderer = ["foreman.favicon.FaviconRedirect"]
+
 # Frappe 16 opens /desk on the apps screen and has no setting to skip it, so the demo's home
 # workspace gets a tile there. It shows only on a site the demo seed has set up. The hook's title is
 # also the app's name everywhere in Desk (the sidebar header shows it even where the tile is hidden),

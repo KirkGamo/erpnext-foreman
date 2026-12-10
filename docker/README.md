@@ -139,6 +139,32 @@ Get-Content tests/live/rehearse.py | docker compose -f docker/compose.yaml exec 
 docker compose -f docker/compose.yaml cp backend:/tmp/rehearsal.md rehearsal.md
 ```
 
+### Smoke test in a browser
+
+`tests/smoke/smoke.mjs` drives the panel in a real browser against the running site: it signs in as the shop floor supervisor, opens the panel with Ctrl+J, asks demo prompt 1 and checks the 310UB40 figures, opens a record chip, checks the supervisor is refused the overdue receivables, then signs in as the project manager, asks prompts 4 and 5, discards the material request proposal and checks no material request was saved, and finds the conversation on the full page. Any console error or uncaught exception fails it. It prints one PASS or FAIL line per step, stops at the first failure and exits 1; a passing run takes well under two minutes.
+
+It runs in replay mode and makes no model call. It turns replay on for the run and back off afterwards if it was off. It uses an installed Chrome, or Edge if there is no Chrome (set `FOREMAN_SMOKE_BROWSER` to pick one), and downloads no browser. The demo users' password is read from `DEMO_USER_PASSWORD` if set, otherwise from the backend container, and is never printed. It is never run in CI.
+
+```powershell
+cd tests/smoke
+npm ci
+node smoke.mjs
+```
+
+Set `HEADED=1` to watch it, or `FOREMAN_URL` for a site at another address.
+
+### Usage dashboard
+
+System Managers see Foreman's usage for today and the 29 days before it on the **Foreman usage** workspace, under Assistant records in the Tasman Ridge sidebar: questions, people, answer times, tool calls, refusals, proposals, tokens and the estimated model cost. The figures are worked out at most once a minute. Cost estimates need the prices per million tokens in Foreman Settings, under Prices for cost estimates; they default to 0. The cost card names the price currency and shows six decimal places. A site seeded before the dashboard existed gets it from a seed run, which leaves the Tasman Ridge mark as the site's favicon:
+
+```powershell
+docker compose -f docker/compose.yaml exec -T backend bench --site foreman.localhost foreman-seed
+```
+
+Turns from before `answered_by` was recorded get it from their conversation's provider and model when the site migrates (`foreman/patches/set_turn_answered_by.py`, run by `bench migrate`, which the stack runs on every start); any left without one count as unknown, not as model usage.
+
+`/favicon.ico` redirects (302, cached for an hour) to the site's favicon: Website Settings' favicon when one is set, as the demo seed does, or else the Foreman mark. A favicon set to anything but a path on the site falls back to the Foreman mark.
+
 ### Loading D365 exports
 
 `foreman-import-d365` loads a Dynamics 365 Finance and Operations data management export of Customers V3, Vendors V2 or Released products V2 into Customer, Supplier and Item. It is a dry run unless you add `--commit`: it checks every row against the site, makes the same writes a commit would and rolls them back, and prints what it would create, update and reject, and why. With no file it loads the sample for that entity from `foreman/demo/d365/samples/`, each with a few deliberately bad rows.

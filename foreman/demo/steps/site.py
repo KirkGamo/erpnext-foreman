@@ -507,15 +507,19 @@ DAILY_LINKS = [
 	("Stock balance", "Report", "Stock Balance"),
 	("Items", "DocType", "Item"),
 ]
-# The assistant's own records, shown to System Managers only: (label, doctype).
+# The assistant's own records and its usage dashboard, shown to System Managers only: (label, link
+# type, target). The dashboard is a workspace of the Foreman module (foreman/demo/steps/usage.py),
+# so the module's sidebar lists it unless a layer hides it.
 ASSISTANT_RECORDS_LABEL = "Assistant records"
+USAGE_WORKSPACE = "Foreman usage"
 ASSISTANT_RECORDS = [
-	("Chat sessions", "Foreman Chat Session"),
-	("Chat turns", "Foreman Chat Turn"),
-	("Chat messages", "Foreman Chat Message"),
-	("Actions", "Foreman Action"),
-	("Tool log", "Foreman Tool Log"),
-	("Assistant settings", "Foreman Settings"),
+	("Usage dashboard", "Workspace", USAGE_WORKSPACE),
+	("Chat sessions", "DocType", "Foreman Chat Session"),
+	("Chat turns", "DocType", "Foreman Chat Turn"),
+	("Chat messages", "DocType", "Foreman Chat Message"),
+	("Actions", "DocType", "Foreman Action"),
+	("Tool log", "DocType", "Foreman Tool Log"),
+	("Assistant settings", "DocType", "Foreman Settings"),
 ]
 
 
@@ -539,9 +543,7 @@ def sidebar_rows(base: list[dict], *, with_records: bool) -> list[dict]:
 		for label, kind, target in DAILY_LINKS
 	]
 	records = [
-		(label, keys[("DocType", doctype)])
-		for label, doctype in ASSISTANT_RECORDS
-		if ("DocType", doctype) in keys
+		(label, keys[(kind, target)]) for label, kind, target in ASSISTANT_RECORDS if (kind, target) in keys
 	]
 	if with_records:
 		rows.append(
@@ -571,8 +573,8 @@ def shown_as(items: list[dict]) -> list[tuple]:
 
 
 def arrange_sidebar(ctx: SeedContext, tally: Tally) -> None:
-	"""Put the home workspace and the daily links in the sidebar, and the assistant's records
-	only in front of System Managers.
+	"""Put the home workspace and the daily links in the sidebar, and the assistant's records and
+	usage dashboard only in front of System Managers.
 
 	A site arranges a module's sidebar through a `Custom Sidebar` layer: the site's layer for
 	everyone, a user's own on top. The desk drops any link a user cannot read, so the daily links

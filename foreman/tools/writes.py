@@ -39,6 +39,8 @@ from foreman.store import ACTION, action_dict
 from foreman.times import to_db
 from foreman.tools import domain
 from foreman.tools.base import (
+	ALLOWLIST,
+	PERMISSION,
 	ItemHints,
 	config,
 	expected_failures,
@@ -136,6 +138,7 @@ def no_create_permission(label: str) -> ToolError:
 		f"The user does not have permission to create {label} in ERPNext. Tell them so, and that an "
 		"administrator can grant access if they need it. Do not try to create it another way.",
 		summary=_("No permission to create {0}").format(_(label)),
+		refusal=PERMISSION,
 	)
 
 
@@ -144,6 +147,7 @@ def no_access(doctype: str, name: str, noun: str) -> ToolError:
 		f"The user does not have access to {doctype} {name} in ERPNext, so the {noun} cannot be prepared. "
 		"Tell them so, and that an administrator can grant access if they need it.",
 		summary=_("You don't have access to {0}").format(name),
+		refusal=PERMISSION,
 	)
 
 
@@ -161,6 +165,7 @@ def require_writable(doctype: str, label: str) -> None:
 			f"Foreman is not allowed to create {label} in its settings. Tell the user they can create it in "
 			"ERPNext themselves, or ask an administrator to allow it in Foreman Settings.",
 			summary=_("Could not prepare {0}: not available to Foreman").format(_(label)),
+			refusal=ALLOWLIST,
 		)
 
 
@@ -1028,6 +1033,7 @@ def build_comment(tool_input: AddCommentInput, ctx: ToolContext) -> Draft:
 				f"The user does not have permission to read {doctype} in ERPNext, so they cannot comment on "
 				"it. Tell them so.",
 				summary=_("Could not prepare a comment: no permission"),
+				refusal=PERMISSION,
 			)
 		require_writable("Comment", "comments")
 		record = find_record(doctype, tool_input.name.strip())

@@ -1,0 +1,12 @@
+{
+	"name": "foreman-smoke",
+	"private": true,
+	"description": "Opt-in browser smoke test of the running demo site in replay mode. Never run in CI.",
+	"type": "module",
+	"scripts": {
+		"smoke": "node smoke.mjs"
+	},
+	"devDependencies": {
+		"playwright-core": "1.65.2"
+	}
+}

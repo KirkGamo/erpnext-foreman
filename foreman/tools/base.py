@@ -21,6 +21,10 @@ from foreman.settings import Config, load_config
 from foreman.tools.matching import Choice, TieBreaker, choose
 from foreman.tools.shaping import choices_text, like_pattern, match_choice, status_and_indicator
 
+# What a refusal is counted as (ToolResult.refusal): the user's ERPNext permission, or Foreman's
+# settings.
+PERMISSION = "permission"
+ALLOWLIST = "allowlist"
 # Standard columns a tool may return or filter on besides the doctype's own fields.
 STANDARD_FIELDS = ("name", "creation", "modified", "docstatus")
 CANDIDATES = 8
@@ -58,6 +62,7 @@ def resolve_doctype(name: str) -> str:
 		raise ToolError(
 			f"{name!r} is not a record type Foreman can read. Use one of: {choices_text(allowed)}.",
 			summary=_("Could not read {0}: not available to Foreman").format(name),
+			refusal=ALLOWLIST,
 		)
 	return choice
 
@@ -69,6 +74,7 @@ def resolve_report(name: str) -> str:
 		raise ToolError(
 			f"{name!r} is not a report Foreman can run. Use one of: {choices_text(allowed)}.",
 			summary=_("Could not run {0}: not available to Foreman").format(name),
+			refusal=ALLOWLIST,
 		)
 	return choice
 
@@ -81,6 +87,7 @@ def no_permission(label: str, *, report: bool = False) -> ToolError:
 		summary=(
 			_("Could not run {0}: no permission") if report else _("Could not read {0}: no permission")
 		).format(_(label)),
+		refusal=PERMISSION,
 	)
 
 
@@ -156,6 +163,7 @@ def resolve_field(doctype: str, name: str, fields: dict[str, Any]) -> str:
 		raise ToolError(
 			f"The field {name!r} of {doctype} is restricted for this user. Leave it out.",
 			summary=_("Could not read a restricted field of {0}").format(_(doctype)),
+			refusal=PERMISSION,
 		)
 	raise ToolError(
 		f"{doctype} has no field {name!r}. Valid fields: {choices_text(field_choices(fields))}.",

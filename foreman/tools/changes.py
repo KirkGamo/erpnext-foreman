@@ -36,7 +36,16 @@ from foreman.codec import dumps, loads
 from foreman.store import ACTION
 from foreman.times import from_db, to_db
 from foreman.tools import diff, domain, writes
-from foreman.tools.base import ItemHints, config, expected_failures, require, resolve_item, site_today
+from foreman.tools.base import (
+	ALLOWLIST,
+	PERMISSION,
+	ItemHints,
+	config,
+	expected_failures,
+	require,
+	resolve_item,
+	site_today,
+)
 from foreman.tools.inputs import ProposeDraftChangesInput
 from foreman.tools.shaping import status_and_indicator
 
@@ -118,6 +127,7 @@ def not_writable(what: str) -> ToolError:
 		f"Foreman is not allowed to change {what} in its settings. Tell the user they can change the draft "
 		"in ERPNext themselves, or ask an administrator to allow it in Foreman Settings.",
 		summary=_("Could not prepare a change: not available to Foreman"),
+		refusal=ALLOWLIST,
 	)
 
 
@@ -404,6 +414,7 @@ def build_change(tool_input: ProposeDraftChangesInput, ctx: ToolContext) -> Chan
 			f"The user does not have permission to change {name} in ERPNext. Tell them so, and that whoever "
 			"may edit it can make the change, or an administrator can grant access.",
 			summary=_("No permission to change {0}").format(name),
+			refusal=PERMISSION,
 		)
 	priced = doctype != "Material Request"
 	change = Change(
@@ -743,6 +754,7 @@ def propose_draft_changes(tool_input: ProposeDraftChangesInput, ctx: ToolContext
 		raise ToolError(
 			f"The user does not have permission to change {change.name} in ERPNext. Tell them so.",
 			summary=_("No permission to change {0}").format(change.name),
+			refusal=PERMISSION,
 		) from error
 	except frappe.ValidationError as error:
 		frappe.clear_messages()

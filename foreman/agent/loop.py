@@ -123,6 +123,8 @@ class ToolLogEntry:
 	row_count: int | None
 	is_error: bool
 	duration_ms: int
+	# "permission" or "allowlist" when the call was refused (ToolResult.refusal).
+	refusal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -513,6 +515,7 @@ class _Turn:
 				row_count=result.trace.row_count if result.trace else None,
 				is_error=result.is_error,
 				duration_ms=max(0, int((self.clock() - started).total_seconds() * 1000)),
+				refusal=result.refusal,
 			)
 		)
 		finished = self.events.activity(

@@ -67,3 +67,14 @@ def test_the_modules_own_page_row_is_reused_when_it_has_one(site: types.ModuleTy
 	rows = site.sidebar_rows(base, with_records=True)
 	assert rows[1] == {"key": "Link|Page|foreman||", "label": "Conversations", "hidden": 0, "child": 0}
 	assert sum(1 for row in rows if row.get("link_to") == "foreman") == 0
+
+
+def test_the_usage_dashboard_shows_in_the_sidebar_for_system_managers_only(site: types.ModuleType) -> None:
+	key = "Link|Workspace|Foreman usage||"
+	base = [*BASE, {"key": key, "link_type": "Workspace", "link_to": "Foreman usage"}]
+	row = {"key": key, "label": "Usage dashboard"}
+	everyone = site.sidebar_rows(base, with_records=False)
+	managers = site.sidebar_rows(base, with_records=True)
+	assert {**row, "hidden": 1, "child": 0} in everyone
+	section = next(index for index, item in enumerate(managers) if item.get("type") == "Section Break")
+	assert managers[section + 1] == {**row, "hidden": 0, "child": 1}

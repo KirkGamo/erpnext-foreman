@@ -9,6 +9,7 @@ import { return_key, return_path } from "./routes.js";
 import { route_state } from "./full_page.js";
 import { carry_draft } from "./drafts.js";
 import * as layout from "./layout.js";
+import * as prompts from "./prompts.js";
 
 export const EVENT_NAME = "foreman_event";
 const API = "foreman.api.";
@@ -35,6 +36,7 @@ export const ui = reactive({
 	page_removed: false,
 	prompts: null,
 	prompts_for: null,
+	prompts_status: null,
 	last_prompt: "",
 	// The drawer width the user chose with its handle, or null for the default (layout.js).
 	width: null,
@@ -205,23 +207,19 @@ export function update_page() {
 
 export function remove_page() {
 	ui.page_removed = true;
-	ui.prompts_for = null;
+	prompts.forget_prompts(ui);
 	if (!state.turns.length) load_prompts();
 }
 
 export function load_prompts() {
 	const page = ui.page_removed ? null : ui.page;
-	const key = JSON.stringify(page);
-	if (ui.prompts_for === key) return;
-	ui.prompts_for = key;
+	const key = prompts.prompts_key(page);
+	if (!prompts.needs_prompts(ui, key, state.turns.length > 0)) return;
+	prompts.begin_prompts(ui, key);
 	const args = page ? { page: JSON.stringify(page) } : {};
 	call("get_starter_prompts", args, "GET").then(
-		(r) => {
-			if (ui.prompts_for === key) ui.prompts = (r && r.ok && r.prompts) || [];
-		},
-		() => {
-			if (ui.prompts_for === key) ui.prompts = [];
-		}
+		(r) => prompts.settle_prompts(ui, key, r),
+		() => prompts.settle_prompts(ui, key, null)
 	);
 }
 
@@ -316,6 +314,12 @@ export function start() {
 	}
 	if (window.$) $(document).on("page-change", () => setTimeout(update_page, 0));
 	update_page();
+	// The panel can empty without passing through here (a remembered conversation that is gone,
+	// another one opened that has no turns yet), and the page may have changed while it was full.
+	watch(
+		() => state.turns.length === 0,
+		(empty) => empty && load_prompts()
+	);
 	stop_watching = watch(
 		() => is_visible() && turns.is_busy(state),
 		(running) => set_watchdog(running),

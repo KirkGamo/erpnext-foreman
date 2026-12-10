@@ -24,9 +24,15 @@
   "activity",
   "refs",
   "usage_section",
+  "answered_by",
   "input_tokens",
+  "cache_read_tokens",
+  "cache_write_tokens",
+  "output_tokens",
   "usage_column",
-  "output_tokens"
+  "estimated_cost",
+  "cost_currency",
+  "duration_ms"
  ],
  "fields": [
   {
@@ -148,9 +154,18 @@
    "ignore_xss_filter": 1
   },
   {
+   "description": "Token counts as the provider reported them, summed over the model calls of this turn. The cost is estimated when the turn ends from the prices in Foreman Settings at that moment.",
    "fieldname": "usage_section",
    "fieldtype": "Section Break",
    "label": "Usage"
+  },
+  {
+   "description": "Model: a provider's model answered. Replay and Scripted answers come from a script, call no model and cost nothing.",
+   "fieldname": "answered_by",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Answered by",
+   "options": "\nModel\nReplay\nScripted"
   },
   {
    "fieldname": "input_tokens",
@@ -158,19 +173,48 @@
    "label": "Input tokens"
   },
   {
-   "fieldname": "usage_column",
-   "fieldtype": "Column Break"
+   "fieldname": "cache_read_tokens",
+   "fieldtype": "Int",
+   "label": "Cached input tokens"
+  },
+  {
+   "fieldname": "cache_write_tokens",
+   "fieldtype": "Int",
+   "label": "Cache write tokens"
   },
   {
    "fieldname": "output_tokens",
    "fieldtype": "Int",
    "label": "Output tokens"
+  },
+  {
+   "fieldname": "usage_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "estimated_cost",
+   "fieldtype": "Currency",
+   "label": "Estimated cost",
+   "options": "cost_currency",
+   "precision": "6"
+  },
+  {
+   "fieldname": "cost_currency",
+   "fieldtype": "Link",
+   "label": "Cost currency",
+   "options": "Currency"
+  },
+  {
+   "description": "From the message being accepted to the turn's end, queue time included.",
+   "fieldname": "duration_ms",
+   "fieldtype": "Int",
+   "label": "Answer time (ms)"
   }
  ],
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-11 09:00:00.000000",
+ "modified": "2026-12-17 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Chat Turn",

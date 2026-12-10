@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
+from foreman.cost import Prices
 from foreman.defaults import NEVER_ALLOWED, OPENAI_COMPATIBLE
 
 
@@ -25,3 +26,10 @@ class ForemanSettings(Document):
 		):
 			if frappe.utils.cint(self.get(fieldname)) < 1:
 				frappe.throw(_("{0} must be at least 1.").format(_(self.meta.get_label(fieldname))))
+
+	def on_update(self) -> None:
+		# The usage dashboard's cost card names the price currency and sums only turns priced in it.
+		# A cleared currency means the default, never the system's own currency.
+		from foreman.usage import relabel_cost_card
+
+		relabel_cost_card(self.cost_currency or Prices.currency)
