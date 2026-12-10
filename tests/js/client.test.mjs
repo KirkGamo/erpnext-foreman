@@ -247,3 +247,43 @@ test("a remembered conversation that is gone is forgotten", async () => {
 	assert.equal(t.stored.has("session"), false);
 	assert.equal(reset, 1);
 });
+
+test("a prompt from outside the panel waits for the remembered conversation, then follows it", async () => {
+	const t = setup({ remembered: S });
+	// Opening the panel starts the reload; the workspace's prompt arrives before it answers.
+	t.client.recover();
+	const asked = t.client.ask("How much 310UB40 do we have and where?");
+	await t.settle();
+	assert.deepEqual(t.methods(), ["get_session"]);
+	t.last("get_session").resolve(session_payload(4, "completed"));
+	assert.equal(await asked, "sent");
+	assert.deepEqual(
+		t.state.turns.map((turn) => turn.user_text),
+		["Hi", "How much 310UB40 do we have and where?"]
+	);
+	assert.equal(t.last("send_message").args.session, S);
+});
+
+test("a prompt from outside the panel is not sent while a turn is running", async () => {
+	const t = setup({ remembered: S });
+	const asked = t.client.ask("Which projects are over budget?");
+	t.last("get_session").resolve(session_payload(2, "running"));
+	assert.equal(await asked, "busy");
+	assert.equal(t.state.turns.length, 1);
+	assert.equal(t.last("send_message"), undefined);
+});
+
+test("a prompt from outside the panel starts a new conversation when the old one is finished", async () => {
+	const t = setup({ remembered: S });
+	const asked = t.client.ask("Which projects are over budget?");
+	const payload = session_payload(4, "completed");
+	payload.session.status = "closed";
+	payload.session.closed_reason = "session_full";
+	t.last("get_session").resolve(payload);
+	assert.equal(await asked, "sent");
+	assert.deepEqual(
+		t.state.turns.map((turn) => turn.user_text),
+		["Which projects are over budget?"]
+	);
+	assert.equal(t.last("send_message").args.session, undefined);
+});

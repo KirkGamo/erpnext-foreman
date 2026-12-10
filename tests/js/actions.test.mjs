@@ -325,13 +325,32 @@ test("a sign-off whose answer was lost shows the draft once the reload finds it"
 	assert.equal(t.state.action_errors.act_1, undefined);
 });
 
-test("the lost-answer wording says signing off twice creates one draft", () => {
+test("the lost-answer wording names what the action makes", () => {
+	const order = { doctype: "Purchase Order", noun: "purchase order", draft: true };
+	const task = { doctype: "Task", noun: "task", draft: false };
+	const comment = { doctype: "Comment", noun: "comment", draft: false };
 	assert.equal(
-		lost_answer_text("confirm"),
-		"Couldn't reach ERPNext, so it's not certain the draft was created. Try again: signing off twice creates only one draft."
+		lost_answer_text("confirm", order),
+		"Couldn't reach ERPNext, so it's not certain the draft purchase order was created. Try again: signing off twice creates only one draft purchase order."
 	);
-	assert.match(lost_answer_text("discard"), /not certain the proposal was discarded/);
-	assert.match(lost_answer_text("discard_draft"), /not certain the draft was discarded/);
+	assert.equal(
+		lost_answer_text("confirm", task),
+		"Couldn't reach ERPNext, so it's not certain the task was created. Try again: signing off twice creates only one task."
+	);
+	assert.equal(
+		lost_answer_text("confirm", comment),
+		"Couldn't reach ERPNext, so it's not certain the comment was added. Try again: signing off twice adds only one comment."
+	);
+	assert.match(lost_answer_text("discard", task), /not certain the proposal was discarded/);
+	assert.match(
+		lost_answer_text("discard_draft", order),
+		/not certain the draft purchase order was discarded/
+	);
+	assert.match(lost_answer_text("discard_draft", task), /not certain the task was deleted/);
+	assert.match(
+		lost_answer_text("discard_draft", comment),
+		/not certain the comment was deleted/
+	);
 });
 
 test("an unknown action is not sent", () => {

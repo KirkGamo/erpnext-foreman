@@ -13,12 +13,14 @@ export const MAX_RESYNC_ATTEMPTS = 3;
 //   storage   { get(name), set(name, value) }, remembered per user
 //   now       () => milliseconds
 //   new_ref   () => a fresh client_ref
-//   messages  { send_failed, stalled, new_conversation, action_failed } => text
+//   messages  { send_failed, stalled, new_conversation, action_failed(kind, action) } => text
 //   on_reset  called when the conversation is gone and the panel starts afresh
 export function make_client(deps) {
 	const { state, call, storage, now, new_ref, messages } = deps;
 	const on_reset = deps.on_reset || (() => {});
 	let resync_attempts = 0;
+	// The reload in flight, so a prompt sent from outside the panel can wait for it.
+	let syncing = null;
 
 	function remember_session() {
 		if (storage.get("session") !== (state.session || null)) {
@@ -37,10 +39,11 @@ export function make_client(deps) {
 
 	// Rebuild the conversation from get_session (contracts section 4, "Ordering and recovery").
 	function resync({ from_watchdog = false } = {}) {
-		if (!state.session || state.syncing) return Promise.resolve();
+		if (!state.session) return Promise.resolve();
+		if (state.syncing) return syncing || Promise.resolve();
 		const session = state.session;
 		turns.begin_sync(state);
-		return call("get_session", { session }, "GET").then(
+		const done = call("get_session", { session }, "GET").then(
 			(payload) => {
 				if (state.session !== session) {
 					// The user started another conversation meanwhile.
@@ -65,6 +68,11 @@ export function make_client(deps) {
 				}
 			}
 		);
+		const tracked = done.finally(() => {
+			if (syncing === tracked) syncing = null;
+		});
+		syncing = tracked;
+		return tracked;
 	}
 
 	function on_event(event) {
@@ -110,6 +118,17 @@ export function make_client(deps) {
 		const args = { text: clean, client_ref: turn.client_ref };
 		if (page) args.page = JSON.stringify(page);
 		return post_message(turn, args);
+	}
+
+	// A prompt from outside the panel (the workspace's "Ask Foreman" block). It waits for the
+	// remembered conversation to load, so the new turn follows the older ones; a finished
+	// conversation gives way to a new one. "busy" when a turn is still running, and nothing is sent.
+	function ask(text, page = null) {
+		return recover().then(() => {
+			if (turns.is_busy(state)) return "busy";
+			if (state.closed) new_conversation();
+			return send(text, page) ? "sent" : "busy";
+		});
 	}
 
 	function retry(turn) {
@@ -178,7 +197,7 @@ export function make_client(deps) {
 					state,
 					action_id,
 					response,
-					messages.action_failed(kind)
+					messages.action_failed(kind, found.action)
 				),
 			() => {
 				// The request may have reached the server before the connection dropped, so the
@@ -187,7 +206,7 @@ export function make_client(deps) {
 					state,
 					action_id,
 					null,
-					messages.action_failed(kind)
+					messages.action_failed(kind, found.action)
 				);
 				resync();
 				return result;
@@ -199,6 +218,7 @@ export function make_client(deps) {
 		resync,
 		on_event,
 		send,
+		ask,
 		retry,
 		resend,
 		stop,

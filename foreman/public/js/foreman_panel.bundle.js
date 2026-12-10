@@ -18,6 +18,7 @@ function mount() {
 		open: () => vm.open(),
 		close: () => vm.close(),
 		toggle: () => vm.toggle(),
+		ask: (text) => vm.ask(text),
 		is_open: () => vm.state.open,
 	};
 }
