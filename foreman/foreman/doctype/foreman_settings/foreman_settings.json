@@ -26,6 +26,10 @@
   "proposals_column",
   "max_action_value",
   "max_actions_per_session",
+  "mcp_section",
+  "mcp_enabled",
+  "mcp_column",
+  "mcp_calls_per_hour",
   "allowlist_section",
   "allowed_doctypes",
   "allowed_reports"
@@ -174,6 +178,31 @@
    "non_negative": 1
   },
   {
+   "description": "Other AI assistants can connect to Foreman through the Model Context Protocol. They get the read tools only, as the user whose API key they hold.",
+   "fieldname": "mcp_section",
+   "fieldtype": "Section Break",
+   "label": "MCP clients"
+  },
+  {
+   "default": "0",
+   "description": "Let MCP clients call Foreman's read tools as a user, with that user's API key and ERPNext permissions.",
+   "fieldname": "mcp_enabled",
+   "fieldtype": "Check",
+   "label": "Allow MCP clients"
+  },
+  {
+   "fieldname": "mcp_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "120",
+   "description": "Counted apart from messages per hour. 0 or empty means the default, 120; to stop MCP calls, untick Allow MCP clients.",
+   "fieldname": "mcp_calls_per_hour",
+   "fieldtype": "Int",
+   "label": "MCP tool calls per user per hour",
+   "non_negative": 1
+  },
+  {
    "description": "Foreman reads only these record types and reports, and only what each user's own roles allow. It drafts only record types marked Allow create, and never more than purchase orders, quotations, material requests, tasks and comments.",
    "fieldname": "allowlist_section",
    "fieldtype": "Section Break",
@@ -195,7 +224,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 09:00:00.000000",
+ "modified": "2026-12-16 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Settings",

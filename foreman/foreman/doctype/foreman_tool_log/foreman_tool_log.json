@@ -10,10 +10,12 @@
   "summary",
   "row_count",
   "duration_ms",
+  "source",
   "log_column",
   "session",
   "turn",
   "call_id",
+  "client",
   "outcome",
   "input_section",
   "input"
@@ -46,9 +48,9 @@
   {
    "fieldname": "summary",
    "fieldtype": "Code",
+   "ignore_xss_filter": 1,
    "in_list_view": 1,
-   "label": "Summary",
-   "ignore_xss_filter": 1
+   "label": "Summary"
   },
   {
    "fieldname": "row_count",
@@ -61,23 +63,33 @@
    "label": "Duration (ms)"
   },
   {
+   "default": "Panel",
+   "description": "Where the call came from: Foreman's panel, or an MCP client using the user's API key.",
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Source",
+   "options": "Panel\nMCP"
+  },
+  {
    "fieldname": "log_column",
    "fieldtype": "Column Break"
   },
   {
+   "description": "Empty for a call through MCP, which has no conversation.",
    "fieldname": "session",
    "fieldtype": "Link",
    "label": "Session",
    "options": "Foreman Chat Session",
-   "reqd": 1,
    "search_index": 1
   },
   {
+   "description": "Empty for a call through MCP, which has no conversation.",
    "fieldname": "turn",
    "fieldtype": "Link",
    "label": "Turn",
    "options": "Foreman Chat Turn",
-   "reqd": 1,
    "search_index": 1
   },
   {
@@ -86,10 +98,17 @@
    "label": "Call ID"
   },
   {
+   "description": "The MCP client's name and version, as the client reports them.",
+   "fieldname": "client",
+   "fieldtype": "Code",
+   "ignore_xss_filter": 1,
+   "label": "Client"
+  },
+  {
    "fieldname": "outcome",
    "fieldtype": "Code",
-   "label": "Error text",
-   "ignore_xss_filter": 1
+   "ignore_xss_filter": 1,
+   "label": "Error text"
   },
   {
    "fieldname": "input_section",
@@ -99,14 +118,14 @@
   {
    "fieldname": "input",
    "fieldtype": "Code",
-   "label": "Input",
-   "ignore_xss_filter": 1
+   "ignore_xss_filter": 1,
+   "label": "Input"
   }
  ],
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-11 09:00:00.000000",
+ "modified": "2026-12-15 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Tool Log",

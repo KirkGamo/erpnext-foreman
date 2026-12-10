@@ -67,6 +67,22 @@ def allow_foreman_writes(ctx: SeedContext, tally: Tally) -> None:
 		tally.update(SETTINGS, changed)
 
 
+def allow_mcp_clients(ctx: SeedContext, tally: Tally) -> None:
+	"""Let MCP clients call Foreman's read tools on the demo site. Migrate leaves this off. No API key
+	is created here: keys are secrets, so an administrator generates one per user in Desk.
+
+	Frappe's own MCP server (`/api/v2/mcp`, on by default in Frappe 16) is turned off: it offers
+	every system user generic create, update, delete and method tools that bypass Foreman's
+	allowlists, sign-off and audit log (docs/adr/0011-read-tools-as-an-mcp-server.md)."""
+	doc = frappe.get_single(SETTINGS)
+	if not doc.mcp_enabled:
+		doc.mcp_enabled = 1
+		doc.flags.ignore_permissions = True
+		doc.save()
+		tally.update(SETTINGS)
+	update_single(tally, "System Settings", {"enable_mcp": 0})
+
+
 def set_branding(ctx: SeedContext, tally: Tally) -> None:
 	update_single(tally, "Navbar Settings", {"app_logo": LOGO})
 	update_single(
