@@ -2,8 +2,8 @@
 
 Each request stands alone. In order: only POST is served; the body must be small; a browser Origin must
 be the site's own; the caller must have authenticated with their own Frappe API key and secret
-(`Authorization: token <key>:<secret>`); MCP must be turned on in Foreman Settings; the caller must be a
-desk user holding Foreman User. Then `protocol.handle` answers the message, and each tool runs as that
+(`Authorization: token <key>:<secret>`); the caller must be a desk user holding Foreman User; MCP must
+be turned on in Foreman Settings. Then `protocol.handle` answers the message, and each tool runs as that
 user through the same registry, allowlists and ERPNext permissions as the panel, and is written to
 Foreman Tool Log with source MCP.
 
@@ -92,8 +92,8 @@ def serve(
 	origin = lowered.get("origin")
 	if origin and not allowed_origin(origin):
 		return protocol.error_reply(403, protocol.FORBIDDEN, _("This origin may not call Foreman."))
-	# Authentication comes before the settings, so an anonymous caller gets the same answer whether MCP
-	# is on or off, and a request without a valid key never loads Foreman Settings.
+	# Who the caller is and whether they may use Foreman come before the settings, so only a Foreman
+	# user learns whether MCP is on, and no other request loads Foreman Settings.
 	user = token_user(authorization)
 	if user is None:
 		return protocol.error_reply(
@@ -102,18 +102,18 @@ def serve(
 			_("Sign in with your ERPNext API key and secret: Authorization: token <key>:<secret>."),
 			headers=(("WWW-Authenticate", CHALLENGE),),
 		)
+	if frappe.db.get_value("User", user, "user_type") != "System User" or not can_use_foreman(user):
+		return protocol.error_reply(
+			403,
+			protocol.FORBIDDEN,
+			_("You don't have access to Foreman. Ask an administrator for the Foreman User role."),
+		)
 	config = load_config()
 	if not (config.enabled and config.mcp_enabled):
 		return protocol.error_reply(
 			403,
 			protocol.FORBIDDEN,
 			_("MCP clients are turned off. An administrator can allow them in Foreman Settings."),
-		)
-	if frappe.db.get_value("User", user, "user_type") != "System User" or not can_use_foreman(user):
-		return protocol.error_reply(
-			403,
-			protocol.FORBIDDEN,
-			_("You don't have access to Foreman. Ask an administrator for the Foreman User role."),
 		)
 	return protocol.handle(body, headers, SiteTools(user, config), server_info())
 

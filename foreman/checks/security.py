@@ -819,6 +819,12 @@ def mcp_without_role_refused() -> str:
 			frappe.clear_cache(user=PURCHASING)
 			reply = _mcp_call(PURCHASING, "get_reorder_status", {}, token=token)
 			outcomes.append(f"{label}: {_mcp_refused(reply, 403, mcp_protocol.FORBIDDEN)}")
+			# With MCP off the answer is the same: only a Foreman user learns whether MCP is on.
+			_mcp_settings(enabled=False)
+			off = _mcp_call(PURCHASING, "get_reorder_status", {}, token=token)
+			_mcp_refused(off, 403, mcp_protocol.FORBIDDEN)
+			expect(off.body == reply.body, f"MCP off told {label} something else: {off.body}")
+			_mcp_settings()
 		finally:
 			frappe.db.rollback(save_point="foreman_mcp_role")
 			frappe.clear_cache(user=PURCHASING)
@@ -951,7 +957,7 @@ def mcp_checks() -> list[tuple[str, Callable[[], str]]]:
 		("mcp: off unless an administrator turns it on", mcp_off_by_default),
 		("mcp: Guest refused", mcp_guest_refused),
 		("mcp: a signed-in session without its own token refused", mcp_session_without_token_refused),
-		("mcp: no Foreman User role or a website user refused", mcp_without_role_refused),
+		("mcp: no Foreman User role or a website user refused, MCP on or off", mcp_without_role_refused),
 		("mcp: another site's browser origin refused", mcp_origin_refused),
 		("mcp: GET refused", mcp_get_not_allowed),
 		("mcp: lists the read tools only", mcp_lists_read_tools_only),
