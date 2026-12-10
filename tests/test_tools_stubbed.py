@@ -97,8 +97,9 @@ def test_a_fieldname_or_its_label_in_any_case_resolves(stub: types.ModuleType) -
 
 def test_a_restricted_field_says_so_rather_than_unknown(stub: types.ModuleType) -> None:
 	base = importlib.import_module("foreman.tools.base")
-	with pytest.raises(ToolError, match="restricted for this user"):
+	with pytest.raises(ToolError, match="restricted for this user") as refused:
 		base.resolve_field("Item", "restrict_to_companies", READABLE)
+	assert refused.value.refusal == base.PERMISSION
 
 
 @pytest.mark.parametrize(

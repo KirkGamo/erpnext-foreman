@@ -163,6 +163,7 @@ def resolve_field(doctype: str, name: str, fields: dict[str, Any]) -> str:
 		raise ToolError(
 			f"The field {name!r} of {doctype} is restricted for this user. Leave it out.",
 			summary=_("Could not read a restricted field of {0}").format(_(doctype)),
+			refusal=PERMISSION,
 		)
 	raise ToolError(
 		f"{doctype} has no field {name!r}. Valid fields: {choices_text(field_choices(fields))}.",
