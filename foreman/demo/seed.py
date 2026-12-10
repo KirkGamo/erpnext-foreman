@@ -59,6 +59,7 @@ STEPS: list[Step] = [
 	Step("Create projects and tasks", projects.create_projects),
 	Step("Post six months of history", history.post_history),
 	Step("Update project progress", projects.update_project_progress),
+	Step("Buy sections in stock lengths", masters.set_purchase_lengths),
 	Step("Set the company branding", site.set_branding),
 	Step("Create the home workspace", site.create_home_workspace),
 	Step("Arrange the sidebar", site.arrange_sidebar),

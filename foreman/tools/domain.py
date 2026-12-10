@@ -8,6 +8,7 @@ quantities to 3 decimal places, money to 2, unit prices to 4, percentages to 1, 
 figure that comes out whole is returned as an integer, so "306" rather than "306.0".
 """
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -593,6 +594,25 @@ def reorder_fact(
 	return sentence
 
 
+def reorder_why(
+	*, unit: str | None, quantities: Mapping[str, float], level: float, state: Mapping[str, Any]
+) -> str:
+	"""The reason an item is on the reorder list, short enough for a table cell, so a copied table
+	still says why an item with plenty on hand needs ordering."""
+	threshold = show_qty(level, unit)
+	if state["on_hand_at_or_below_level"]:
+		return f"On hand at or below the level of {threshold}"
+	held = [
+		f"{show_qty(quantities.get(key), unit)} {BIN_WORDS[key]}"
+		for key in PROJECTED_DEDUCTIONS
+		if abs(float(quantities.get(key) or 0)) > TOLERANCE
+	]
+	projected = show_qty(quantities.get("projected_qty"), unit)
+	if not held:
+		return f"Projected {projected}, at or below the level of {threshold}"
+	return f"Projected {projected} after {', '.join(held)}; level {threshold}"
+
+
 def work_order_reserved(
 	*,
 	required: float,
@@ -644,3 +664,82 @@ def available_stock(
 		held_by_others,
 		elsewhere,
 	)
+
+
+def round_up_to_pack(quantity: float, pack: float | None, minimum: float | None = None) -> float | int:
+	"""The quantity to ask for when an item is bought in packs or stock lengths, or has a minimum
+	order: at least the minimum, then up to a whole number of packs. Unchanged without either."""
+	# Rounded to the quantity places first, so float error never adds a pack.
+	value = float(qty(max(float(quantity), float(minimum or 0))))
+	if pack and pack > 0:
+		value = math.ceil(value / pack - 1e-9) * pack
+	return qty(value)
+
+
+def pack_assumption(
+	code: str, before: float, after: float, unit: str | None, pack: float | None, pack_unit: str | None
+) -> str:
+	"""Why a quantity went up: "410UB54 rounded up from 71.6 m to 72 m: 6 lengths of 12 m." """
+	text = f"{code} rounded up from {show_qty(before, unit)} to {show_qty(after, unit)}"
+	if pack and pack_unit and pack != 1:
+		text += f": {plural(round(after / pack), pack_unit.casefold())} of {show_qty(pack, unit)}"
+	else:
+		text += ", the minimum order quantity"
+	return text + "."
+
+
+@dataclass(frozen=True)
+class Place:
+	"""Where a material request line goes, and why, as a phrase that follows the warehouse."""
+
+	warehouse: str
+	reason: str | None
+
+
+def choose_place(
+	*,
+	target: str | None,
+	work_order: tuple[str, str | None] | None,
+	bom_source: str | None,
+	site_store: tuple[str, str] | None,
+	default: str | None,
+	in_bom: bool = False,
+) -> Place | None:
+	"""Where a requested item should go. A warehouse the user named wins (and needs no reason).
+	Materials an open work order or a bill of materials uses go where that order or bill takes them
+	from, the yard rather than the job site, so a project's site store is only for what the project
+	uses on site. `work_order` is (order, its source warehouse for the item); `site_store` is
+	(warehouse, project title). `in_bom` says a bill of materials uses the item even when it names no
+	source warehouse for it; such an item goes to its default warehouse, not the site store."""
+	if target:
+		return Place(target, None)
+	if work_order and work_order[1]:
+		return Place(work_order[1], f"the source warehouse of work order {work_order[0]}")
+	if bom_source:
+		return Place(bom_source, "the source warehouse in its bill of materials")
+	if in_bom and default:
+		return Place(
+			default, "the item's default warehouse, as its bill of materials names no source warehouse"
+		)
+	if site_store:
+		return Place(site_store[0], f"the site store of {site_store[1]}, where its stock transfers go")
+	if default:
+		return Place(default, "the item's default warehouse")
+	return None
+
+
+def place_assumptions(lines: Iterable[tuple[str, Place]]) -> list[str]:
+	"""The "Assumed" lines for where the lines go: one per place and reason, naming the items when
+	the lines do not all go to one place. A warehouse the user named needs no line."""
+	lines = list(lines)
+	groups: dict[Place, list[str]] = {}
+	for code, place in lines:
+		if place.reason:
+			groups.setdefault(place, []).append(code)
+	if len({place for _code, place in lines}) == 1 and groups:
+		place = next(iter(groups))
+		return [f"For {place.warehouse}, {place.reason}."]
+	return [
+		f"For {place.warehouse}, {place.reason}: {', '.join(dict.fromkeys(codes))}."
+		for place, codes in groups.items()
+	]

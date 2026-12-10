@@ -408,3 +408,12 @@ ITEMS: tuple[Item, ...] = (
 )
 
 ITEMS_BY_CODE = {item.code: item for item in ITEMS}
+
+# Hot-rolled sections are bought from the distributor in whole stock lengths, so their purchase unit
+# is a length and a material request asks for whole lengths. Set after the history is posted, so the
+# six months of orders keep their per-metre lines.
+LENGTH_UOM = "Length"
+STOCK_LENGTH_METRES = 12.0
+PURCHASE_LENGTHS = {
+	item.code: STOCK_LENGTH_METRES for item in ITEMS if item.description.endswith("12 m lengths")
+}
