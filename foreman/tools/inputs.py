@@ -291,8 +291,10 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		name="get_overdue_receivables",
 		description=(
 			"Sales invoices past their due date and still unpaid, grouped by customer with the amount "
-			"overdue, the oldest days overdue and grand totals. Use it for 'who owes us money', overdue "
-			"invoices or debtors, with more_than_days 30 for 'more than 30 days overdue'. One call answers it."
+			"overdue, the oldest days overdue and grand totals, and for each customer a sentence naming "
+			"their invoices with amounts and days overdue, for drafting reminders. Use it for 'who owes us "
+			"money', overdue invoices or debtors, with more_than_days 30 for 'more than 30 days overdue'. "
+			"One call answers it."
 		),
 		input_model=OverdueReceivablesInput,
 		activity=N_("Checking overdue invoices"),

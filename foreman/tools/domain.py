@@ -393,6 +393,37 @@ def overdue_by_customer(invoices: Iterable[Invoice], today: date, more_than: int
 	}
 
 
+def owed_sentence(rows: list[tuple[Invoice, int]], today: date, shown: int = 3) -> str:
+	"""What one customer owes, written out for a reminder: each invoice's number, amount, due date and
+	days overdue, oldest first, and the total when there is more than one.
+
+	The model drafts one reminder per customer from this sentence, so it must not have to add up or
+	pick figures itself; `rows` are a customer's `(invoice, days overdue)` pairs from
+	`overdue_by_customer`. Each amount is in its invoice's own currency. The total is in the
+	customer's currency, and is left out when their invoices are in more than one: a sum across
+	currencies means nothing, and the letter quotes this sentence word for word.
+	"""
+	if len(rows) == 1:
+		invoice, days = rows[0]
+		return (
+			f"Invoice {invoice.name} for {show_money(invoice.outstanding, invoice.currency)} was due on "
+			f"{show_date(invoice.due_date, today)} and is {show_days(days)} overdue."
+		)
+	parts = [
+		f"{invoice.name} ({show_money(invoice.outstanding, invoice.currency)}, due "
+		f"{show_date(invoice.due_date, today)}, {show_days(days)} overdue)"
+		for invoice, days in rows[:shown]
+	]
+	if len(rows) > shown:
+		parts.append(f"{len(rows) - shown} more")
+	listed = ", ".join(parts[:-1]) + " and " + parts[-1]
+	currencies = {invoice.currency for invoice, _days in rows}
+	if len(currencies) > 1:
+		return f"Invoices {listed} are overdue."
+	total = sum(invoice.outstanding for invoice, _days in rows)
+	return f"Invoices {listed} are overdue, {show_money(total, currencies.pop())} in total."
+
+
 # Purchasing
 
 

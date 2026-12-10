@@ -118,6 +118,8 @@ def get_overdue_receivables(tool_input: OverdueReceivablesInput, ctx: ToolContex
 			f"Only the {len(rows)} oldest of {total} overdue invoices were added up; the totals cover those only."
 		)
 	content["key_facts"] = facts
+	# `overdue` is what a reminder to the customer quotes: their invoices with amounts and days, so a
+	# drafted reminder names real figures instead of a placeholder.
 	content["customers"] = [
 		{
 			"customer": group["customer"],
@@ -128,6 +130,7 @@ def get_overdue_receivables(tool_input: OverdueReceivablesInput, ctx: ToolContex
 				if len(group["invoices"]) > NAMES_PER_CUSTOMER
 				else {}
 			),
+			"overdue": domain.owed_sentence(group["invoices"], today, NAMES_PER_CUSTOMER),
 		}
 		for group in grouped["customers"][: domain.DISPLAY_ROWS]
 	]

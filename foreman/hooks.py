@@ -19,7 +19,8 @@ extend_bootinfo = "foreman.boot.extend_bootinfo"
 # Frappe 16 opens /desk on the apps screen and has no setting to skip it, so the demo's home
 # workspace gets a tile there. It shows only on a site the demo seed has set up. The hook's title is
 # also the app's name everywhere in Desk (the sidebar header shows it even where the tile is hidden),
-# so it stays "Foreman"; the apps screen reads only this hook and offers no site-data tile.
+# so it stays "Foreman". On a site the seed has set up, `extend_bootinfo` gives the app the
+# company's mark and the title "Home" instead (`foreman.boot`).
 add_to_apps_screen = [
 	{
 		"name": "foreman",

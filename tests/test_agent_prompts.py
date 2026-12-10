@@ -56,7 +56,6 @@ def test_states_the_guardrails() -> None:
 		"lacks permission",
 		"New Zealand English",
 		"never send email",
-		"write the draft in your answer after the figures",
 		"Do not calculate: never add, multiply or subtract figures yourself",
 		"Use the totals the tools return",
 		"Use a table only when there are several rows",
@@ -123,3 +122,27 @@ def test_says_when_to_propose_and_never_to_claim_a_document_exists() -> None:
 		assert rule in prompt
 	for name in ("propose_purchase_order", "propose_quotation", "add_task", "add_comment"):
 		assert name not in prompt
+
+
+def test_drafts_one_reminder_per_customer_from_the_tool_result() -> None:
+	prompt = build_system_prompt(USER)
+	for rule in (
+		"write one separate draft for each customer or supplier in the answer, largest amount first, at "
+		"most five",
+		"you drafted the five largest and name the others",
+		"a line with the customer's name in bold, then the draft itself as a block quote",
+		'every line starting with "> "',
+		"a greeting that uses the customer's name",
+		"copied word for word from the `overdue` sentence",
+		"a sign-off with the user's name and the company name",
+		"No subject line, no headings, no rules",
+		"no text in square or angle brackets",
+		"Never invent a contact person, phone number, email address, bank account or payment terms",
+		"if a detail is not in the tool results, leave it out",
+		"the user sends them themselves, and that nothing has been saved or sent",
+		"never send email",
+	):
+		assert rule in prompt
+	# The old wording asked for one draft to adapt, which the model filled with a placeholder.
+	assert "one short draft they can adapt" not in prompt
+	assert "[" not in prompt

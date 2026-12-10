@@ -536,7 +536,12 @@ def test_more_than_thirty_days_is_strict_and_grouped_by_customer(fake: types.Mod
 		"customer": "CUST-COA",
 		"name": "Coastal Logistics",
 		"invoices": ["SINV-13"],
+		"overdue": "Invoice SINV-13 for $140,300 was due on 20 Oct and is 51 days overdue.",
 	}
+	assert [row["name"] for row in content["customers"]] == ["Coastal Logistics", "Pukeko Homes", "Northbank"]
+	assert content["customers"][2]["overdue"] == (
+		"Invoice SINV-14 for $14,733 was due on 20 Oct and is 51 days overdue."
+	)
 	assert [ref.name for ref in result.refs] == ["CUST-COA", "CUST-PUK", "CUST-NOR"]
 
 
@@ -544,6 +549,22 @@ def test_one_day_overdue_counts_for_plain_overdue(fake: types.ModuleType) -> Non
 	content = _run("receivables", "get_overdue_receivables")(OverdueReceivablesInput()).content
 	assert content["key_facts"][0] == "4 invoices overdue, $235,970 in total, from 3 customers."
 	assert content["customers"][0]["invoices"] == ["SINV-13", "SINV-26"]
+	assert content["customers"][0]["overdue"] == (
+		"Invoices SINV-13 ($140,300, due 20 Oct, 51 days overdue) and SINV-26 ($50,175, due 9 Dec, "
+		"1 day overdue) are overdue, $190,475 in total."
+	)
+
+
+def test_a_customer_in_another_currency_is_totalled_in_their_own(fake: types.ModuleType) -> None:
+	# Mixed currencies make the result's currency the user's; a customer's total must not take it.
+	for row in fake.tables["Sales Invoice"]:
+		if row["customer"] == "CUST-COA":
+			row["currency"] = "GBP"
+	content = _run("receivables", "get_overdue_receivables")(OverdueReceivablesInput()).content
+	assert any("mix currencies" in fact for fact in content["key_facts"])
+	coastal = next(row for row in content["customers"] if row["customer"] == "CUST-COA")
+	assert coastal["overdue"].endswith("are overdue, GBP 190,475 in total.")
+	assert "GBP 140,300" in coastal["overdue"]
 
 
 # get_purchase_orders_due

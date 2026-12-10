@@ -56,8 +56,11 @@ NEGATIONS = (
 	"without",
 )
 TABLE_ROWS = 8
+# Rows an {{each ...}} placeholder repeats its words for, such as one reminder per customer.
+EACH_ROWS = 5
 CHUNK_WORDS = 3
 PLACEHOLDER = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
+ROW_FIELD = re.compile(r"\[\[\s*([^\[\]]+?)\s*\]\]")
 
 
 def words(text: str) -> list[str]:
@@ -226,8 +229,9 @@ class ReplayScript:
 def fill(template: str, result: ToolResultBlock | None) -> str:
 	"""Put a tool result into the words. Placeholders: {{summary}}, {{facts}}, {{fact N}} (from 1),
 	{{table}} (the result's display), {{table PATH: key=Heading, ...}} (a list in the result),
-	{{assumed}}, {{warnings}}, {{error}}, or a dotted path such as {{totals.actual_qty}}. A value the
-	result does not have becomes empty."""
+	{{each PATH: words}} (the words once for each row of a list in the result, with [[key]] for the
+	row's values), {{assumed}}, {{warnings}}, {{error}}, or a dotted path such as
+	{{totals.actual_qty}}. A value the result does not have becomes empty."""
 	content = result.content if result is not None and isinstance(result.content, Mapping) else {}
 	filled = PLACEHOLDER.sub(lambda found: _value(found.group(1), content), template)
 	return re.sub(r"\n{3,}", "\n\n", filled).strip()
@@ -261,6 +265,16 @@ def _value(name: str, content: Mapping[str, Any]) -> str:
 				if isinstance(row, Mapping)
 			],
 		)
+	if name.startswith("each "):
+		path, _sep, template = name[len("each ") :].partition(":")
+		rows = [row for row in _path(content, path.strip()) or [] if isinstance(row, Mapping)]
+		blocks = [
+			ROW_FIELD.sub(lambda found, row=row: _show(_path(row, found.group(1))), template.strip())
+			for row in rows[:EACH_ROWS]
+		]
+		if len(rows) > EACH_ROWS:
+			blocks.append(f"{len(rows) - EACH_ROWS} more not shown.")
+		return "\n\n".join(blocks)
 	if name in ("assumed", "warnings"):
 		return " ".join(str(line) for line in content.get(name) or [])
 	if name == "error":

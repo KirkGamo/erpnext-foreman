@@ -76,7 +76,7 @@
 					]
 				},
 				{
-					"say": "{{fact 1}}\n\n{{table}}\n\n{{fact 2}} {{fact 3}}\n\nHere is a reminder you can send from your own email; I don't send email:\n\n> Kia ora,\n>\n> Our records show an invoice on your account is now more than 30 days past its due date. Could you let us know when we can expect payment, or get in touch if anything is holding it up?\n>\n> Ngā mihi,\n> Tasman Ridge Structures\n\nFrom unpaid sales invoices more than 30 days past their due date.",
+					"say": "{{fact 1}}\n\n{{table}}\n\n{{fact 2}} {{fact 3}}\n\nHere is a reminder for each of them, to send from your own email:\n\n{{each customers: **[[name]]**\n> Kia ora [[name]],\n> [[overdue]] Could you let us know when we can expect payment, or get in touch if anything is holding it up?\n> Ngā mihi, Tasman Ridge Structures Ltd}}\n\nYou send these yourself; nothing has been saved or sent. From unpaid sales invoices more than 30 days past their due date.",
 					"if_error": "You don't have access to sales invoices in ERPNext, so I can't say who owes us money or draft reminders. An administrator can grant access if you need it."
 				}
 			]
