@@ -22,7 +22,7 @@ from foreman.settings import Config, load_config
 from foreman.starter_prompts import select_prompts
 from foreman.store import ACTION, SESSION, TURN, action_dict, draft_state
 from foreman.times import from_db, to_db, utcnow
-from foreman.tools import writes
+from foreman.tools import changes, writes
 from foreman.tools.registry import get_registry
 
 # A running turn older than its timeout plus this is dead: its worker is gone (section 5.1).
@@ -549,7 +549,8 @@ def _tool_context(row: Any, now: Any) -> ToolContext:
 
 @frappe.whitelist(methods=["POST"])
 def confirm_action(action: str | None = None, payload_hash: str | None = None) -> dict[str, Any]:
-	"""Write the document a pending action proposed, once, as a draft, as the signed-in user.
+	"""Write the document a pending action proposed, once, as a draft, as the signed-in user: a new
+	draft for a create, or the change to an existing draft for an update.
 
 	`payload_hash` is the hash of the docket the panel shows; when given it must match the stored one.
 	"""
@@ -577,7 +578,8 @@ def confirm_action(action: str | None = None, payload_hash: str | None = None) -
 		failure = _("This proposal is not the one shown in the panel, so nothing was created.")
 	else:
 		try:
-			doc = writes.execute(row, _tool_context(row, now), get_registry())
+			execute = changes.execute if row.kind == "Update" else writes.execute
+			doc = execute(row, _tool_context(row, now), get_registry())
 		except writes.Changed as error:
 			failure = str(error)
 		except writes.Denied as error:
@@ -643,6 +645,11 @@ def _draft_refusal_message(reason: str) -> str:
 	match reason:
 		case "not_executed":
 			return _("There is no draft to discard: this proposal was not signed off.")
+		case "not_created":
+			return _(
+				"This sign-off changed a draft rather than creating one, so it has no draft to discard. Discard "
+				"the draft from the receipt that created it, or delete it in ERPNext."
+			)
 		case "gone":
 			return _("This draft no longer exists.")
 		case "not_draft":
@@ -675,7 +682,7 @@ def discard_draft(action: str | None = None) -> dict[str, Any]:
 		return _action_not_found()
 	if row.status == actions.DRAFT_DISCARDED:
 		return {"ok": True, "action": action_dict(row)}
-	reason = actions.draft_refusal(row.status, frappe.session.user, draft_state(row))
+	reason = actions.draft_refusal(row.status, frappe.session.user, draft_state(row), row.kind or "Create")
 	if reason is not None:
 		return {
 			**_reject(actions.DRAFT_REFUSAL_CODES.get(reason, "not_draft"), _draft_refusal_message(reason)),
