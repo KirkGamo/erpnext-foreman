@@ -14,7 +14,6 @@ from foreman.access import ADMIN_ROLE
 from foreman.demo.context import SeedContext
 from foreman.demo.runner import Tally
 from foreman.demo.steps.site import INK, MODULE, USAGE_WORKSPACE, ensure_definition, same
-from foreman.foreman.doctype.foreman_settings.foreman_settings import COST_CARD_METHOD
 from foreman.settings import prices
 
 WORKSPACE = USAGE_WORKSPACE
@@ -56,6 +55,7 @@ CARD_GROUPS = [
 		[
 			("Input tokens", usage.input_tokens, "blue"),
 			("Output tokens", usage.output_tokens, "blue"),
+			# Labelled with the price currency when the dashboard is made (`card_label`).
 			("Estimated model cost", usage.estimated_cost, "amber"),
 		],
 	),
@@ -84,15 +84,28 @@ SHORTCUTS = [
 ]
 
 NOTE = (
-	"The last 30 days. Tokens and cost count the model's answers only: replayed and scripted answers "
-	"call no model and cost nothing. Costs are estimates, worked out when each answer finished from "
-	"the prices in Foreman settings at the time; the provider's invoice is the record of what was "
-	"charged."
+	"Today and the 29 days before it, for every card and chart, refreshed at most once a minute. A "
+	"question asked again with Retry counts once. People counts everyone who asked in the panel or "
+	"called a tool over MCP. Answer times run from sending a question to the end of its answer, queue "
+	"time included, over completed answers only (the median over the latest 5,000); an answer that "
+	"failed or was closed as stuck is left out. Proposals count every kind; signed off includes "
+	"proposals whose write then failed, and expired includes pending proposals past their expiry. "
+	"Tokens and cost count the model's answers only: replayed and scripted answers call no model and "
+	"cost nothing, and an answer from before this was recorded whose conversation names no provider "
+	"counts as unknown. Costs are estimates to six decimal places, worked out when each answer "
+	"finished from the prices in Foreman settings at the time; answers priced in another currency "
+	"are left out. The provider's invoice is the record of what was charged."
 )
 
 
 def method_path(method) -> str:
 	return f"{method.__module__}.{method.__name__}"
+
+
+def card_label(label: str, method) -> str:
+	if method_path(method) == usage.COST_CARD_METHOD:
+		return usage.cost_card_label(prices().currency)
+	return label
 
 
 def card_values(label: str, method, colour: str) -> dict:
@@ -105,7 +118,9 @@ def card_values(label: str, method, colour: str) -> dict:
 		"method": path,
 		"document_type": CARD_DOCTYPE,
 		# A new card takes the user's default currency, and the widget then shows a count as money.
-		"currency": prices().currency if path == COST_CARD_METHOD else "",
+		# The cost card names its currency in its label instead: the widget formats a currency card
+		# to two decimals, which would show a total under half a cent as nothing.
+		"currency": "",
 		"show_percentage_stats": 0,
 		"color": INK[colour],
 	}
@@ -134,7 +149,11 @@ def ensure_roles(tally: Tally, doctype: str, name: str, roles: list[str]) -> Non
 		tally.update(doctype)
 
 
-def workspace_content(groups: list[tuple[str, list[str]]], charts: list[str]) -> list[dict]:
+# A card as the workspace shows it: (Number Card name, label).
+Card = tuple[str, str]
+
+
+def workspace_content(groups: list[tuple[str, list[Card]]], charts: list[str]) -> list[dict]:
 	content = [
 		{"id": "head", "type": "header", "data": {"text": f"<b>{WORKSPACE}</b>", "col": 12}},
 		{"id": "note", "type": "paragraph", "data": {"text": NOTE, "col": 12}},
@@ -147,7 +166,7 @@ def workspace_content(groups: list[tuple[str, list[str]]], charts: list[str]) ->
 				"type": "number_card",
 				"data": {"number_card_name": card, "col": 3},
 			}
-			for index, card in enumerate(cards)
+			for index, (card, _label) in enumerate(cards)
 		]
 	content += [
 		{"id": f"chart{index}", "type": "chart", "data": {"chart_name": chart, "col": 6}}
@@ -171,8 +190,8 @@ def shortcut_row(label: str, doctype: str) -> dict:
 	}
 
 
-def workspace_values(groups: list[tuple[str, list[str]]], charts: list[str]) -> dict:
-	cards = [card for _heading, names in groups for card in names]
+def workspace_values(groups: list[tuple[str, list[Card]]], charts: list[str]) -> dict:
+	cards = [card for _heading, pairs in groups for card in pairs]
 	return {
 		"label": WORKSPACE,
 		"title": WORKSPACE,
@@ -182,7 +201,7 @@ def workspace_values(groups: list[tuple[str, list[str]]], charts: list[str]) -> 
 		"icon": "dashboard",
 		"sequence_id": 50,
 		"content": json.dumps(workspace_content(groups, charts)),
-		"number_cards": [{"number_card_name": card, "label": card} for card in cards],
+		"number_cards": [{"number_card_name": card, "label": label} for card, label in cards],
 		"charts": [{"chart_name": chart, "label": chart} for chart in charts],
 		"shortcuts": [shortcut_row(label, doctype) for label, doctype in SHORTCUTS],
 		"roles": [{"role": ADMIN_ROLE}],
@@ -213,7 +232,15 @@ def create_usage_dashboard(ctx: SeedContext, tally: Tally) -> None:
 		(
 			heading,
 			[
-				ensure_definition(tally, "Number Card", {"label": label}, card_values(label, method, colour))
+				(
+					ensure_definition(
+						tally,
+						"Number Card",
+						{"method": method_path(method)},
+						card_values(card_label(label, method), method, colour),
+					),
+					card_label(label, method),
+				)
 				for label, method, colour in cards
 			],
 		)

@@ -6,130 +6,140 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
-
+from foreman import cost
 from foreman import usage_figures as figures
 
 ROOT = Path(__file__).resolve().parent.parent / "foreman"
 NOW = datetime(2026, 12, 10, 12, 0)
 TODAY = NOW.date()
 
-
-def turn(**values):
-	return {
-		"user": "kiri@example.com",
+# Turns grouped as the cards read them: one row per (answered_by, cost_currency, user), with the
+# count and the sums of tokens and cost.
+GROUPED_TURNS = [
+	{
 		"answered_by": "Model",
-		"input_tokens": 0,
-		"output_tokens": 0,
-		"estimated_cost": 0,
 		"cost_currency": "USD",
-		"duration_ms": None,
-		"creation": NOW,
-		**values,
-	}
-
-
-TURNS = [
-	turn(input_tokens=1_000, output_tokens=100, estimated_cost=0.006, duration_ms=4_000),
-	turn(
-		user="andrew@example.com",
-		input_tokens=2_000,
-		output_tokens=200,
-		estimated_cost=0.012,
-		duration_ms=9_000,
-	),
-	turn(answered_by="Replay", input_tokens=500, output_tokens=50, duration_ms=1_000),
-	turn(answered_by="Scripted", duration_ms=2_000),
-	# Before `answered_by` existed: counted as the model's, with what the provider reported.
-	turn(answered_by=None, input_tokens=10, output_tokens=1, estimated_cost=0.0001, duration_ms=None),
+		"user": "kiri",
+		"n": 2,
+		"input": 3_000,
+		"output": 300,
+		"cost": 0.018,
+	},
+	{
+		"answered_by": "Replay",
+		"cost_currency": "USD",
+		"user": "kiri",
+		"n": 1,
+		"input": 500,
+		"output": 50,
+		"cost": 0,
+	},
+	{
+		"answered_by": "Scripted",
+		"cost_currency": None,
+		"user": "andrew",
+		"n": 1,
+		"input": 0,
+		"output": 0,
+		"cost": 0,
+	},
+	# Before `answered_by` was recorded, in a conversation that named no provider: unknown, not the model's.
+	{
+		"answered_by": None,
+		"cost_currency": "USD",
+		"user": "andrew",
+		"n": 1,
+		"input": 10,
+		"output": 1,
+		"cost": 0.0001,
+	},
 	# Priced before the currency changed: left out of the cost, not converted.
-	turn(
-		input_tokens=5,
-		output_tokens=5,
-		estimated_cost=7,
-		cost_currency="NZD",
-		creation=NOW - timedelta(days=3),
-	),
+	{
+		"answered_by": "Model",
+		"cost_currency": "NZD",
+		"user": "andrew",
+		"n": 1,
+		"input": 5,
+		"output": 5,
+		"cost": 7,
+	},
 ]
 
 
 def test_every_question_counts_and_each_person_once():
-	assert figures.questions(TURNS) == 6
-	assert figures.people(TURNS) == 2
+	assert figures.questions(GROUPED_TURNS) == 6
+	assert figures.people(GROUPED_TURNS) == 2
 	assert figures.questions([]) == figures.people([]) == 0
 
 
+def test_people_include_those_who_only_used_mcp():
+	calls = [{"source": "MCP", "refusal": None, "user": "priya", "n": 3}]
+	assert figures.people(GROUPED_TURNS, calls) == 3
+
+
+def test_a_turn_with_no_answerer_is_unknown():
+	assert figures.answerer({"answered_by": None}) == cost.UNKNOWN
+	assert figures.answerer({"answered_by": ""}) == cost.UNKNOWN
+	assert figures.answerer({"answered_by": "Model"}) == cost.MODEL
+
+
 def test_tokens_count_the_models_answers_only():
-	assert figures.tokens(TURNS, "input_tokens") == 3_015
-	assert figures.tokens(TURNS, "output_tokens") == 306
+	assert figures.tokens(GROUPED_TURNS, "input") == 3_005
+	assert figures.tokens(GROUPED_TURNS, "output") == 305
 
 
 def test_cost_sums_the_models_answers_in_the_price_currency():
-	assert figures.estimated_cost(TURNS, "USD") == Decimal("0.0181")
-	assert figures.estimated_cost(TURNS, "NZD") == Decimal(7)
+	assert figures.estimated_cost(GROUPED_TURNS, "USD") == Decimal("0.018")
+	assert figures.estimated_cost(GROUPED_TURNS, "NZD") == Decimal(7)
 	assert figures.estimated_cost([], "USD") == Decimal(0)
 
 
-def test_answer_times_use_the_turns_that_have_one():
-	assert figures.median_ms(TURNS) == 3_000
-	assert figures.slowest_ms(TURNS) == 9_000
-	assert figures.median_ms([]) is None
-	assert figures.slowest_ms([turn()]) is None
-
-
-CALLS = [
-	{"tool_name": "get_stock", "source": "Panel", "refusal": None, "creation": NOW},
-	{"tool_name": "get_stock", "source": "MCP", "refusal": None, "creation": NOW},
-	{"tool_name": "run_report", "source": "Panel", "refusal": "Permission", "creation": NOW},
-	{
-		"tool_name": "list_records",
-		"source": "Panel",
-		"refusal": "Allowlist",
-		"creation": NOW - timedelta(days=1),
-	},
-	{"tool_name": "get_record", "source": "MCP", "refusal": "", "creation": NOW},
+GROUPED_CALLS = [
+	{"source": "Panel", "refusal": None, "user": "kiri", "n": 1},
+	{"source": "Panel", "refusal": "Permission", "user": "kiri", "n": 1},
+	{"source": "Panel", "refusal": "Allowlist", "user": "kiri", "n": 1},
+	{"source": "MCP", "refusal": None, "user": "priya", "n": 2},
 ]
 
 
 def test_tool_calls_by_source_and_refusals_by_kind():
-	assert figures.tool_calls(CALLS, "Panel") == 3
-	assert figures.tool_calls(CALLS, "MCP") == 2
-	assert figures.refusals(CALLS, "Permission") == 1
-	assert figures.refusals(CALLS, "Allowlist") == 1
+	assert figures.tool_calls(GROUPED_CALLS, "Panel") == 3
+	assert figures.tool_calls(GROUPED_CALLS, "MCP") == 2
+	assert figures.refusals(GROUPED_CALLS, "Permission") == 1
+	assert figures.refusals(GROUPED_CALLS, "Allowlist") == 1
 
 
 def test_most_used_tools_most_first_then_by_name():
-	assert figures.most_used_tools(CALLS) == [
+	grouped = [
+		{"tool_name": "get_stock", "n": 2},
+		{"tool_name": "run_report", "n": 1},
+		{"tool_name": "list_records", "n": 1},
+		{"tool_name": "get_record", "n": 1},
+	]
+	assert figures.most_used_tools(grouped) == [
 		("get_stock", 2),
 		("get_record", 1),
 		("list_records", 1),
 		("run_report", 1),
 	]
-	assert figures.most_used_tools(CALLS, top=1) == [("get_stock", 2)]
+	assert figures.most_used_tools(grouped, top=1) == [("get_stock", 2)]
 	assert figures.most_used_tools([]) == []
 
 
-ACTIONS = [
-	{"status": "Executed", "expires_at": NOW},
-	{"status": "Draft discarded", "expires_at": NOW},
-	{"status": "Discarded", "expires_at": NOW},
-	{"status": "Expired", "expires_at": NOW},
-	{"status": "Pending", "expires_at": NOW - timedelta(minutes=1)},
-	{"status": "Pending", "expires_at": NOW + timedelta(minutes=1)},
-	{"status": "Failed", "expires_at": NOW},
+GROUPED_ACTIONS = [
+	{"status": "Executed", "n": 1},
+	{"status": "Draft discarded", "n": 1},
+	{"status": "Discarded", "n": 1},
+	{"status": "Expired", "n": 1},
+	{"status": "Pending", "n": 2},
+	{"status": "Failed", "n": 1},
 ]
 
 
-@pytest.mark.parametrize(
-	("kind", "expected"), [("prepared", 7), ("signed_off", 2), ("discarded", 1), ("expired", 2)]
-)
-def test_proposals(kind, expected):
-	assert figures.proposals(ACTIONS, kind, NOW) == expected
-
-
-def test_an_unknown_proposal_figure_is_an_error():
-	with pytest.raises(ValueError):
-		figures.proposals(ACTIONS, "lost", NOW)
+def test_proposals_count_every_kind_and_signed_off_includes_failed_writes():
+	assert figures.proposals(GROUPED_ACTIONS) == 7
+	assert figures.proposals(GROUPED_ACTIONS, figures.SIGNED_OFF) == 3
+	assert figures.proposals(GROUPED_ACTIONS, figures.DISCARDED) == 1
 
 
 def test_days_end_today_oldest_first():
@@ -137,22 +147,56 @@ def test_days_end_today_oldest_first():
 	assert period == [date(2026, 12, 8), date(2026, 12, 9), date(2026, 12, 10)]
 
 
-def test_questions_per_day_split_model_from_replayed_and_scripted():
+def row(answered_by="Model", creation=NOW, **values):
+	return {"answered_by": answered_by, "creation": creation, **values}
+
+
+def test_questions_per_day_split_by_answerer():
 	period = figures.days(TODAY, 4)
-	model, scripted = figures.questions_per_day(TURNS, period)
-	assert model == [1, 0, 0, 3]
-	assert scripted == [0, 0, 0, 2]
+	rows = [row(), row(creation=NOW - timedelta(days=3)), row("Replay"), row("Scripted"), row(None)]
+	series = figures.questions_per_day(rows, period)
+	assert series[cost.MODEL] == [1, 0, 0, 1]
+	assert series[cost.SCRIPT] == [0, 0, 0, 2]
+	assert series[cost.UNKNOWN] == [0, 0, 0, 1]
 
 
 def test_tool_calls_and_tokens_per_day():
 	period = figures.days(TODAY, 2)
-	assert figures.tool_calls_per_day(CALLS, period, ("Panel", "MCP")) == [[1, 2], [0, 2]]
-	assert figures.tokens_per_day(TURNS, period, ("input_tokens",)) == [[0, 3_010]]
+	calls = [
+		{"source": "Panel", "creation": NOW - timedelta(days=1)},
+		{"source": "Panel", "creation": NOW},
+		{"source": "MCP", "creation": NOW},
+	]
+	assert figures.tool_calls_per_day(calls, period, ("Panel", "MCP")) == [[1, 1], [0, 1]]
+	turns = [row(input_tokens=10), row("Replay", input_tokens=99), row(None, input_tokens=5)]
+	assert figures.tokens_per_day(turns, period, ("input_tokens",)) == [[0, 10]]
 
 
 def test_rows_outside_the_period_are_not_counted_per_day():
-	old = [turn(creation=NOW - timedelta(days=40))]
+	old = [row(creation=NOW - timedelta(days=40))]
 	assert figures.per_day(old, figures.days(TODAY, 30)) == [0] * 30
+
+
+def test_old_turns_take_their_answerer_from_the_conversation():
+	sessions = [
+		{"name": "s1", "provider": "gemini", "model": "gemini-3.5-flash-lite"},
+		{"name": "s2", "provider": "scripted", "model": "replay"},
+		{"name": "s3", "provider": "scripted", "model": "demo"},
+		{"name": "s4", "provider": "anthropic", "model": "claude"},
+		{"name": "s5", "provider": "", "model": ""},
+		{"name": "s6", "provider": None, "model": None},
+	]
+	assert cost.sessions_by_answerer(sessions) == {
+		cost.MODEL: ["s1", "s4"],
+		cost.REPLAY: ["s2"],
+		cost.SCRIPT: ["s3"],
+	}
+
+
+def test_the_patch_is_registered_after_the_model_sync():
+	patches = (ROOT / "patches.txt").read_text(encoding="utf-8")
+	assert patches.index("[post_model_sync]") < patches.index("foreman.patches.set_turn_answered_by")
+	assert (ROOT / "patches" / "set_turn_answered_by.py").is_file()
 
 
 def _functions(path: Path) -> dict[str, ast.FunctionDef]:
@@ -170,16 +214,24 @@ def test_every_card_method_and_the_chart_source_check_the_caller_is_a_manager():
 	assert len(whitelisted) == 16
 	for node in whitelisted:
 		calls = {ast.unparse(call.func) for call in ast.walk(node) if isinstance(call, ast.Call)}
-		assert calls & {"require_manager", "_proposals"}, node.name
-	assert "require_manager()" in ast.unparse(functions["_proposals"])
+		assert calls & {"require_manager", "_card"}, node.name
+	assert "require_manager()" in ast.unparse(functions["_card"])
 
 
-def test_the_cost_card_method_named_in_settings_exists():
+def test_the_cost_card_names_its_currency_and_is_not_a_currency_card():
+	source = (ROOT / "usage.py").read_text(encoding="utf-8")
+	assert 'COST_CARD_METHOD = "foreman.usage.estimated_cost"' in source
+	assert _whitelisted(_functions(ROOT / "usage.py")["estimated_cost"])
+	assert 'return f"Estimated model cost ({currency or cost.Prices.currency})"' in source
 	settings = (ROOT / "foreman" / "doctype" / "foreman_settings" / "foreman_settings.py").read_text(
 		encoding="utf-8"
 	)
-	assert 'COST_CARD_METHOD = "foreman.usage.estimated_cost"' in settings
-	assert _whitelisted(_functions(ROOT / "usage.py")["estimated_cost"])
+	assert "relabel_cost_card(self.cost_currency or Prices.currency)" in settings
+
+
+def test_the_cards_and_charts_share_one_window():
+	source = ast.unparse(_functions(ROOT / "usage.py")["since"])
+	assert "add_days(today(), -(PERIOD_DAYS - 1))" in source
 
 
 def test_the_chart_source_ships_with_the_module():
