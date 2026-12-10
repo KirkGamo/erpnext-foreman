@@ -75,4 +75,57 @@ def foreman_reset(context, skip_migrate: bool = False, yes: bool = False) -> Non
 	click.echo(f"Reset {site} in {time.monotonic() - started:.0f} s")
 
 
-commands = [foreman_seed, foreman_reset]
+REPLAY_KEY = "foreman_replay"
+
+
+@click.command("foreman-replay")
+@click.argument("state", type=click.Choice(["on", "off", "status"]))
+@pass_context
+def foreman_replay(context, state: str) -> None:
+	"""Answer the demo prompts from the committed script (on), go back to the model (off), or say
+	which is in use (status). Tools still run against the site; only the model's words are scripted."""
+	from frappe.installer import update_site_config
+
+	from foreman.defaults import DEFAULT_PROVIDER, SCRIPTED
+	from foreman.settings import SETTINGS
+
+	site = get_site(context)
+	frappe.init(site)
+	frappe.connect()
+	try:
+		settings = frappe.get_single(SETTINGS)
+		saved = frappe.conf.get(REPLAY_KEY)
+		if state == "status":
+			if saved:
+				click.echo(f"Replay is on for {site}: new conversations answer from the script.")
+			else:
+				click.echo(f"Replay is off for {site}: Foreman uses the {settings.provider} provider.")
+			return
+		if state == "on":
+			if not saved:
+				previous = {"provider": settings.provider or DEFAULT_PROVIDER, "model": settings.model or ""}
+				update_site_config(REPLAY_KEY, previous)
+			settings.provider, settings.model = SCRIPTED, ""
+		else:
+			previous = saved if isinstance(saved, dict) else {}
+			settings.provider = previous.get("provider") or DEFAULT_PROVIDER
+			settings.model = previous.get("model") or ""
+			update_site_config(REPLAY_KEY, "None")
+		settings.save()
+		frappe.db.commit()
+		if state == "on":
+			click.echo(
+				f"Replay is on for {site}. New conversations answer the demo prompts from the script; "
+				"a conversation already open keeps its model, so start a new one. Workers pick this up "
+				"within a minute. Each replayed question is logged to logs/foreman.log."
+			)
+		else:
+			click.echo(
+				f"Replay is off for {site}. New conversations use the {settings.provider} provider; "
+				"start a new one to leave replay."
+			)
+	finally:
+		frappe.destroy()
+
+
+commands = [foreman_seed, foreman_reset, foreman_replay]

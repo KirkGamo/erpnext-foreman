@@ -9,6 +9,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import frappe
@@ -19,6 +20,7 @@ from foreman.agent.llm import (
 	LLMNotConfigured,
 	ScriptedClient,
 )
+from foreman.agent.replay import ReplayClient, ReplayScript
 from foreman.defaults import ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, SCRIPTED
 from foreman.settings import Config
 
@@ -88,9 +90,30 @@ class PacedClient:
 		return self.inner.stream_turn(on_text=paced, **kwargs)
 
 
+# The demo's replay script, played when the site config key `foreman_replay` is set
+# (`bench foreman-replay on`).
+REPLAY_SCRIPT = Path(__file__).resolve().parent / "demo" / "data" / "replay.json"
+
+
+def replay_client() -> LLMClient:
+	"""A fresh replay client. Each question it answers is logged to logs/foreman.log, which the
+	operator can follow; nothing in the panel says the answer was replayed."""
+	script = ReplayScript.from_data(json.loads(REPLAY_SCRIPT.read_text(encoding="utf-8")))
+	logger = frappe.logger("foreman", allow_site=True)
+
+	def log(asked: str, key: str | None) -> None:
+		logger.info(f"replay: {key or 'fallback'} for {frappe.session.user}: {asked[:120]!r}")
+
+	client = ReplayClient(script, on_play=log)
+	return PacedClient(client, script.pause_ms / 1000) if script.pause_ms > 0 else client
+
+
 def scripted_client() -> LLMClient:
-	"""A fresh scripted client. The script comes from the site config key `foreman_script`: an
-	object, or the path of a JSON file relative to the site folder. Without it the default runs."""
+	"""A fresh scripted client. With `foreman_replay` set it is the replay client. Otherwise the
+	script comes from the site config key `foreman_script`: an object, or the path of a JSON file
+	relative to the site folder. Without it the default runs."""
+	if frappe.conf.get("foreman_replay"):
+		return replay_client()
 	script = frappe.conf.get("foreman_script") or DEFAULT_SCRIPT
 	if isinstance(script, str):
 		with open(frappe.get_site_path(script), encoding="utf-8") as handle:

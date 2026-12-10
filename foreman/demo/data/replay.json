@@ -1,0 +1,152 @@
+{
+	"pause_ms": 60,
+	"fallback": "I can't answer that one just now. Try asking how much 310UB40 we have and where, which projects are over budget or running late, who owes us money more than 30 days overdue, or whether we can build 20 PF-18 portal frames this week.",
+	"entries": [
+		{
+			"key": "stock-310UB40",
+			"prompts": [
+				"How much 310UB40 do we have and where?",
+				"Where is our 310UB40 and how much is there?",
+				"What stock of 310UB40 do we have?",
+				"Show me the 310UB40 stock"
+			],
+			"steps": [
+				{ "tool_calls": [{ "name": "get_stock_levels", "input": { "item": "310UB40" } }] },
+				{
+					"say": "We have {{totals.actual_qty}} m of {{item_name}} on hand, and {{totals.ordered_qty}} m more on order.\n\n{{table warehouses: warehouse=Warehouse, actual_qty=On hand (m), ordered_qty=On order (m), projected_qty=Projected (m)}}\n\nFrom the stock of {{item_code}} in every warehouse.",
+					"if_error": "I couldn't read the stock of 310UB40: you may not have access to stock in ERPNext. An administrator can grant it if you need it."
+				}
+			]
+		},
+		{
+			"key": "project-health",
+			"prompts": [
+				"Which projects are over budget or running late?",
+				"Which projects are late or over budget?",
+				"Are any projects over budget or behind schedule?",
+				"How are our projects tracking against budget and schedule?"
+			],
+			"steps": [
+				{ "tool_calls": [{ "name": "get_project_health", "input": {} }] },
+				{
+					"say": "{{summary}}\n\n{{table}}\n\n{{facts}}\n\nFrom the budgets, dates and tasks of open projects.",
+					"if_error": "You don't have access to projects in ERPNext, so I can't check their budgets or dates. An administrator can grant access if you need it."
+				}
+			]
+		},
+		{
+			"key": "overdue-receivables",
+			"prompts": [
+				"Who owes us money more than 30 days overdue? Draft reminders.",
+				"Who owes us money more than 30 days overdue?",
+				"Which customers are more than 30 days overdue? Draft reminders.",
+				"Which invoices are more than 30 days overdue?"
+			],
+			"steps": [
+				{ "tool_calls": [{ "name": "get_overdue_receivables", "input": { "more_than_days": 30 } }] },
+				{
+					"say": "{{fact 1}}\n\n{{table}}\n\n{{fact 2}} {{fact 3}}\n\nHere is a reminder you can send from your own email; I don't send email:\n\n> Kia ora,\n>\n> Our records show an invoice on your account is now more than 30 days past its due date. Could you let us know when we can expect payment, or get in touch if anything is holding it up?\n>\n> Ngā mihi,\n> Tasman Ridge Structures\n\nFrom unpaid sales invoices more than 30 days past their due date.",
+					"if_error": "You don't have access to sales invoices in ERPNext, so I can't say who owes us money or draft reminders. An administrator can grant access if you need it."
+				}
+			]
+		},
+		{
+			"key": "bom-shortage-PF-18",
+			"prompts": [
+				"Can we build 20 PF-18 portal frames this week? What are we short of?",
+				"Can we build 20 PF-18 frames this week?",
+				"What are we short of to build 20 PF-18 portal frames?",
+				"Do we have the materials for 20 PF-18 portal frames?"
+			],
+			"steps": [
+				{ "tool_calls": [{ "name": "check_bom_shortage", "input": { "item": "PF-18", "quantity": 20 } }] },
+				{
+					"say": "{{fact 1}} {{fact 2}}\n\n{{table}}\n\n{{fact 3}} {{fact 4}}\n\nFrom the default bill of materials for PF-18 against available stock.",
+					"if_error": "I couldn't check the materials for PF-18: you may not have access to bills of materials or stock in ERPNext. An administrator can grant it if you need it."
+				}
+			]
+		},
+		{
+			"key": "material-request-harbour",
+			"prompts": [
+				"Raise a material request for those shortages against the Harbour project.",
+				"Raise a material request for the shortages against the Harbour project",
+				"Request the short materials for the Harbour project",
+				"Make a material request for those shortages for Harbour Warehouse"
+			],
+			"steps": [
+				{
+					"tool_calls": [
+						{
+							"name": "propose_material_request",
+							"input": {
+								"purpose": "purchase",
+								"project": "Harbour Warehouse",
+								"lines": [
+									{ "item": "410UB54", "quantity": 71.6 },
+									{ "item": "360UB45", "quantity": 256.8 },
+									{ "item": "FAS-M20-60", "quantity": 174 }
+								]
+							}
+						}
+					]
+				},
+				{
+					"say": "{{fact 1}} It is waiting for your sign-off in the panel. {{warnings}}",
+					"if_error": "I couldn't prepare that material request. Check that you can raise material requests in ERPNext, then ask again."
+				}
+			]
+		},
+		{
+			"key": "purchase-order-M20",
+			"prompts": [
+				"Order 2,000 M20 bolts from our usual supplier at the last price.",
+				"Order 2000 M20 bolts from the usual supplier",
+				"Buy 2,000 M20 bolts from our usual supplier at the last price",
+				"Raise a purchase order for 2,000 M20 bolts at the last price"
+			],
+			"steps": [
+				{
+					"tool_calls": [
+						{
+							"name": "propose_purchase_order",
+							"input": { "lines": [{ "item": "M20 bolts", "quantity": 2000 }] }
+						}
+					]
+				},
+				{
+					"say": "{{fact 1}} It is waiting for your sign-off in the panel. {{warnings}}",
+					"if_error": "I couldn't prepare that purchase order. Check that you can raise purchase orders in ERPNext, then ask again."
+				}
+			]
+		},
+		{
+			"key": "quotation-coastal",
+			"prompts": [
+				"Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.",
+				"Quote Coastal Developments for 12 PF-18 portal frames plus delivery, valid for 30 days",
+				"Prepare a quotation for Coastal Developments: 12 PF-18 frames with delivery, valid 30 days",
+				"Price up 12 PF-18 frames plus delivery for Coastal Developments, valid 30 days"
+			],
+			"steps": [
+				{
+					"tool_calls": [
+						{
+							"name": "propose_quotation",
+							"input": {
+								"customer": "Coastal Developments",
+								"lines": [{ "item": "PF-18", "quantity": 12 }],
+								"delivery": true,
+								"valid_days": 30
+							}
+						}
+					]
+				},
+				{
+					"say": "{{fact 1}} It is waiting for your sign-off in the panel. {{warnings}}",
+					"if_error": "I couldn't prepare that quotation. Check that you can raise quotations in ERPNext, then ask again."
+				}
+			]
+		}
+	]
+}
