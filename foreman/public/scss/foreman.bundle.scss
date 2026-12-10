@@ -190,15 +190,16 @@ html.fm-resizing body {
 	}
 }
 
-// The drawer's resize handle: an invisible strip as wide as the smallest target (PLAN 8a),
-// centred on the drawer's inner edge. Half of it lies over the drawer's own gutter, so it covers
-// none of the drawer's content; the other half over the page's edge, left of any scroll bar, which
-// sits beside the fixed drawer. It is drawn as a line on the edge when hovered, dragged or focused.
+// The drawer's resize handle: an invisible strip as wide as the smallest target (PLAN 8a) on the
+// drawer's inner edge. A quarter of it (8px) lies inside the drawer, short of the starter prompts
+// and other rows that reach 8px into its gutter; the rest over the page's edge, left of any scroll
+// bar, which sits beside the fixed drawer. It is drawn as a line on the edge when hovered, dragged
+// or focused.
 .fm-resize {
 	position: absolute;
 	top: 0;
 	bottom: 0;
-	left: calc(var(--fm-target) / -2);
+	left: calc(var(--fm-target) * -0.75);
 	z-index: 1;
 	width: var(--fm-target);
 	cursor: col-resize;
@@ -210,7 +211,7 @@ html.fm-resizing body {
 	position: absolute;
 	top: 0;
 	bottom: 0;
-	left: calc(50% - 1px);
+	left: calc(75% - 1px);
 	width: 3px;
 	border-radius: var(--radius-full);
 	background: transparent;
@@ -236,7 +237,7 @@ html.fm-resizing body {
 	content: "";
 	position: absolute;
 	top: 50%;
-	left: calc(50% - 5px);
+	left: calc(75% - 5px);
 	width: 11px;
 	height: 32px;
 	margin-top: -16px;
