@@ -25,7 +25,17 @@ An exchange as the project manager. The table and figures are what the shortage 
 
 ## Screenshots
 
-Screenshots of the panel on the seeded site are to be added.
+Taken on the seeded site in replay mode, at 1440 x 900.
+
+![The Tasman Ridge home workspace as the managing director: seven number cards, an Ask Foreman block and charts, with the Foreman panel open on the right showing three starter questions](docs/images/home-panel.png)
+
+![The project manager on the Harbour Warehouse project asks whether 20 PF-18 portal frames can be built. Foreman's answer says 3 of 14 components are short, with a table of need, available and short for two beams and the M20 bolts, and an expanded trace naming the record type, filters and row count](docs/images/answer-trace.png)
+
+![The purchasing officer's purchase order proposal in the wide panel: Pacific Fasteners Ltd, 2,000 M20 x 60 bolts at $3.12, subtotal $6,240.00, GST $936.00, total $7,176.00, the list of assumptions, a reorder-level note and the sign-off buttons](docs/images/docket.png)
+
+![The Foreman Action list as the managing director: a signed-off purchase order marked Executed and two proposals still pending, each with the user it was proposed to](docs/images/audit-log.png)
+
+More: [the receipt beside the draft purchase order](docs/images/receipt-draft.png), [the supervisor refused on overdue invoices](docs/images/permission-refused.png), and [the panel in the dark theme](docs/images/dark-theme.png).
 
 ## Quick start
 
@@ -105,18 +115,18 @@ The agent core is plain Python that the unit tests drive without Frappe. Tools r
 | M3 Chat panel             | Done        |
 | M4 Confirmed writes       | Done        |
 | M5 Domain tools           | Done        |
-| M6 Hardening              | In progress |
+| M6 Hardening              | Done        |
 | M7 Documentation and demo | In progress |
 
-Done in M6 so far: PDFs download with the letter head (#27), and the demo path is hardened: loose item names such as "M20 bolts" resolve to one item, material requests go to the work order's warehouses in whole stock lengths, the home workspace is filtered by role, the demo can be replayed without a model, and a rehearsal script runs the eight prompts (#33).
+M6 delivered: PDFs download with the letter head (#27); the demo path is hardened: loose item names such as "M20 bolts" resolve to one item, material requests go to the work order's warehouses in whole stock lengths, the home workspace is filtered by role, the demo can be replayed without a model, and a rehearsal script runs the eight prompts (#33); and switching replay on or off applies to the very next message (#39). The one M6 issue left open, a full-page view and a resizable drawer (#29), is optional.
 
 Limits worth knowing before a demo:
 
 - **Free-tier model.** Foreman runs on `gemini-3.5-flash-lite` on Google's free tier: 15 requests a minute and 500 a day. A demo question takes about two requests. Anthropic's Claude is wired in as a settings switch but has not been run live in this project.
 - **Small-model behaviour.** The demo questions are answered by purpose-built tools that do the arithmetic in code. Questions outside them fall back to generic record queries, where a small model is less reliable.
 - **Data on the free tier.** On Gemini's unpaid tier Google may use prompts and responses to improve its products. The demo data is fictional for that reason; a real deployment would use a paid tier or another provider under a data processing agreement.
-- **Replay mode.** `bench --site foreman.localhost foreman-replay on` answers the eight demo prompts without a model. The tools still run as the signed-in user, with every permission check and the same sign-off; only the words are scripted, and they quote the tool results. Other questions get a short fallback answer. Start a new conversation after switching it on or off.
-- **Open work** ([issues](https://github.com/KirkGamo/erpnext-foreman/issues)): switching replay on or off ends an open conversation only at its next message, so start a new conversation after switching; making the switch apply at once is in progress (#39). There is no full-page view with the conversation list, and the drawer cannot be resized (#29).
+- **Replay mode.** `bench --site foreman.localhost foreman-replay on` answers the eight demo prompts without a model. The tools still run as the signed-in user, with every permission check and the same sign-off; only the words are scripted, and they quote the tool results. Other questions get a short answer suggesting those of the user's own starter questions that replay can answer. The switch applies to the very next message; a conversation that was open when it changed ends at that message, so start a new conversation after switching it on or off.
+- **Open work** ([issues](https://github.com/KirkGamo/erpnext-foreman/issues)): there is no full-page view with the conversation list, and the drawer cannot be resized (#29).
 - **Behaviour to expect:** no tool updates or submits documents; demo dates are counted from the day of the seed, so "overdue" and "late" figures grow by a day each day after it; a conversation holds at most 40 answers and is never summarised, so a long one has to be restarted.
 - **Not built:** steel traceability by heat number, loaders for D365 data-entity exports, cost tracking in currency (tokens are recorded), and anything a production deployment needs (TLS, SSO, backups, monitoring). See [docs/architecture.md](docs/architecture.md#deployment-and-what-production-would-need).
 
