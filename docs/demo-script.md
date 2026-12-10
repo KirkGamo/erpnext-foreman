@@ -9,19 +9,19 @@ Figures below are what the tools returned on the site seeded on 10 December 2026
 | The problem                           | 1 min   |                     |
 | The site                              | 2 min   | Andrew              |
 | Foreman reads: prompts 1 to 4         | 3 min   | Sione, Andrew, Kiri |
-| Foreman writes: prompts 5 to 7        | 2.5 min | Kiri, Priya         |
+| Foreman writes: prompts 5, 6, 10, 7   | 3 min   | Kiri, Priya         |
 | Control: prompt 8 and the audit trail | 1 min   | Sione, Andrew       |
 | Optional: prompt 9, a recalled heat   | 1 min   | Sione               |
 | Closing                               | 0.5 min |                     |
 
-Prompts 1 and 7 are marked **cut if late**: skip them and the rest still tells the story. Prompt 9 is optional: ask it when the audience cares about traceability, after prompt 8 or in place of prompt 1.
+Prompts 1 and 7 are marked **cut if late**: skip them and the rest still tells the story. Prompt 9 is optional: ask it when the audience cares about traceability, after prompt 8 or in place of prompt 1. Prompt 10, a correction to prompt 6's order, follows prompt 6 in the same conversation.
 
 ## Before you start
 
 **The day before**
 
 - Rebuild from a clean clone if the code changed: `docker compose -f docker/compose.yaml up -d --build`.
-- Rehearse the prompts with the rehearsal script, which asks the eight and the optional ninth over HTTP as the right users, signs off each proposal, discards the draft and writes a transcript with a pass or fail per prompt. With replay off it uses about 18 model requests, two per prompt; run it once live and once with replay on and `--mode replay` (see [docker/README.md](../docker/README.md#rehearsing-the-demo)):
+- Rehearse the prompts with the rehearsal script, which asks the eight, the optional ninth and the tenth over HTTP as the right users, signs off each proposal, discards the draft (prompt 6's after prompt 10 has changed it) and writes a transcript with a pass or fail per prompt. With replay off it uses about 20 model requests, two per prompt; run it once live and once with replay on and `--mode replay` (see [docker/README.md](../docker/README.md#rehearsing-the-demo)):
 
     ```powershell
     Get-Content tests/live/rehearse.py | docker compose -f docker/compose.yaml exec -T backend env/bin/python - --out /tmp/rehearsal.md --mode live
@@ -41,7 +41,7 @@ Prompts 1 and 7 are marked **cut if late**: skip them and the rest still tells t
     - Priya Sharma, purchasing officer: `priya.sharma@tasmanridge.example.com`
     - Sione Tupou, shop floor supervisor: `sione.tupou@tasmanridge.example.com`
 5. Set browser zoom so the panel and the page both read on the projector. Andrew, Priya and Sione start on the Tasman Ridge workspace. Kiri starts on the Harbour Warehouse project (`/desk/project/PROJ-0003`), because prompts 4 and 5 are asked there, one after the other.
-6. Check the model allowance: the free Gemini tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`, shown on the usage page of the Google AI Studio project. The demo uses two requests per prompt, about 18 for the nine, plus any questions from the audience. Send one warm-up question in Sione's window ("How much 310UB40 do we have and where?"), then start a new conversation.
+6. Check the model allowance: the free Gemini tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`, shown on the usage page of the Google AI Studio project. The demo uses two requests per prompt, about 20 for the ten, plus any questions from the audience. Send one warm-up question in Sione's window ("How much 310UB40 do we have and where?"), then start a new conversation.
 7. Have ready: the replay command, the backup video, the repository open on its pull requests, and [architecture.md](architecture.md).
 
 ## The problem (1 minute)
@@ -142,7 +142,20 @@ Say:
 - The supplier, the rate and the GST were worked out in code and priced by ERPNext. The model never quotes a total.
 - At sign-off the server rebuilds the order from today's data. If the price had changed since the docket was shown, it refuses and says what moved.
 - Sign off and open the draft. Use **Print**, then **Download PDF**: the purchase order comes out with the Tasman Ridge letter head, rendered on the server by headless Chrome in about two seconds (the first after a restart takes longer). Drafts can be printed on this site.
-- Back in the panel, press Discard draft on the receipt: it is deleted, because it is still the same untouched draft and Priya may delete it.
+- Leave the draft for prompt 10.
+
+### 10. Make that 2,500 bolts (Priya, same conversation)
+
+Type, after signing off prompt 6: **Make that 2,500 bolts.**
+
+What appears: a "Change to purchase order" docket for draft PUR-ORD-2026-00041. The bolt line is marked Changed, 2,500 ea with "was 2,000 ea" beneath, amount $7,800.00, was $6,240.00. Totals show Before and After: subtotal $6,240.00 to $7,800.00, GST $936.00 to $1,170.00, total $7,176.00 to $8,970.00. Under "Assumed": the draft signed off last in this conversation. The button says **Update draft purchase order**; after sign-off the receipt says "Draft purchase order updated" and the order is still a draft.
+
+Say:
+
+- The assistant took the correction instead of raising a second order, and the change waits for a sign-off like the order did. It can never get more authority than the person signing it off: it changes only drafts it prepared, only quantities, rates, lines and dates, and only for someone ERPNext lets edit the order. Asked to change the supplier or the tax, it says to do that in ERPNext.
+- If someone edits the draft in ERPNext between the docket and the sign-off, the sign-off is refused and nothing changes; ask again for a fresh docket.
+- Open the draft: the timeline shows the change, made by Priya. Nothing was submitted.
+- Back in the panel, press Discard draft on the first receipt: it is deleted, because it is still Foreman's draft, changed only by Priya's own sign-off, and Priya may delete it. The change's receipt has no Discard draft.
 
 ### 7. Quotation (Kiri, same conversation or a new one) — cut if late
 
@@ -212,7 +225,7 @@ The fallbacks, in order: replay mode, then the second Gemini model, then the bac
 | A wrong or odd answer                                                                                                                                        | Open the trace. The trace shows which records the figures came from, so a wrong sentence can be checked                                                                                                                                                     |
 | The stack is down                                                                                                                                            | Play the backup video and walk through the code and pull requests                                                                                                                                                                                           |
 
-**Replay mode.** Run `docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay on`, check it with `foreman-replay status`, then start a new conversation in each window. The switch applies to the very next message, with nothing to wait for; a conversation that was open ends at that message. Replay answers the nine prompts from a committed script without any model call. The tools still run as the signed-in user, so figures, permission refusals and dockets are real and sign-off works the same way; only the words are scripted. Questions off the script get a short answer suggesting those of the user's own starter questions that replay can answer. Nothing in the panel says an answer was replayed, so say it out loud. `foreman-replay off` goes back to the model at the next message; start new conversations again after it.
+**Replay mode.** Run `docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay on`, check it with `foreman-replay status`, then start a new conversation in each window. The switch applies to the very next message, with nothing to wait for; a conversation that was open ends at that message. Replay answers the ten prompts from a committed script without any model call. The tools still run as the signed-in user, so figures, permission refusals and dockets are real and sign-off works the same way; only the words are scripted. Questions off the script get a short answer suggesting those of the user's own starter questions that replay can answer. Nothing in the panel says an answer was replayed, so say it out loud. `foreman-replay off` goes back to the model at the next message; start new conversations again after it.
 
 Fallback line: "The model is a free tier with a daily cap. The permissions, the docket and the audit trail are on the site and in the code, so let me show those."
 
