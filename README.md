@@ -107,18 +107,20 @@ The agent core is plain Python that the unit tests drive without Frappe. Tools r
 
 ## Status and limits
 
-| Milestone                 | State       |
-| ------------------------- | ----------- |
-| M0 Foundation             | Done        |
-| M1 Demo data              | Done        |
-| M2 Agent core             | Done        |
-| M3 Chat panel             | Done        |
-| M4 Confirmed writes       | Done        |
-| M5 Domain tools           | Done        |
-| M6 Hardening              | Done        |
-| M7 Documentation and demo | In progress |
+| Milestone                 | State |
+| ------------------------- | ----- |
+| M0 Foundation             | Done  |
+| M1 Demo data              | Done  |
+| M2 Agent core             | Done  |
+| M3 Chat panel             | Done  |
+| M4 Confirmed writes       | Done  |
+| M5 Domain tools           | Done  |
+| M6 Hardening              | Done  |
+| M7 Documentation and demo | Done  |
 
 M6 delivered: PDFs download with the letter head (#27); the demo path is hardened: loose item names such as "M20 bolts" resolve to one item, material requests go to the work order's warehouses in whole stock lengths, the home workspace is filtered by role, the demo can be replayed without a model, and a rehearsal script runs the eight prompts (#33); and switching replay on or off applies to the very next message (#39). The one M6 issue left open, a full-page view and a resizable drawer (#29), is optional.
+
+M7 delivered: the architecture, D365 mapping, fit-gap and demo script documents and the decision records (#36), the screenshots above (#44), and two fixes found while rehearsing: reminders are written one per customer from the invoice records, and the home workspace carries the company's own mark (#45). The current release is [v0.1.1](https://github.com/KirkGamo/erpnext-foreman/releases/tag/v0.1.1).
 
 Limits worth knowing before a demo:
 
