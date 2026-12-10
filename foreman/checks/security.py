@@ -17,12 +17,13 @@ import frappe
 import frappe.client
 
 from foreman import api
-from foreman.access import store_writes
+from foreman.access import FOREMAN_USER_ROLE, store_writes
 from foreman.agent import actions
 from foreman.agent.tooling import ToolContext, ToolResult
 from foreman.codec import dumps, loads
 from foreman.context import user_context
 from foreman.demo import cards
+from foreman.demo.data.heats import RECALLED_HEAT
 from foreman.settings import load_config
 from foreman.store import ACTION, SESSION, TURN
 from foreman.times import to_db, utcnow
@@ -54,7 +55,17 @@ DOMAIN_CASES: tuple[tuple[str, dict[str, Any], dict[str, str]], ...] = (
 		{"item": "FAS-M20-60"},
 		{SUPERVISOR: "Item Price", PURCHASING: "full", PROJECT_MANAGER: "Item Price"},
 	),
+	(
+		"trace_heat",
+		{"heat": RECALLED_HEAT},
+		{SUPERVISOR: "Project", PURCHASING: "Project", PROJECT_MANAGER: "full"},
+	),
 )
+# What a tool would show from a record type it withholds: absent when that type is left out, and
+# present for a user who reads everything, so the check is known to look in the right place.
+WITHHELD_WORDS = {("trace_heat", "Project"): ("Harbour Warehouse", "Te Rapa Cold Store")}
+# A user made for one check and rolled back with everything else.
+NO_BATCH_USER = "heat.check@tasmanridge.example.com"
 LOG_DOCTYPES = (SESSION, TURN, "Foreman Tool Log", "Foreman Action")
 MESSAGE = "Foreman Chat Message"
 SETTINGS = "Foreman Settings"
@@ -106,10 +117,16 @@ def permitted(user: str, name: str, tool_input: dict[str, Any], expected: str) -
 	result = _tool(user, name, tool_input)
 	expect(not result.is_error, f"{name} was refused: {_message(result)}")
 	left_out = str((result.content or {}).get("left_out", ""))
+	shown = _shown(result)
 	if expected == "full":
 		expect(not left_out, f"{name} left out {left_out}")
+		for (tool, _doctype), words in WITHHELD_WORDS.items():
+			for word in words if tool == name else ():
+				expect(word in shown, f"{name} does not show {word!r} to a user who may read it")
 		return result.summary
 	expect(f"({expected}:" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
+	for word in WITHHELD_WORDS.get((name, expected), ()):
+		expect(word not in shown, f"{name} shows {word!r} though {expected} was left out")
 	return f"{result.summary}; left out {expected}"
 
 
@@ -136,6 +153,33 @@ def price_list_hidden() -> str:
 	expect("price list now" not in hidden, f"the supervisor saw price list rates: {hidden}")
 	expect("Item Price" not in hidden, "the supervisor's result names Item Price outside left_out")
 	return "price list rates for the purchasing officer only"
+
+
+def heat_needs_batch_read() -> str:
+	"""A shop floor user without Stock User may not read Batch, as ERPNext ships it, so trace_heat
+	refuses rather than answer from the stock entries they can read."""
+	frappe.set_user("Administrator")
+	frappe.get_doc(
+		{
+			"doctype": "User",
+			"email": NO_BATCH_USER,
+			"first_name": "Heat",
+			"last_name": "Check",
+			"send_welcome_email": 0,
+			"roles": [{"role": "Manufacturing User"}, {"role": FOREMAN_USER_ROLE}],
+		}
+	).insert(ignore_permissions=True)
+	expect(not frappe.has_permission("Batch", "read", user=NO_BATCH_USER), "the user can read Batch")
+	expect(frappe.has_permission("Stock Entry", "read", user=NO_BATCH_USER), "the check proves nothing")
+	return refused(NO_BATCH_USER, "trace_heat", {"heat": RECALLED_HEAT}, "permission")
+
+
+def supervisor_traces_but_reads_no_invoice() -> str:
+	"""Reading Batch, given to Stock User for heat tracing, opens nothing about money."""
+	traced = permitted(SUPERVISOR, "trace_heat", {"heat": RECALLED_HEAT}, "Project")
+	expect(RECALLED_HEAT in traced, f"traced something else: {traced}")
+	refused(SUPERVISOR, "get_overdue_receivables", {"more_than_days": 30}, "permission")
+	return refused(SUPERVISOR, "list_records", {"doctype": "Sales Invoice"}, "permission")
 
 
 def project_permission_limits() -> str:
@@ -685,6 +729,11 @@ def checks() -> list[tuple[str, Callable[[], str]]]:
 			)
 	items += [
 		("supervisor: price history shows no price list rates", price_list_hidden),
+		("user without Batch read: trace_heat refused", heat_needs_batch_read),
+		(
+			"supervisor: traces a heat and is still refused Sales Invoice",
+			supervisor_traces_but_reads_no_invoice,
+		),
 		("project manager limited to one project sees no other", project_permission_limits),
 		("narrowed allowlist: no purchase or work orders in stock answers", narrowed_allowlist),
 	]

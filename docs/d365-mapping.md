@@ -46,6 +46,7 @@ Fit notes: **Same** means the concept carries over with little change in how peo
 | Sites and warehouses                                                                                              | Warehouse tree; group warehouses act as sites                                                                                 | Same                                                                                                                                                                                                |
 | Storage dimensions: location, inventory status, licence plate                                                     | Warehouse as the lowest level; Inventory Dimension adds a custom stock dimension (for example a rack or bay)                  | Different: no licence plates and no inventory status out of the box                                                                                                                                 |
 | Tracking dimensions: batch and serial numbers                                                                     | Batch and Serial No, recorded through Serial and Batch Bundle                                                                 | Same                                                                                                                                                                                                |
+| Batch attributes and Item tracing (forward and backward)                                                          | Custom fields on Batch; no standard trace form, so a script report, or Foreman's trace_heat, reads the batch bundles          | Different: attributes are fields, not a typed list per item; the demo stores the mill, certificate and grade this way                                                                               |
 | Product dimensions: configuration, size, colour, style                                                            | Item variants built from Item Attribute values                                                                                | Different: variants are separate item codes, not dimensions on one item                                                                                                                             |
 | Warehouse management (work, waves, location directives, mobile device)                                            | Pick List, Putaway Rule, Stock Reservation Entry                                                                              | Gap for advanced warehousing: no work or wave processing, no mobile warehouse app in standard ERPNext                                                                                               |
 | Item model groups and costing: FIFO, LIFO, weighted average, weighted average date, moving average, standard cost | Valuation method per item or as the stock default: FIFO, Moving Average, LIFO or Standard Cost                                | Different: no periodic weighted average or weighted average date, and no inventory close; ERPNext values perpetually and reposts later entries when something is back-dated (Repost Item Valuation) |
@@ -123,8 +124,9 @@ The demo scenarios touch most of the areas above:
 - **Can we build 20 portal frames** (prompt 4) explodes a bill of materials against stock in the warehouses a work order would draw from, net of reservations, the question D365 answers with master planning or a production order's material availability.
 - **Material request, purchase order and quotation** (prompts 5 to 7) are requisition, purchase order and sales quotation in D365 terms, priced from supplier and selling price lists rather than trade agreements, with GST from a tax template.
 - **The supervisor refused** (prompt 8) shows ERPNext's role permissions doing the job of D365 duties and privileges.
+- **A recalled heat** (prompt 9, optional) is D365's batch tracing: the beams are batch-tracked, one batch per heat, with the mill, certificate and grade as custom fields where D365 would use batch attributes. Foreman traces the heat from its purchase receipt to the work orders, projects and deliveries it went into, and to the stock still in the yard.
 
-What the demo does not show, and a fabricator would ask about: steel traceability by heat number and mill certificate (possible with batches, not set up in the demo), remnants and offcuts, progress claims with retentions, and payroll. [fit-gap.md](fit-gap.md) takes each in turn.
+What the demo does not show, and a fabricator would ask about: remnants and offcuts, progress claims with retentions, and payroll. [fit-gap.md](fit-gap.md) takes each in turn.
 
 ## Loading D365 exports
 
@@ -205,7 +207,7 @@ Six sample products belong to the HEAT tracking group, which the mapping file tu
   Row 2 (460UB67): tracks batches, but Activate Serial / Batch No for Item is off in Stock Settings; turn it on, or map its tracking dimension group to none
 ```
 
-and the product file reports 10 to create and 9 rejected. With the setting on, those five rows are created with Has Batch No set instead: 15 to create and 4 rejected.
+and the product file reports 10 to create and 9 rejected. With the setting on, those five rows are created with Has Batch No set instead: 15 to create and 4 rejected. The demo site has the setting on, because the seed tracks the portal frame beams by heat, so its dry run of the sample shows 15 to create and 4 rejected; 10 and 9 is what a site with batch tracking off sees.
 
 ### How rows are matched
 

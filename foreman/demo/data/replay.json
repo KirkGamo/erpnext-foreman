@@ -210,6 +210,33 @@
 					"if_error": "I couldn't prepare that quotation. Check that you can raise quotations in ERPNext, then ask again."
 				}
 			]
+		},
+		{
+			"name": "trace-heat-recall",
+			"prompts": [
+				"The mill has recalled heat HR24117. Where did that steel go?",
+				"Heat HR24117 has been recalled by the mill. Where did it go?",
+				"Where did heat HR24117 go?",
+				"Trace heat HR24117",
+				"Which jobs used heat HR24117?"
+			],
+			"require": [["heat"], ["recall", "recalled", "where", "went", "go", "trace", "used"]],
+			"steps": [
+				{
+					"tool_calls": [
+						{
+							"name": "trace_heat",
+							"input": {
+								"heat": "HR24117"
+							}
+						}
+					]
+				},
+				{
+					"say": "{{summary}}\n\n{{facts}}\n\n{{table}}\n\n{{left_out}}\n\nFrom the heat's batch and every stock movement that carried it. Finished frames are not tracked by heat, so the deliveries are those of each work order's sales order after it was finished.",
+					"if_error": "I couldn't trace heat HR24117. Either no batch in ERPNext has that number, or you may not have access to batches or stock entries. Check the number on the mill certificate, or ask an administrator for access if you need it."
+				}
+			]
 		}
 	]
 }

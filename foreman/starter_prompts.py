@@ -87,7 +87,13 @@ def _work_order() -> list[str]:
 	]
 
 
+# A Batch of a section is one heat of steel (foreman.demo.data.heats).
+def _batch() -> list[str]:
+	return [_("Where did this heat go?"), _("Which mill certificate covers this heat?")]
+
+
 _BY_PAGE: dict[str, Callable[[], list[str]]] = {
+	"Batch": _batch,
 	"Item": _item,
 	"Project": _project,
 	"Sales Invoice": _sales_invoice,

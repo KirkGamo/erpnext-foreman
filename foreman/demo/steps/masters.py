@@ -4,6 +4,7 @@ import frappe
 
 from foreman.demo.context import SeedContext
 from foreman.demo.data import company as company_data
+from foreman.demo.data import heats as heat_data
 from foreman.demo.data import items as item_data
 from foreman.demo.data import parties as party_data
 from foreman.demo.data import stock as stock_data
@@ -184,6 +185,9 @@ def create_items(ctx: SeedContext, tally: Tally) -> None:
 				"stock_uom": item.uom,
 				"description": item.description,
 				"is_stock_item": int(item.is_stock_item),
+				# One batch per heat, named by the seed; ERPNext must not invent batch IDs.
+				"has_batch_no": int(item.code in heat_data.TRACKED),
+				"create_new_batch": 0,
 				"include_item_in_manufacturing": int(item.is_stock_item),
 				"is_purchase_item": int(item.is_purchase_item),
 				"is_sales_item": int(item.is_sales_item),

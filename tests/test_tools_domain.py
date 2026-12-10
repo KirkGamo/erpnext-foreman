@@ -666,4 +666,5 @@ def test_domain_descriptions_claim_the_demo_questions() -> None:
 	assert "arriving" in descriptions["get_purchase_orders_due"]
 	assert "reorder" in descriptions["get_reorder_status"]
 	assert "price rises" in descriptions["get_purchase_price_history"]
+	assert "recalls" in descriptions["trace_heat"] and "where did this steel go" in descriptions["trace_heat"]
 	assert "no other tool" in descriptions["list_records"]

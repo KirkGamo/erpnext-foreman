@@ -55,6 +55,8 @@ DEFAULT_DOCTYPES: Final = (
 	"Task",
 	"Stock Entry",
 	"Stock Ledger Entry",
+	"Batch",
+	"Serial and Batch Bundle",
 	"Company",
 	"Cost Center",
 )

@@ -151,6 +151,27 @@ class PurchasePriceHistoryInput(_Input):
 	orders: int = Field(default=5, ge=2, le=20, description="How many recent orders to show. Default 5.")
 
 
+class TraceHeatInput(_Input):
+	heat: str | None = Field(
+		default=None,
+		max_length=140,
+		description="A heat number (the batch ID on the mill certificate), such as HR24117, to trace forward.",
+	)
+	work_order: str | None = Field(
+		default=None, max_length=140, description="A work order ID, to list the heats it used."
+	)
+	project: str | None = Field(
+		default=None,
+		max_length=140,
+		description="A project ID or name, to list the heats its work orders used.",
+	)
+	item: str | None = Field(
+		default=None,
+		max_length=140,
+		description="An item code: for a steel section, its heats in stock; for a made item, the heats used.",
+	)
+
+
 DATE = "A date as YYYY-MM-DD."
 
 
@@ -329,6 +350,17 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		),
 		input_model=PurchasePriceHistoryInput,
 		activity=N_("Checking purchase prices for {item}"),
+	),
+	ToolDef(
+		name="trace_heat",
+		description=(
+			"Trace steel by heat number (an ERPNext batch): from a heat, its certificate, source, stock "
+			"and the work orders, projects and deliveries that used it; from a work order, project or "
+			"item, the heats that went in. Use it for recalls and 'where did this steel go'. Give one input. "
+			"Say in one sentence what the result's left_out or not_counted says was not shown."
+		),
+		input_model=TraceHeatInput,
+		activity=N_("Tracing steel by heat number"),
 	),
 	ToolDef(
 		name="search_records",

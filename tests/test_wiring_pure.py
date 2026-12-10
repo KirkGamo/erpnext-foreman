@@ -104,7 +104,7 @@ def test_a_user_with_no_known_role_still_gets_prompts() -> None:
 	assert len(role_prompts(["Foreman User"])) == 3
 
 
-@pytest.mark.parametrize("doctype", ["Item", "Project", "Sales Invoice", "Work Order"])
+@pytest.mark.parametrize("doctype", ["Batch", "Item", "Project", "Sales Invoice", "Work Order"])
 def test_form_pages_get_two_prompts_about_the_record(doctype: str) -> None:
 	assert len(page_prompts(doctype, "form")) == 2
 
@@ -206,7 +206,7 @@ def test_blank_model_means_the_provider_default() -> None:
 
 
 def test_default_allowlists_are_unique_and_never_hold_mail() -> None:
-	assert len(set(DEFAULT_DOCTYPES)) == len(DEFAULT_DOCTYPES) == 25
+	assert len(set(DEFAULT_DOCTYPES)) == len(DEFAULT_DOCTYPES) == 27
 	assert not NEVER_ALLOWED & set(DEFAULT_DOCTYPES)
 	assert "BOM Stock Analysis" in DEFAULT_REPORTS
 	assert "BOM Stock Report" not in DEFAULT_REPORTS

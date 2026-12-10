@@ -11,12 +11,16 @@ from frappe.utils import flt, getdate
 
 from foreman.demo import plan as P
 from foreman.demo.context import SeedContext
+from foreman.demo.data import heats as heat_data
 from foreman.demo.data import history as history_data
 from foreman.demo.data import projects as project_data
 from foreman.demo.data import stock as stock_data
 from foreman.demo.runner import Tally
+from foreman.demo.steps.heats import heat_plan
 from foreman.demo.steps.masters import BUYING_PRICE_LIST
 from foreman.demo.steps.projects import project_name
+from foreman.tools import heats as heat_tool
+from foreman.tools import tracing
 
 TAXED_DOCTYPES = ("Quotation", "Sales Order", "Sales Invoice", "Purchase Order", "Purchase Invoice")
 
@@ -36,6 +40,8 @@ def check_story(ctx: SeedContext, tally: Tally) -> None:
 		check_orders_due,
 		check_bank,
 		check_310ub40,
+		check_heats,
+		check_recalled_heat,
 		check_taxes,
 		check_letter_head,
 		check_prompt_drafts,
@@ -235,6 +241,124 @@ def check_310ub40(ctx: SeedContext) -> list[str]:
 	if len(held) < 2:
 		return [f"310UB40 is held in {held}, not two warehouses"]
 	return []
+
+
+def heat_movements() -> tuple[list[tracing.Movement], dict[str, tracing.EntryInfo]]:
+	"""Every movement of a tracked section, read the way trace_heat reads them, and the stock entries
+	among them, so this step checks the tool's arithmetic against ERPNext's own records."""
+	rows = frappe.get_all(
+		"Serial and Batch Bundle",
+		filters=[
+			["docstatus", "=", 1],
+			["is_cancelled", "=", 0],
+			["item_code", "in", list(heat_data.TRACKED)],
+		],
+		fields=heat_tool.BUNDLE_FIELDS,
+		limit=0,
+	)
+	seen = set()
+	moves = []
+	for row in rows:
+		if row.get("batch_no") and (row["name"], row.get("entry")) not in seen:
+			seen.add((row["name"], row.get("entry")))
+			moves.append(tracing.movement(row))
+	names = sorted({move.voucher_no for move in moves if move.voucher_type == "Stock Entry"})
+	entries = frappe.get_all("Stock Entry", filters={"name": ["in", names]}, fields=heat_tool.ENTRY_FIELDS)
+	return moves, {row["name"]: heat_tool.entry_info(row) for row in entries}
+
+
+def check_heats(ctx: SeedContext) -> list[str]:
+	"""Every heat is a Batch with its certificate, every movement of a tracked section carries one, and
+	the heats in each warehouse add up to the stock ERPNext holds there."""
+	problems = []
+	plan = heat_plan(ctx)
+	for heat in plan.heats.values():
+		batch = frappe.db.get_value(
+			"Batch", heat.heat, ["item", "supplier", "mill", "mill_certificate", "steel_grade"], as_dict=True
+		)
+		if not batch:
+			problems.append(f"heat {heat.heat} has no Batch")
+		elif (batch.item, batch.mill, batch.mill_certificate, batch.steel_grade) != (
+			heat.item,
+			heat.mill,
+			heat.certificate,
+			heat.grade,
+		):
+			problems.append(f"Batch {heat.heat} does not carry its item, mill, certificate and grade")
+	untraced = frappe.db.count(
+		"Stock Ledger Entry",
+		{
+			"item_code": ["in", list(heat_data.TRACKED)],
+			"is_cancelled": 0,
+			"serial_and_batch_bundle": ["is", "not set"],
+		},
+	)
+	if untraced:
+		problems.append(f"{untraced} stock ledger entries of tracked sections carry no heat")
+	moves, _entries = heat_movements()
+	stock = tracing.on_hand_by_heat(moves)
+	for heat in plan.heats:
+		expected = {ctx.named(place): qty for place, qty in plan.on_hand(heat).items()}
+		found = {place: round(qty, 3) for place, qty in stock.get(heat, {}).items()}
+		if found != expected:
+			problems.append(f"heat {heat} holds {found}, not {expected}")
+	for item in heat_data.TRACKED:
+		for row in frappe.get_all(
+			"Bin", filters={"item_code": item, "actual_qty": ["!=", 0]}, fields=["warehouse", "actual_qty"]
+		):
+			held = sum(
+				places.get(row.warehouse, 0.0)
+				for heat, places in stock.items()
+				if heat in plan.heats and plan.heats[heat].item == item
+			)
+			if abs(held - flt(row.actual_qty)) > 1e-3:
+				problems.append(
+					f"{item} in {row.warehouse}: the heats hold {held:g}, the Bin {row.actual_qty:g}"
+				)
+	return problems
+
+
+def check_recalled_heat(ctx: SeedContext) -> list[str]:
+	"""The heat demo prompt 9 asks about: 240 m from one purchase receipt, 8 m into a Te Rapa work order,
+	112.8 m into the Harbour work order whose frames were delivered, 119.2 m still in the yard."""
+	heat = heat_data.RECALLED_HEAT
+	moves, entries = heat_movements()
+	result = tracing.trace([move for move in moves if move.heat == heat], entries)
+	problems = []
+	reference = (
+		frappe.db.get_value("Batch", heat, ["reference_doctype", "reference_name"], as_dict=True) or {}
+	)
+	received = [
+		(arrival.voucher_type, arrival.voucher_no, round(arrival.qty, 3)) for arrival in result.received
+	]
+	if received != [("Purchase Receipt", reference.get("reference_name"), 240)]:
+		problems.append(f"{heat} came in on {received}, not 240 m on its Batch's purchase receipt")
+	if {place: round(qty, 3) for place, qty in result.on_hand.items()} != {
+		ctx.named("Raw Steel Yard"): 119.2
+	}:
+		problems.append(f"{heat} is held in {result.on_hand}, not 119.2 m in the Raw Steel Yard")
+	used = {use.project: round(use.qty, 3) for use in result.used}
+	expected = {project_name(project_data.HARBOUR): 112.8, project_name(project_data.TE_RAPA): 8}
+	if used != expected:
+		problems.append(f"{heat} went into {used}, not {expected}")
+	harbour = [use for use in result.used if use.project == project_name(project_data.HARBOUR)]
+	for use in harbour:
+		order = frappe.db.get_value(
+			"Work Order", use.work_order, ["sales_order", "produced_qty"], as_dict=True
+		)
+		delivered = frappe.get_all(
+			"Delivery Note",
+			filters=[
+				["docstatus", "=", 1],
+				["Delivery Note Item", "against_sales_order", "=", order.sales_order],
+			],
+			pluck="name",
+		)
+		if not order.produced_qty or not delivered:
+			problems.append(
+				f"the Harbour frames made from {heat} on {use.work_order} were not made and delivered"
+			)
+	return problems
 
 
 def check_taxes(ctx: SeedContext) -> list[str]:

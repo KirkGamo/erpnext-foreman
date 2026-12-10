@@ -25,8 +25,10 @@ from foreman.demo import plan as P
 from foreman.demo.context import SeedContext
 from foreman.demo.data import company as company_data
 from foreman.demo.data import items as item_data
+from foreman.demo.heats import HeatPlan, plan_heats
 from foreman.demo.records import require
 from foreman.demo.runner import Tally
+from foreman.demo.steps import heats as heat_steps
 from foreman.demo.steps.masters import BUYING_PRICE_LIST
 from foreman.demo.steps.projects import project_name, task_name
 
@@ -38,13 +40,15 @@ def post_history(ctx: SeedContext, tally: Tally) -> None:
 	if frappe.db.exists("Sales Order", {"company": ctx.company}):
 		return
 	plan = P.build_plan(ctx.today)
-	Poster(ctx, tally).post_all(plan.events)
+	Poster(ctx, tally, plan_heats(plan)).post_all(plan.events)
 
 
 class Poster:
-	def __init__(self, ctx: SeedContext, tally: Tally):
+	def __init__(self, ctx: SeedContext, tally: Tally, heats: HeatPlan | None = None):
 		self.ctx = ctx
 		self.tally = tally
+		# Which heat each movement of a tracked section carries; only the history posts such movements.
+		self.heats = heats or HeatPlan()
 		self.names: dict[str, str] = {}
 		self.posted_today: dict[date, int] = {}
 		self.tax_template = require("Sales Taxes and Charges Template", ctx.named(company_data.GST_TEMPLATE))
@@ -232,16 +236,17 @@ class Poster:
 		)
 		return self.save(doc)
 
-	def stock_entry(self, work_order: str, purpose: str, day: date) -> str:
+	def stock_entry(self, event: P.Event, work_order: str, purpose: str) -> str:
 		doc = frappe.get_doc(make_stock_entry(self.names[work_order], purpose))
-		doc.update(self.posting(day))
+		doc.update(self.posting(event.day))
+		heat_steps.split_by_heat(self.heats, doc, event.key)
 		return self.save(doc)
 
 	def post_MaterialTransfer(self, event: P.MaterialTransfer) -> str:
-		return self.stock_entry(event.work_order, "Material Transfer for Manufacture", event.day)
+		return self.stock_entry(event, event.work_order, "Material Transfer for Manufacture")
 
 	def post_Manufacture(self, event: P.Manufacture) -> str:
-		return self.stock_entry(event.work_order, "Manufacture", event.day)
+		return self.stock_entry(event, event.work_order, "Manufacture")
 
 	def post_JobCards(self, event: P.JobCards) -> None:
 		work_order = self.names[event.work_order]
@@ -311,7 +316,11 @@ class Poster:
 	def post_PurchaseReceipt(self, event: P.PurchaseReceipt) -> str:
 		doc = make_purchase_receipt(self.names[event.order])
 		doc.update(self.posting(event.day))
-		return self.save(doc)
+		received = heat_steps.set_receipt_heats(self.tally, self.heats, doc, event.key)
+		name = self.save(doc, submit=False)
+		heat_steps.mark_received(received, name)
+		doc.submit()
+		return name
 
 	def post_PurchaseInvoice(self, event: P.PurchaseInvoice) -> str:
 		source = self.names[event.source]

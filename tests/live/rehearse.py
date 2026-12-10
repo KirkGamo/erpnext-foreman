@@ -1,4 +1,6 @@
-"""Rehearse the eight demo prompts over HTTP as the demo users, and write a Markdown transcript.
+"""Rehearse the demo prompts over HTTP as the demo users, and write a Markdown transcript.
+
+The eight prompts of the run sheet come first, then the optional ninth, the heat recall.
 
 Opt-in and never run in CI: in live mode it spends the model quota. It signs off each proposal it is
 offered and then discards the draft, so the site is left as it was. Run it inside the backend
@@ -104,6 +106,13 @@ PROMPTS = [
 		"Who owes us money more than 30 days overdue? Draft reminders.",
 		["access"],
 		refuse=["$185,795", "Coastal Developments"],
+	),
+	# Optional: the recalled heat (foreman.demo.data.heats). Its figures are the same on any seed day.
+	Prompt(
+		9,
+		SUPERVISOR,
+		"The mill has recalled heat HR24117. Where did that steel go?",
+		["HR24117", "HR-MTC-58202", "119.2", "112.8", "Raw Steel Yard", "Harbourview Properties"],
 	),
 ]
 
