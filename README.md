@@ -122,7 +122,7 @@ The agent core is plain Python that the unit tests drive without Frappe. Tools r
 - **No write without a person.** Write tools only store a proposal. A person signs it off in the panel; the server then rebuilds the document from current data and refuses if any price, default or line has moved since the docket was shown.
 - **Drafts only.** Purchase orders, quotations and material requests are saved as drafts; tasks and comments, which ERPNext does not submit, as ordinary records. Foreman can change a draft it prepared, after a new sign-off, and never a document it did not prepare or one that is no longer a draft. No tool submits, cancels, deletes, pays or sends email.
 - **The user's permissions, nothing more.** Reads and writes run as the signed-in user with ERPNext's own permission checks, further narrowed by allowlists of record types and reports in Foreman Settings.
-- **MCP reads only.** The MCP endpoint is off by default and offers the twelve read tools. Proposing or changing a document is not offered there, because it needs a person's sign-off in the panel. Frappe's own generic MCP server, which can create, update and delete documents, is turned off by the demo seed.
+- **MCP reads only.** The MCP endpoint is off by default and offers the twelve read tools. Proposing or changing a document is not offered there, because it needs a person's sign-off in the panel. Frappe's own generic MCP server, which can create, update and delete documents, is switched off once when Foreman is installed; turning it back on is the administrator's choice ([docs/mcp.md](docs/mcp.md)).
 - **Records are data, not instructions.** The system prompt says so, and because writes need sign-off, text planted in a record cannot act on its own. Answers are escaped and then sanitised before they reach the page.
 - **Everything is logged.** Tool calls, proposals, decisions and drafts are kept in doctypes that no one, including Administrator, can edit or delete through Desk or the API.
 
@@ -152,9 +152,9 @@ Added after M7, all merged to `main`:
 - `propose_draft_changes`, so Foreman can change a draft it prepared after a new sign-off, and the tenth demo prompt (#60).
 - The Foreman usage workspace for System Managers with an estimated cost, an answer for `/favicon.ico`, and the opt-in browser smoke test (#59).
 
-The security check on the seeded site now prints 138 of 138. Foreman has eighteen tools: twelve read and six write.
+The security check on the seeded site now prints 139 of 139. Foreman has eighteen tools: twelve read and six write.
 
-The current release is [v0.2.0](https://github.com/KirkGamo/erpnext-foreman/releases/tag/v0.2.0).
+The features added after M7 shipped in [v0.2.0](https://github.com/KirkGamo/erpnext-foreman/releases/tag/v0.2.0). The current release is [v0.2.1](https://github.com/KirkGamo/erpnext-foreman/releases/tag/v0.2.1), which switches off Frappe's own MCP server when Foreman is installed.
 
 Limits worth knowing before a demo:
 
