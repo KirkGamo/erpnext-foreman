@@ -58,7 +58,7 @@ Or, shared with a team in `.mcp.json` (the variable is expanded when the client 
 Desktop and command-line clients are what this endpoint is for. A browser-based client on another origin needs two things Foreman does not set up:
 
 - Foreman refuses a request whose `Origin` is another host name unless that exact origin is listed in site config `foreman_mcp_allowed_origins` (a JSON list, for example `["https://assistant.example.com"]`). Listing it is not enough on its own: the browser's CORS preflight is answered by Frappe, and CORS response headers come only from Frappe's `allow_cors` site config.
-- A browser that is also signed in to the site sends its session cookie, and Frappe refuses a POST carrying a session but no CSRF token before Foreman runs. Such a client must not send cookies (`credentials: "omit"`).
+- A browser that is also signed in to the site sends its session cookie as well. The call still runs as the token's user, but such a client should not send cookies (`credentials: "omit"`).
 
 ## 4. Try it with curl
 
@@ -105,7 +105,7 @@ The result has a readable text block (summary, key facts, a table and a link int
 ## What a client cannot do
 
 - Call a write tool. `propose_*` and `add_*` are not listed, and calling one by name is an unknown tool.
-- Use a browser session. Without the `token` header the endpoint answers 401, even for a signed-in user, and a POST with a session cookie but no CSRF token is refused by Frappe first.
+- Use a browser session. Without the `token` header the endpoint answers 401, even for a signed-in Administrator. With both a cookie and a token, the call runs as the token's user.
 - Send more than 64 KB in one request. The answer is HTTP 413 and nothing runs. The log keeps at most 4,000 characters of a call's arguments.
 - Exceed the hourly budget. Over it the answer is HTTP 429 with `Retry-After`, and the call does not run.
 - Get live links or markup from record text. Values from records are escaped in the readable block; the only link is "Open in ERPNext", built from the site's configured address.
@@ -118,7 +118,7 @@ Results quote what people typed into ERPNext: item descriptions, notes, customer
 
 | HTTP | JSON-RPC code                          | When                                                                                                                     |
 | ---- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| 401  | -31001                                 | No `token` header, or a pair for another user than the session                                                           |
+| 401  | -31001                                 | No `token` header, another scheme, or a malformed `token` header                                                         |
 | 403  | -31003                                 | MCP is turned off, the user lacks Foreman User or is a website user, or the `Origin` is not allowed                      |
 | 413  | -32600                                 | The body is over 64 KB                                                                                                   |
 | 429  | -31029                                 | The user's MCP calls in the last hour reached the limit; `Retry-After` says when to try again                            |
@@ -129,4 +129,4 @@ Results quote what people typed into ERPNext: item descriptions, notes, customer
 
 Every 401 and 403 from the endpoint carries `WWW-Authenticate: Token realm="Foreman"`: Foreman takes no OAuth token, so a client should not start an OAuth flow.
 
-Some refusals come from Frappe before Foreman runs, with Frappe's body rather than a JSON-RPC error: a wrong secret (401), a body that is not valid JSON, and a session cookie without a CSRF token. When OAuth Settings publishes protected-resource metadata, Frappe's 401 carries a `Bearer` challenge, and an MCP client may then try to sign in with OAuth; the token it gets is refused here too. The fix is a correct key pair.
+Some refusals come from Frappe before Foreman runs, with Frappe's body rather than a JSON-RPC error. A wrong secret, an old pair after the keys were regenerated, a disabled user and a Bearer token Frappe did not issue get 401 with `{"exc_type":"AuthenticationError"}`; a body that is not valid JSON sent as `application/json` gets 417 with Frappe's `DataError`. When OAuth Settings publishes protected-resource metadata, as on the demo site, Frappe's 401 carries `WWW-Authenticate: Bearer resource_metadata="…"`. The official Python SDK client without an auth provider simply reports the error; a client set up for OAuth may try to sign in, and the token it gets is refused here too. The fix is a correct key pair.
