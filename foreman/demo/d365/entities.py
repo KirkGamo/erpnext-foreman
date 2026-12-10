@@ -233,13 +233,11 @@ def _name(reader: _Reader, name_column: Column, party_type: str, what: str) -> t
 
 
 def _party_type(reader: _Reader, column: Column) -> str:
-	value = reader.text(column)
+	# Blank is Organization, D365's own default.
+	value = reader.text(column) or "Organization"
 	party_type = PARTY_TYPES.get(value.casefold())
 	if not party_type:
-		if value:
-			reader.problems.append(f"party type '{value}' is neither Organization nor Person")
-		else:
-			reader.problems.append(f"no party type ({column.name} is empty)")
+		reader.problems.append(f"party type '{value}' is neither Organization nor Person")
 		return "Company"
 	return party_type
 
@@ -418,12 +416,10 @@ def _product(reader: _Reader) -> ItemRecord:
 	elif subtype and subtype.casefold() != "product":
 		reader.problems.append(f"product subtype '{subtype}' is neither Product nor ProductMaster")
 
-	product_type = reader.text(PRODUCT_TYPE)
+	# Blank is Item, D365's own default.
+	product_type = reader.text(PRODUCT_TYPE) or "Item"
 	if product_type.casefold() not in ("item", "service"):
-		if product_type:
-			reader.problems.append(f"product type '{product_type}' is neither Item nor Service")
-		else:
-			reader.problems.append("no product type (ProductType is empty)")
+		reader.problems.append(f"product type '{product_type}' is neither Item nor Service")
 	is_stock_item = product_type.casefold() != "service"
 
 	stock_uom = reader.mapped(INVENTORY_UNIT, "units", "inventory unit", required=True)

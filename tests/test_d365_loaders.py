@@ -224,7 +224,6 @@ def test_a_person_customer_is_named_from_first_and_last_name() -> None:
 		({"CustomerAccount": ""}, "no customer account (CustomerAccount is empty)"),
 		({"OrganizationName": ""}, "no customer name (OrganizationName is empty)"),
 		({"PartyType": "Team"}, "party type 'Team' is neither Organization nor Person"),
-		({"PartyType": ""}, "no party type (PartyType is empty)"),
 		({"CustomerGroupId": ""}, "no customer group (CustomerGroupId is empty)"),
 		(
 			{"CustomerGroupId": "RETAIL"},
@@ -260,6 +259,13 @@ def test_each_kind_of_bad_customer_row_is_rejected_with_a_reason(
 
 def test_a_lower_case_currency_with_spaces_is_normalised() -> None:
 	assert one(CUSTOMERS, with_values(CUSTOMER, SalesCurrencyCode=" aud ")).record.currency == "AUD"
+
+
+def test_blank_party_and_product_types_take_the_d365_defaults() -> None:
+	# Microsoft documents Organization and Item as the defaults when these are left out.
+	assert one(CUSTOMERS, with_values(CUSTOMER, PartyType="")).record.party_type == "Company"
+	assert one(VENDORS, with_values(VENDOR, VendorPartyType="")).record.party_type == "Company"
+	assert one(PRODUCTS, with_values(PRODUCT, ProductType="")).record.is_stock_item is True
 
 
 def test_blank_district_and_country_take_the_mapping_defaults() -> None:
