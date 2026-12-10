@@ -7,6 +7,10 @@ CURRENCY = "NZD"
 TIME_ZONE = "Pacific/Auckland"
 LANGUAGE = "English"
 DOMAIN = "tasmanridge.example.com"
+# ERPNext's print view will not print its own formats until the company has a phone number. A local
+# number cannot start with 0 (the trunk prefix), so this one cannot reach anyone. It is not printed
+# under the Tasman Ridge letter head.
+PHONE = "+64 7 000 0000"
 
 # The chart ERPNext ships for New Zealand (erpnext/accounts/doctype/account/chart_of_accounts/
 # verified/nz_standard_chart_of_accounts.json).
