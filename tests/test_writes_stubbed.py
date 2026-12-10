@@ -57,6 +57,11 @@ class FakeDb:
 
 @pytest.fixture
 def stub(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
+	yield from fake_frappe(monkeypatch)
+
+
+def fake_frappe(monkeypatch: pytest.MonkeyPatch) -> Iterator[types.ModuleType]:
+	"""Install the stand-in `frappe` and drop the modules that import it; shared with other files."""
 	fake = types.ModuleType("frappe")
 	fake._ = lambda text, *args, **kwargs: text
 	fake.db = FakeDb()

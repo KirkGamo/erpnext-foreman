@@ -12,13 +12,18 @@ export function docket_tag(status, action) {
 		case "executed":
 			return (action.doc && action.doc.name) || __("Done");
 		case "failed":
-			return __("Not created");
+			return is_update(action) ? __("Not updated") : __("Not created");
 		case "expired":
 			return __("Expired");
 		case "superseded":
 			return __("Replaced");
 	}
 	return __("Proposal");
+}
+
+// A proposal to change a draft Foreman prepared, rather than to create something.
+export function is_update(action) {
+	return Boolean(action && action.kind === "update");
 }
 
 // Accessible names carry the record type (PLAN 8a, Accessibility).
@@ -30,7 +35,8 @@ export function docket_labels(action) {
 		primary: action.primary_label || __("Create {0}", [noun]),
 		change: __("Change {0}", [noun]),
 		discard: __("Discard {0} proposal", [noun]),
-		receipt: action.done_label || __("Created"),
+		receipt: action.done_label || (is_update(action) ? __("Updated") : __("Created")),
+		nothing: is_update(action) ? __("Nothing was changed.") : __("Nothing was created."),
 		undo: draft ? __("Discard draft") : __("Delete {0}", [noun]),
 		undo_label: draft
 			? __("Discard draft {0} {1}", [noun, name]).trim()
@@ -96,6 +102,11 @@ export function lost_answer_text(kind, action) {
 	const draft = !action || is_draft_action(action);
 	const thing = comment ? __("comment") : draft ? __("draft {0}", [noun]) : noun;
 	if (kind === "confirm") {
+		if (is_update(action))
+			return __(
+				"Couldn't reach ERPNext, so it's not certain the {0} was updated. Try again: signing off twice changes it only once.",
+				[thing]
+			);
 		if (comment)
 			return __(
 				"Couldn't reach ERPNext, so it's not certain the comment was added. Try again: signing off twice adds only one comment."
@@ -124,28 +135,72 @@ function is_draft_action(action) {
 	return Boolean(action.doc && action.doc.status === "Draft");
 }
 
+// The word on a line of a change docket. Added and removed lines are said in words, never by
+// colour alone (PLAN 8a, Accessibility).
+const CHANGE_WORDS = {
+	changed: () => __("Changed"),
+	added: () => __("Added"),
+	removed: () => __("Removed"),
+};
+
+function line_mark(row) {
+	const word = CHANGE_WORDS[row && row.change];
+	return word ? { kind: row.change, word: word() } : null;
+}
+
+// A changed cell says what it was beneath the new figure: "was 2,000 ea".
+function with_previous(cell, column, row, formats) {
+	const previous = row.previous;
+	if (!previous || typeof previous !== "object" || !(column.key in previous)) return cell;
+	const before = cell_view(column, { ...row, [column.key]: previous[column.key] }, formats);
+	return { ...cell, was: __("was {0}", [before.text]) };
+}
+
+function total_text(total, value, formats) {
+	return total.type === "currency" ? formats.money(value) : formats.number(value);
+}
+
 // Everything the docket body shows, as text, from the server's action: fields, the lines table,
-// totals, and the assumed, note and warning lists. `formats` holds money, number and date.
+// totals, and the assumed, note and warning lists. `formats` holds money, number and date. A change
+// docket also has each line's mark and earlier figures, and totals before and after.
 export function docket_view(action, formats) {
 	const columns = (action.items && action.items.columns) || [];
 	const rows = (action.items && action.items.rows) || [];
+	const unchanged = Number(action.items && action.items.unchanged) || 0;
+	const totals = action.totals || [];
 	const list = (value) =>
 		Array.isArray(value) ? value.filter((v) => typeof v === "string") : [];
 	return {
-		fields: (action.fields || []).map((field) => ({
-			label: field.label,
-			view: field_view(field, formats.date),
-		})),
+		fields: (action.fields || []).map((field) => {
+			const view = { label: field.label, view: field_view(field, formats.date) };
+			if (!("previous" in field)) return view;
+			const before = field_view({ ...field, value: field.previous }, formats.date).text;
+			return { ...view, was: __("was {0}", [before || __("none")]) };
+		}),
 		columns,
-		rows: rows.map((row) => columns.map((column) => cell_view(column, row, formats))),
-		totals: (action.totals || []).map((total) => ({
-			label: total.label,
-			emphasis: Boolean(total.emphasis),
-			text:
-				total.type === "currency"
-					? formats.money(total.value)
-					: formats.number(total.value),
-		})),
+		rows: rows.map((row) =>
+			columns.map((column) =>
+				with_previous(cell_view(column, row, formats), column, row, formats)
+			)
+		),
+		marks: rows.map(line_mark),
+		unchanged:
+			unchanged === 1
+				? __("1 other line unchanged.")
+				: unchanged > 1
+					? __("{0} other lines unchanged.", [unchanged])
+					: null,
+		compare: totals.some((total) => "previous" in total),
+		totals: totals.map((total) => {
+			const view = {
+				label: total.label,
+				emphasis: Boolean(total.emphasis),
+				text: total_text(total, total.value, formats),
+			};
+			return "previous" in total
+				? { ...view, before: total_text(total, total.previous, formats) }
+				: view;
+		}),
 		assumptions: list(action.assumptions),
 		notes: list(action.notes),
 		warnings: list(action.warnings),

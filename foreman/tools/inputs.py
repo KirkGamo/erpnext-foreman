@@ -243,6 +243,48 @@ class ProposeMaterialRequestInput(_Input):
 	)
 
 
+class LineChange(_Input):
+	item: str = Field(
+		min_length=1,
+		max_length=140,
+		description="Item code such as FAS-M20-60, or part of its name, as on the draft or to add.",
+	)
+	quantity: float | None = Field(
+		default=None, gt=0, le=1_000_000, description="The new quantity, or the quantity of a line to add."
+	)
+	rate: float | None = Field(
+		default=None, ge=0, le=10_000_000, description="A new price per unit, only if the user gave one."
+	)
+	remove: bool = Field(default=False, description="True to take the line off the draft.")
+	add: bool = Field(
+		default=False,
+		description="True only when the user asked to add this item as a new line. Never set it because "
+		"the item is not on the draft.",
+	)
+
+
+class ProposeDraftChangesInput(_Input):
+	document: str | None = Field(
+		default=None,
+		max_length=140,
+		description="The draft's ID, e.g. PUR-ORD-2026-00041. Leave empty for the latest draft in this "
+		"conversation that has the items named.",
+	)
+	lines: list[LineChange] = Field(default_factory=list, max_length=20, description="Lines to change.")
+	required_by: str | None = Field(
+		default=None, max_length=10, description=f"A new required-by date, if the user gave one. {DATE}"
+	)
+	valid_days: int | None = Field(
+		default=None, ge=1, le=365, description="For a quotation: valid for this many days from today."
+	)
+	other: str | None = Field(
+		default=None,
+		max_length=200,
+		description="Anything else the user asked to change, such as the supplier, customer or tax, in "
+		"their words. Foreman cannot change it and says what to do instead.",
+	)
+
+
 class AddTaskInput(_Input):
 	project: str = Field(min_length=1, max_length=140, description="Project name or ID.")
 	subject: str = Field(min_length=3, max_length=140, description="What needs doing, in a few words.")
@@ -439,6 +481,18 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		),
 		input_model=ProposeMaterialRequestInput,
 		activity=N_("Preparing a material request"),
+		kind=ToolKind.WRITE,
+	),
+	ToolDef(
+		name="propose_draft_changes",
+		description=(
+			"Prepare a change to a draft purchase order, quotation or material request that you prepared, "
+			"for the user to sign off: quantities, rates, lines removed or (when asked) added, the "
+			"required-by date or validity. Use it when the user corrects such a draft, e.g. 'make that "
+			"2,500'; never prepare a second draft instead. The document stays a draft."
+		),
+		input_model=ProposeDraftChangesInput,
+		activity=N_("Preparing a change to a draft"),
 		kind=ToolKind.WRITE,
 	),
 	ToolDef(

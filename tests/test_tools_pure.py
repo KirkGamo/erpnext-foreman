@@ -61,17 +61,19 @@ def test_the_tools_register_in_a_fixed_order() -> None:
 		"propose_purchase_order",
 		"propose_quotation",
 		"propose_material_request",
+		"propose_draft_changes",
 		"add_task",
 		"add_comment",
 	]
 
 
-def test_only_the_five_creating_tools_write_and_none_confirms() -> None:
+def test_only_the_proposing_tools_write_and_none_confirms() -> None:
 	writers = {tool.name for tool in TOOL_DEFS if tool.kind is ToolKind.WRITE}
 	assert writers == {
 		"propose_purchase_order",
 		"propose_quotation",
 		"propose_material_request",
+		"propose_draft_changes",
 		"add_task",
 		"add_comment",
 	}

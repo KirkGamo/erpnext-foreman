@@ -20,6 +20,7 @@
 									field.view.text
 								}}</a>
 								<template v-else>{{ field.view.text }}</template>
+								<small v-if="field.was" class="fm-was">{{ field.was }}</small>
 							</dd>
 						</template>
 					</dl>
@@ -32,14 +33,26 @@
 							</tr>
 						</thead>
 						<tbody>
-							<tr v-for="(row, index) in view.rows" :key="index">
+							<tr
+								v-for="(row, index) in view.rows"
+								:key="index"
+								:class="view.marks[index] && `is-${view.marks[index].kind}`"
+							>
 								<td
 									v-for="(cell, at) in row"
 									:key="at"
 									:class="{ 'fm-num': cell.number }"
 								>
-									{{ cell.text
-									}}<small v-if="cell.sub" class="fm-num">{{ cell.sub }}</small
+									<small
+										v-if="at === 0 && view.marks[index]"
+										class="fm-lines__mark"
+										>{{ view.marks[index].word }}</small><span
+										class="fm-lines__value"
+										>{{ cell.text }}</span
+									><small v-if="cell.was" class="fm-was fm-num">{{
+										cell.was
+									}}</small
+									><small v-if="cell.sub" class="fm-num">{{ cell.sub }}</small
 									><small v-if="cell.place" class="fm-lines__place">{{
 										cell.place
 									}}</small>
@@ -47,7 +60,35 @@
 							</tr>
 						</tbody>
 					</table>
-					<dl v-if="view.totals.length" class="fm-totals fm-num">
+					<p v-if="view.unchanged" class="fm-docket__source">{{ view.unchanged }}</p>
+					<table v-if="view.compare" class="fm-totals fm-totals--compare fm-num">
+						<caption class="sr-only">
+							{{
+								__("Totals before and after")
+							}}
+						</caption>
+						<thead>
+							<tr>
+								<th scope="col">
+									<span class="sr-only">{{ __("Total") }}</span>
+								</th>
+								<th scope="col">{{ __("Before") }}</th>
+								<th scope="col">{{ __("After") }}</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr
+								v-for="(total, index) in view.totals"
+								:key="index"
+								:class="{ 'is-total': total.emphasis }"
+							>
+								<th scope="row">{{ total.label }}</th>
+								<td>{{ total.before }}</td>
+								<td>{{ total.text }}</td>
+							</tr>
+						</tbody>
+					</table>
+					<dl v-else-if="view.totals.length" class="fm-totals fm-num">
 						<template v-for="(total, index) in view.totals" :key="index">
 							<dt :class="{ 'is-total': total.emphasis }">{{ total.label }}</dt>
 							<dd :class="{ 'is-total': total.emphasis }">{{ total.text }}</dd>
@@ -131,7 +172,7 @@
 						<template v-else-if="status === 'failed'">
 							<div class="fm-notice" data-tone="red">
 								<Icon name="alert" />
-								<p>{{ action.message || __("Nothing was created.") }}</p>
+								<p>{{ action.message || labels.nothing }}</p>
 							</div>
 							<div class="fm-docket__buttons">
 								<button

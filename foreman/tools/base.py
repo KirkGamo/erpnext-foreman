@@ -302,10 +302,16 @@ class LeftOut:
 		return reason is None
 
 	def add(self, what: str, doctype: str, reason: str) -> None:
-		self.parts.append(f"{what} ({doctype}: {reason})")
+		# Replay shows the note to the person word for word, so it speaks to them.
+		because = (
+			_("because Foreman's settings don't let it read {0}")
+			if reason == NOT_ALLOWED
+			else _("because you don't have permission to read {0} in ERPNext")
+		)
+		self.parts.append(f"{what}, {because.format(doctype)}")
 
 	def note(self) -> str | None:
-		return ("Left out: " + "; ".join(self.parts) + ".") if self.parts else None
+		return _("Left out: {0}.").format("; ".join(self.parts)) if self.parts else None
 
 
 def site_today(now: datetime) -> date:

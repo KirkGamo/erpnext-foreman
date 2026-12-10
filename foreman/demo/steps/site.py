@@ -13,7 +13,7 @@ import frappe
 
 from foreman.access import FOREMAN_USER_ROLE as FOREMAN_ROLE
 from foreman.access import can_use_foreman
-from foreman.agent.actions import CREATABLE
+from foreman.agent.actions import CREATABLE, UPDATABLE
 from foreman.demo.context import SeedContext
 from foreman.demo.data import company as company_data
 from foreman.demo.data.users import USERS
@@ -48,18 +48,21 @@ def letter_head_html() -> str:
 
 
 def allow_foreman_writes(ctx: SeedContext, tally: Tally) -> None:
-	"""Let Foreman propose every record type it can draft on the demo site. Migrate never turns
-	writes on, so a site that is not the demo keeps them off until an administrator allows them."""
+	"""Let Foreman propose every record type it can draft on the demo site, and changes to the drafts
+	it prepared of the types it may change. Migrate never turns writes on, so a site that is not the
+	demo keeps them off until an administrator allows them."""
 	doc = frappe.get_single(SETTINGS)
 	rows = {row.document_type: row for row in doc.allowed_doctypes}
 	changed = 0
 	for doctype in sorted(CREATABLE):
+		wanted = {"allow_create": 1, **({"allow_update": 1} if doctype in UPDATABLE else {})}
 		if doctype in rows:
-			if not rows[doctype].allow_create:
-				rows[doctype].allow_create = 1
-				changed += 1
+			for flag, value in wanted.items():
+				if not rows[doctype].get(flag):
+					rows[doctype].set(flag, value)
+					changed += 1
 		else:
-			doc.append("allowed_doctypes", {"document_type": doctype, "allow_create": 1})
+			doc.append("allowed_doctypes", {"document_type": doctype, **wanted})
 			changed += 1
 	if changed:
 		doc.flags.ignore_permissions = True

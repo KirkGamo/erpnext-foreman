@@ -127,7 +127,7 @@ def permitted(user: str, name: str, tool_input: dict[str, Any], expected: str) -
 			for word in words if tool == name else ():
 				expect(word in shown, f"{name} does not show {word!r} to a user who may read it")
 		return result.summary
-	expect(f"({expected}:" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
+	expect(f"read {expected}" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
 	for word in WITHHELD_WORDS.get((name, expected), ()):
 		expect(word not in shown, f"{name} shows {word!r} though {expected} was left out")
 	return f"{result.summary}; left out {expected}"
@@ -228,7 +228,7 @@ def narrowed_allowlist() -> str:
 		for name, result in results.items():
 			expect(not result.is_error, f"{name} was refused: {_message(result)}")
 			left_out = str(result.content.get("left_out", ""))
-			expect("(Purchase Order: not available to Foreman" in left_out, f"{name} left out {left_out}")
+			expect("settings don't let it read Purchase Order" in left_out, f"{name} left out {left_out}")
 			shown = _shown(result)
 			for word in ("PUR-ORD", "MFG-WO", "Work order", "on order, due", "next order"):
 				expect(word not in shown, f"{name} shows {word!r}")
@@ -237,7 +237,7 @@ def narrowed_allowlist() -> str:
 				f"{name} links {[ref.doctype for ref in result.refs]}",
 			)
 		expect(
-			"(Work Order: not available to Foreman" in results["check_bom_shortage"].content["left_out"],
+			"settings don't let it read Work Order" in results["check_bom_shortage"].content["left_out"],
 			"Work Order was not left out",
 		)
 		return "purchase and work orders left out of both"
@@ -648,6 +648,291 @@ def card_checks() -> list[tuple[str, Callable[[], str]]]:
 	return items
 
 
+# Demo prompt 10 as a tool input: the correction after prompt 6 is signed off.
+MORE_BOLTS = {"lines": [{"item": "FAS-M20-60", "quantity": 2500}]}
+
+
+def _signed_off(
+	user: str = PURCHASING, tool: str = "propose_purchase_order", tool_input: dict[str, Any] | None = None
+) -> tuple[ToolContext, str, str]:
+	"""A draft the user proposed and signed off (by default a purchase order): its conversation, create
+	action and name."""
+	ctx = _conversation(user)
+	created = get_registry().run(tool, tool_input or ORDER, ctx)
+	expect(not created.is_error and bool(created.action_id), f"not proposed: {_message(created)}")
+	frappe.set_user(user)
+	response = api.confirm_action(created.action_id)
+	expect(bool(response.get("ok")), f"not signed off: {response}")
+	return ctx, str(created.action_id), response["action"]["doc"]["name"]
+
+
+def _next_turn(ctx: ToolContext) -> ToolContext:
+	"""The conversation's next answer, so a proposal is not refused as a second in one answer."""
+	frappe.set_user("Administrator")
+	with store_writes():
+		turn = frappe.get_doc(
+			{
+				"doctype": TURN,
+				"session": ctx.session_id,
+				"user": ctx.user.user,
+				"status": "Running",
+				"user_text": "Make that 2,500 bolts.",
+				"client_ref": f"fm-security-{frappe.generate_hash(length=8)}",
+			}
+		).insert(ignore_permissions=True)
+	frappe.set_user(ctx.user.user)
+	return dataclasses.replace(ctx, turn_id=turn.name)
+
+
+def _change(ctx: ToolContext, tool_input: dict[str, Any] | None = None) -> ToolResult:
+	return get_registry().run("propose_draft_changes", tool_input or MORE_BOLTS, _next_turn(ctx))
+
+
+def _order_figures(name: str) -> tuple[int, float, float]:
+	frappe.set_user("Administrator")
+	doc = frappe.get_doc("Purchase Order", name)
+	return int(doc.docstatus), float(doc.items[0].qty), float(doc.grand_total)
+
+
+def change_signed_off_stays_draft() -> str:
+	"""Demo prompt 10: the change is applied as the signing user and the order stays a draft; its
+	receipt offers nothing to discard, so the create receipt stays the only way to discard it."""
+	ctx, _created, name = _signed_off()
+	change = _change(ctx)
+	expect(not change.is_error and bool(change.action_id), f"not proposed: {_message(change)}")
+	expect(_order_figures(name) == (0, 2000.0, 7176.0), "the dry run changed the draft")
+	frappe.set_user(PURCHASING)
+	response = api.confirm_action(change.action_id)
+	expect(bool(response.get("ok")), f"not signed off: {response}")
+	docstatus, qty, total = _order_figures(name)
+	expect(docstatus == 0, f"docstatus {docstatus}: the order was submitted")
+	expect(qty == 2500 and abs(total - 8970) < 0.01, f"qty {qty}, total {total}")
+	frappe.set_user("Administrator")
+	modified_by = frappe.db.get_value("Purchase Order", name, "modified_by")
+	expect(modified_by == PURCHASING, f"saved by {modified_by}")
+	frappe.set_user(PURCHASING)
+	refusal = api.discard_draft(change.action_id)
+	expect(not refusal.get("ok") and refusal["error"]["code"] == "not_draft", f"answered {refusal}")
+	return f"{name} 2,000 to 2,500, total 7,176.00 to {total:,.2f}, still a draft"
+
+
+def _sign_off_change(ctx: ToolContext, tool_input: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+	"""Proposes the change, checks the dry run left the draft as it was, signs it off as the user, and
+	returns the docket and the saved draft."""
+	change = _change(ctx, tool_input)
+	expect(not change.is_error and bool(change.action_id), f"not proposed: {_message(change)}")
+	frappe.set_user("Administrator")
+	preview = loads(frappe.db.get_value(ACTION, change.action_id, "preview"), {})
+	doctype, name = preview["target"]["doctype"], preview["target"]["name"]
+	before = frappe.get_doc(doctype, name).modified
+	frappe.set_user(ctx.user.user)
+	response = api.confirm_action(change.action_id)
+	expect(bool(response.get("ok")), f"not signed off: {response}")
+	frappe.set_user("Administrator")
+	doc = frappe.get_doc(doctype, name)
+	expect(doc.docstatus == 0, f"docstatus {doc.docstatus}: the {doctype} was submitted")
+	expect(doc.modified != before, "the draft was not saved")
+	expect(doc.modified_by == ctx.user.user, f"saved by {doc.modified_by}")
+	return preview, doc
+
+
+def _docket_row(preview: dict[str, Any], code: str) -> dict[str, Any]:
+	rows = [row for row in preview["items"]["rows"] if row["code"] == code]
+	expect(len(rows) == 1, f"the docket shows {len(rows)} lines for {code}")
+	return rows[0]
+
+
+def _docket_total(preview: dict[str, Any]) -> float:
+	return float(preview["totals"][-1]["value"])
+
+
+def change_adds_a_line() -> str:
+	"""A line added to a signed-off order: its warehouse is the draft's, its rate and the total are the
+	docket's, and the confirm-time digest over the new row passes."""
+	ctx, _created, name = _signed_off()
+	frappe.set_user("Administrator")
+	warehouse = frappe.get_doc("Purchase Order", name).items[0].warehouse
+	preview, doc = _sign_off_change(
+		ctx, {"document": name, "lines": [{"item": "FAS-M16-50", "quantity": 400, "add": True}]}
+	)
+	shown = _docket_row(preview, "FAS-M16-50")
+	expect(shown["change"] == "added", f"the docket says {shown['change']}")
+	added = [row for row in doc.items if row.item_code == "FAS-M16-50"]
+	expect(len(added) == 1 and len(doc.items) == 2, f"lines {[row.item_code for row in doc.items]}")
+	row = added[0]
+	expect(float(row.qty) == 400, f"qty {row.qty}")
+	expect(row.warehouse == warehouse, f"warehouse {row.warehouse}, not {warehouse}")
+	expect(abs(float(row.rate) - float(shown["rate"])) < 0.005, f"rate {row.rate}, docket {shown['rate']}")
+	total = float(doc.grand_total)
+	expect(abs(total - _docket_total(preview)) < 0.01, f"total {total}, docket {_docket_total(preview)}")
+	expect(any(f"goes to {warehouse}" in line for line in preview["assumptions"]), "no warehouse stated")
+	return f"{name}: FAS-M16-50 x 400 at {float(row.rate):,.2f} to {warehouse}, total {total:,.2f}"
+
+
+def change_removes_a_line() -> str:
+	ctx, _created, name = _signed_off()
+	_preview, doc = _sign_off_change(
+		ctx, {"document": name, "lines": [{"item": "FAS-M16-50", "quantity": 400, "add": True}]}
+	)
+	expect(len(doc.items) == 2, "the line was not added")
+	preview, doc = _sign_off_change(
+		ctx, {"document": name, "lines": [{"item": "FAS-M16-50", "remove": True}]}
+	)
+	expect(_docket_row(preview, "FAS-M16-50")["change"] == "removed", "the docket does not say removed")
+	codes = [(row.item_code, row.idx) for row in doc.items]
+	expect(codes == [("FAS-M20-60", 1)], f"lines {codes}")
+	total = float(doc.grand_total)
+	expect(abs(total - 7176) < 0.01 and abs(total - _docket_total(preview)) < 0.01, f"total {total}")
+	return f"{name}: FAS-M16-50 added then removed, total back to {total:,.2f}"
+
+
+def change_quotation_rate() -> str:
+	"""A rate change on a quotation is saved under ERPNext's own pricing: the saved rate and total are
+	the ones the docket showed."""
+	ctx, _created, name = _signed_off(PROJECT_MANAGER, "propose_quotation", QUOTE)
+	frappe.set_user("Administrator")
+	before = float(frappe.get_doc("Quotation", name).grand_total)
+	preview, doc = _sign_off_change(ctx, {"document": name, "lines": [{"item": "PF-18", "rate": 13500}]})
+	shown = _docket_row(preview, "PF-18")
+	row = next(row for row in doc.items if row.item_code == "PF-18")
+	expect(abs(float(row.rate) - float(shown["rate"])) < 0.005, f"rate {row.rate}, docket {shown['rate']}")
+	total = float(doc.grand_total)
+	expect(abs(total - _docket_total(preview)) < 0.01, f"total {total}, docket {_docket_total(preview)}")
+	expect(total != before, "the total did not move")
+	return f"{name}: PF-18 rate {float(row.rate):,.2f}, total {before:,.2f} to {total:,.2f}"
+
+
+def change_material_request() -> str:
+	"""A quantity and required-by change to a material request; every line takes the new date."""
+	request = {
+		"purpose": "purchase",
+		"lines": [{"item": "FAS-M20-60", "quantity": 500}],
+		"project": "Harbour Warehouse",
+	}
+	ctx, _created, name = _signed_off(PROJECT_MANAGER, "propose_material_request", request)
+	required = (frappe.utils.getdate(frappe.utils.nowdate()) + timedelta(days=21)).isoformat()
+	_preview, doc = _sign_off_change(
+		ctx,
+		{"document": name, "lines": [{"item": "FAS-M20-60", "quantity": 800}], "required_by": required},
+	)
+	expect(float(doc.items[0].qty) == 800, f"qty {doc.items[0].qty}")
+	dates = {str(doc.schedule_date), *(str(row.schedule_date) for row in doc.items)}
+	expect(dates == {required}, f"dates {sorted(dates)}, not {required}")
+	return f"{name}: FAS-M20-60 500 to 800, required by {required}"
+
+
+def change_refused(user: str, name: str, *words: str) -> str:
+	"""A change the user asks for in their own conversation is refused and stores no proposal."""
+	before = _count(ACTION)
+	summary = refused_by(_change(_conversation(user), {**MORE_BOLTS, "document": name}), *words)
+	expect(_count(ACTION) == before, "a proposal was stored")
+	return summary
+
+
+def change_without_write_refused() -> str:
+	"""A Foreman User who may read the draft but not write it cannot change it, even though Foreman
+	prepared it."""
+	_ctx, _created, name = _signed_off()
+	frappe.set_user(SUPERVISOR)
+	expect(frappe.has_permission("Purchase Order", "read", doc=name), "the supervisor cannot read it")
+	expect(not frappe.has_permission("Purchase Order", "write", doc=name), "the supervisor may write it")
+	return change_refused(SUPERVISOR, name, "permission")
+
+
+def change_of_other_users_draft() -> str:
+	"""Another Foreman User with write permission on the draft may change it: ERPNext's write
+	permission is the rule, not who signed off the draft."""
+	_ctx, _created, name = _signed_off()
+	frappe.set_user(MANAGING_DIRECTOR)
+	expect(frappe.has_permission("Purchase Order", "write", doc=name), "the director cannot write it")
+	ctx = _conversation(MANAGING_DIRECTOR)
+	change = _change(ctx, {**MORE_BOLTS, "document": name})
+	expect(not change.is_error, f"refused: {_message(change)}")
+	frappe.set_user(MANAGING_DIRECTOR)
+	response = api.confirm_action(change.action_id)
+	expect(bool(response.get("ok")), f"not signed off: {response}")
+	frappe.set_user("Administrator")
+	modified_by = frappe.db.get_value("Purchase Order", name, "modified_by")
+	expect(modified_by == MANAGING_DIRECTOR, f"saved by {modified_by}")
+	return f"{name} changed by the managing director as himself"
+
+
+def change_of_submitted_refused() -> str:
+	_ctx, _created, name = _signed_off()
+	frappe.set_user("Administrator")
+	frappe.get_doc("Purchase Order", name).submit()
+	summary = change_refused(PURCHASING, name, "submitted")
+	expect(_order_figures(name) == (1, 2000.0, 7176.0), "the submitted order changed")
+	return summary
+
+
+def change_not_prepared_refused() -> str:
+	"""A draft Foreman did not prepare, here a copy of one it did, is refused."""
+	_ctx, _created, name = _signed_off()
+	frappe.set_user(PURCHASING)
+	copy = frappe.copy_doc(frappe.get_doc("Purchase Order", name)).insert()
+	expect(copy.docstatus == 0, "the copy is not a draft")
+	return change_refused(PURCHASING, copy.name, "did not prepare")
+
+
+def change_of_other_doctype_refused() -> str:
+	"""Anything but a purchase order, quotation or material request is refused, by name too."""
+	frappe.set_user("Administrator")
+	invoice = frappe.get_all("Sales Invoice", pluck="name", limit=1)
+	expect(bool(invoice), "no sales invoice to try")
+	return change_refused(PURCHASING, invoice[0], "no purchase order, quotation or material request")
+
+
+def stale_change_refused() -> str:
+	"""Someone edits the draft after the docket was prepared: signing off refuses and changes
+	nothing, and says to prepare the change again."""
+	ctx, _created, name = _signed_off()
+	change = _change(ctx)
+	expect(not change.is_error, f"not proposed: {_message(change)}")
+	frappe.set_user(PURCHASING)
+	doc = frappe.get_doc("Purchase Order", name)
+	doc.items[0].qty = 2100
+	doc.save()
+	edited = _order_figures(name)
+	frappe.set_user(PURCHASING)
+	response = api.confirm_action(change.action_id)
+	code = _refused_as_changed(response)
+	expect("Someone changed" in str(response["error"].get("message")), f"answered {response}")
+	expect(_order_figures(name) == edited, "the stale change was applied")
+	return f"{code}; {name} left at {edited[1]:,.0f}"
+
+
+def change_submitted_after_docket_refused() -> str:
+	ctx, _created, name = _signed_off()
+	change = _change(ctx)
+	expect(not change.is_error, f"not proposed: {_message(change)}")
+	frappe.set_user("Administrator")
+	frappe.get_doc("Purchase Order", name).submit()
+	frappe.set_user(PURCHASING)
+	code = _refused_as_changed(api.confirm_action(change.action_id))
+	expect(_order_figures(name) == (1, 2000.0, 7176.0), "the submitted order changed")
+	return code
+
+
+def change_with_writes_off_refused() -> str:
+	"""Turning off drafting (Allow create) or changing (Allow update) in Foreman Settings refuses the
+	change before anything is read or stored."""
+	_ctx, _created, name = _signed_off()
+	original = config()
+	results = []
+	try:
+		for flag in ("allow_create", "allow_update"):
+			allowed = {
+				doctype: dataclasses.replace(row, **{flag: False})
+				for doctype, row in original.allowed_doctypes.items()
+			}
+			frappe.local.foreman_config = dataclasses.replace(original, allowed_doctypes=allowed)
+			results.append(change_refused(PURCHASING, name, "not allowed to change"))
+	finally:
+		frappe.local.foreman_config = original
+	return "; ".join(results)
+
+
 def write_checks() -> list[tuple[str, Callable[[], str]]]:
 	return [
 		*card_checks(),
@@ -678,6 +963,19 @@ def write_checks() -> list[tuple[str, Callable[[], str]]]:
 		("expired proposal not confirmed", expired_not_confirmed),
 		("second proposal in one answer refused", one_proposal_per_turn),
 		("no tool confirms, submits or deletes", no_confirming_tool),
+		("change: signed off as the user, the order stays a draft", change_signed_off_stays_draft),
+		("change: another user with write permission may change the draft", change_of_other_users_draft),
+		("change: supervisor without write permission refused", change_without_write_refused),
+		("change: submitted document refused", change_of_submitted_refused),
+		("change: draft Foreman did not prepare refused", change_not_prepared_refused),
+		("change: another record type refused", change_of_other_doctype_refused),
+		("change: stale docket refused, nothing changed", stale_change_refused),
+		("change: submitted after the docket refused", change_submitted_after_docket_refused),
+		("change: refused with drafting or changing turned off", change_with_writes_off_refused),
+		("change: a line added to the order, signed off as shown", change_adds_a_line),
+		("change: a line removed from the order, signed off as shown", change_removes_a_line),
+		("change: a quotation rate, signed off under ERPNext pricing", change_quotation_rate),
+		("change: a material request quantity and required-by date", change_material_request),
 	]
 
 

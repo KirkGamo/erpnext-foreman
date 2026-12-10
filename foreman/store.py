@@ -69,7 +69,7 @@ def draft_state(doc: Any) -> actions.DraftState | None:
 		exists=True,
 		docstatus=int(row.docstatus or 0),
 		modified=from_db(row.modified),
-		created_modified=from_db(doc.result_modified),
+		created_modified=_last_written(doc),
 		owner=row.owner,
 		may_delete=bool(
 			frappe.has_permission(doc.result_doctype, "delete", doc=doc.result_name, user=doc.user)
@@ -77,6 +77,26 @@ def draft_state(doc: Any) -> actions.DraftState | None:
 		creation=from_db(row.creation),
 		created_at=from_db(doc.result_creation),
 	)
+
+
+def _last_written(doc: Any) -> datetime | None:
+	"""When Foreman last wrote the draft for the user it was proposed to: the create, or a later change
+	that user signed off. A change someone else signed off does not count, so their work is never
+	deleted from this receipt."""
+	created = from_db(doc.result_creation)
+	rows = frappe.get_all(
+		ACTION,
+		filters={
+			"status": actions.EXECUTED,
+			"result_doctype": doc.result_doctype,
+			"result_name": doc.result_name,
+			"decided_by": doc.user,
+		},
+		fields=["result_creation", "result_modified"],
+		order_by="decided_at desc, creation desc",
+	)
+	latest = next((row for row in rows if from_db(row.result_creation) == created), None)
+	return from_db(latest.result_modified if latest else doc.result_modified)
 
 
 def _result_row(doc: Any) -> Any:
@@ -125,7 +145,9 @@ def action_dict(doc: Any, *, with_draft_state: bool = True) -> dict[str, Any]:
 	status = action_status(doc.status, expires_at)
 	can_discard_draft = False
 	if status == "executed" and with_draft_state:
-		can_discard_draft = actions.draft_refusal(doc.status, doc.user, draft_state(doc)) is None
+		can_discard_draft = (
+			actions.draft_refusal(doc.status, doc.user, draft_state(doc), doc.kind or "Create") is None
+		)
 	result, gone = _result_ref(doc, preview) if with_draft_state else (None, False)
 	doctype = doc.reference_doctype or preview.get("doctype")
 	discarded_at = from_db(doc.get("draft_discarded_at"))
@@ -168,7 +190,13 @@ def _outcome_line(row: Any) -> str:
 		case "Executed":
 			if row.result_doctype == "Comment":
 				return "approved: the comment was added"
-			verb = {"Update": "updated", "Submit": "submitted"}.get(row.kind, "created")
+			if row.kind == "Update":
+				return (
+					f"approved: changed {target}, which is still a draft"
+					if draft
+					else f"approved: changed {target}"
+				)
+			verb = {"Submit": "submitted"}.get(row.kind, "created")
 			suffix = " as a draft" if draft and row.kind != "Submit" else ""
 			return f"approved: {verb} {target}{suffix}"
 		case "Discarded":

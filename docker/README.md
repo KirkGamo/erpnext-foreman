@@ -110,7 +110,7 @@ The reset replaces the whole database, so it only runs on a site that `create-si
 
 ### Replay mode
 
-Replay answers the nine demo prompts without a model, for a demo with no network or no quota left. The tools still run against the site, so every figure is today's; only the model's words come from a committed script, `foreman/demo/data/replay.json`.
+Replay answers the ten demo prompts without a model, for a demo with no network or no quota left. The tools still run against the site, so every figure is today's; only the model's words come from a committed script, `foreman/demo/data/replay.json`.
 
 ```powershell
 docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay on
@@ -132,7 +132,7 @@ docker compose -f docker/compose.yaml exec backend tail -f logs/foreman.log
 
 ### Rehearsing the demo
 
-`tests/live/rehearse.py` asks the nine prompts over HTTP as the right users, signs off each proposal and discards the draft, and writes a Markdown transcript with each answer, its tool calls, the model requests it used, its latency and a pass or fail against simple expectations. It is never run in CI. With replay off it spends model quota (about 18 requests, two per prompt); with replay on it spends none.
+`tests/live/rehearse.py` asks the ten prompts over HTTP as the right users, signs off each proposal and discards the draft (the order from prompt 6 only once prompt 10 has changed it), and writes a Markdown transcript with each answer, its tool calls, the model requests it used, its latency and a pass or fail against simple expectations. It is never run in CI. With replay off it spends model quota (about 20 requests, two per prompt; a live run of prompts 6 and 10 alone used 4); with replay on it spends none.
 
 ```powershell
 Get-Content tests/live/rehearse.py | docker compose -f docker/compose.yaml exec -T backend env/bin/python - --out /tmp/rehearsal.md --mode live

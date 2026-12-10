@@ -14,9 +14,12 @@ from typing import Any, Final
 from foreman.agent.tooling import canonical_json
 
 # The only record types Foreman may ever create, whatever Foreman Settings say. Beneath the
-# settings allowlist: a doctype must be on both. Nothing is ever updated, submitted, cancelled,
-# amended or deleted by a tool; deleting a fresh draft is a button a person presses.
+# settings allowlist: a doctype must be on both. Nothing is ever submitted, cancelled, amended or
+# deleted by a tool; deleting a fresh draft is a button a person presses.
 CREATABLE: Final = frozenset({"Purchase Order", "Quotation", "Material Request", "Task", "Comment"})
+# The only record types whose drafts Foreman may change, and then only a draft it created itself
+# (docs/adr/0012-changing-drafts-foreman-prepared.md).
+UPDATABLE: Final = frozenset({"Purchase Order", "Quotation", "Material Request"})
 
 PENDING: Final = "Pending"
 EXECUTED: Final = "Executed"
@@ -48,6 +51,10 @@ class Caps:
 
 def is_creatable(doctype: str) -> bool:
 	return doctype in CREATABLE
+
+
+def is_updatable(doctype: str) -> bool:
+	return doctype in UPDATABLE
 
 
 def payload_hash(payload: Any) -> str:
@@ -152,16 +159,19 @@ class DraftState:
 		return self.exists and self.created_at is not None and self.creation == self.created_at
 
 
-def draft_refusal(status: str, user: str, draft: DraftState | None) -> str | None:
+def draft_refusal(status: str, user: str, draft: DraftState | None, kind: str = "Create") -> str | None:
 	"""Why the draft an action created may not be deleted, as a reason code; None when it may.
 
-	Only a draft this action created, unchanged since, that the user may delete under their own
-	ERPNext permissions.
+	Only a draft this action created, unchanged since Foreman last wrote it for the same user, that
+	the user may delete under their own ERPNext permissions. An action that changed a draft created
+	nothing, so it never deletes one.
 	"""
 	if status == DRAFT_DISCARDED:
 		return "draft_discarded"
 	if status != EXECUTED or draft is None:
 		return "not_executed"
+	if kind != "Create":
+		return "not_created"
 	if not draft.same_document:
 		return "gone"
 	if draft.docstatus != 0:
@@ -178,6 +188,7 @@ def draft_refusal(status: str, user: str, draft: DraftState | None) -> str | Non
 # What discard_draft answers for each refusal (docs/contracts.md section 5.1).
 DRAFT_REFUSAL_CODES: Final = {
 	"not_executed": "not_executed",
+	"not_created": "not_draft",
 	"gone": "gone",
 	"not_draft": "not_draft",
 	"not_owner": "not_draft",
@@ -298,6 +309,19 @@ def quantity_unusual(
 	return bool(largest) and quantity > largest * factor
 
 
+CREATE_NOTE: Final = (
+	"Nothing has been created. The proposal is shown to the user with its lines and totals, and is "
+	"written only if they sign it off. In one or two sentences say what it is, for whom, its total and "
+	"any warnings; do not list the lines, and never say it was created."
+)
+UPDATE_NOTE: Final = (
+	"Nothing has been changed. The change is shown to the user with its lines and totals before and "
+	"after, and is applied only if they sign it off. Either way the document stays a draft: Foreman "
+	"never submits it, so do not offer to. In one or two sentences say what changes and the new total, "
+	"and that it stays a draft; never say it was changed."
+)
+
+
 def model_content(
 	*,
 	action_id: str,
@@ -305,6 +329,7 @@ def model_content(
 	summary: Sequence[str],
 	assumptions: Sequence[str],
 	warnings: Sequence[str],
+	note: str = CREATE_NOTE,
 ) -> dict[str, Any]:
 	"""What the model reads after proposing: enough for one or two sentences, and the rule that
 	nothing has been written."""
@@ -313,11 +338,7 @@ def model_content(
 		"action": action_id,
 		"proposal": title,
 		"key_facts": list(summary),
-		"note": (
-			"Nothing has been created. The proposal is shown to the user with its lines and totals, and "
-			"is written only if they sign it off. In one or two sentences say what it is, for whom, its "
-			"total and any warnings; do not list the lines, and never say it was created."
-		),
+		"note": note,
 	}
 	if assumptions:
 		content["assumed"] = list(assumptions)

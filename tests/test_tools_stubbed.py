@@ -347,8 +347,8 @@ def test_a_supplementary_record_type_is_left_out_when_unreadable(allowlist: type
 	assert not left_out.readable("Task", "overdue tasks")
 	assert not left_out.readable("Purchase Order", "open purchase orders")
 	assert left_out.note() == (
-		"Left out: overdue tasks (Task: the user has no permission in ERPNext); open purchase orders "
-		"(Purchase Order: not available to Foreman in its settings)."
+		"Left out: overdue tasks, because you don't have permission to read Task in ERPNext; open "
+		"purchase orders, because Foreman's settings don't let it read Purchase Order."
 	)
 	assert base.LeftOut().note() is None
 

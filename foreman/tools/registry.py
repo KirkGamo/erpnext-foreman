@@ -3,6 +3,7 @@
 from frappe import _
 
 from foreman.agent.tooling import ToolRegistry, ToolSpec
+from foreman.tools.changes import propose_draft_changes
 from foreman.tools.heats import trace_heat
 from foreman.tools.inputs import TOOL_DEFS
 from foreman.tools.manufacturing import check_bom_shortage
@@ -36,6 +37,7 @@ HANDLERS = {
 	"propose_purchase_order": propose_purchase_order,
 	"propose_quotation": propose_quotation,
 	"propose_material_request": propose_material_request,
+	"propose_draft_changes": propose_draft_changes,
 	"add_task": add_task,
 	"add_comment": add_comment,
 }
