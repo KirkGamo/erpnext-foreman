@@ -222,7 +222,7 @@ def test_the_cost_card_names_its_currency_and_is_not_a_currency_card():
 	source = (ROOT / "usage.py").read_text(encoding="utf-8")
 	assert 'COST_CARD_METHOD = "foreman.usage.estimated_cost"' in source
 	assert _whitelisted(_functions(ROOT / "usage.py")["estimated_cost"])
-	assert 'return f"Estimated model cost ({currency or cost.Prices.currency})"' in source
+	assert 'return f"Cost estimate ({currency or cost.Prices.currency})"' in source
 	settings = (ROOT / "foreman" / "doctype" / "foreman_settings" / "foreman_settings.py").read_text(
 		encoding="utf-8"
 	)

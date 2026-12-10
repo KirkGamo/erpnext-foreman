@@ -38,7 +38,7 @@ CARD_GROUPS = [
 			("Tool calls from the panel", usage.panel_tool_calls, "blue"),
 			("Tool calls over MCP", usage.mcp_tool_calls, "blue"),
 			("Refused: no permission", usage.permission_refusals, "red"),
-			("Refused: not allowed in settings", usage.allowlist_refusals, "red"),
+			("Refused by settings", usage.allowlist_refusals, "red"),
 		],
 	),
 	(
@@ -56,7 +56,7 @@ CARD_GROUPS = [
 			("Input tokens", usage.input_tokens, "blue"),
 			("Output tokens", usage.output_tokens, "blue"),
 			# Labelled with the price currency when the dashboard is made (`card_label`).
-			("Estimated model cost", usage.estimated_cost, "amber"),
+			("Cost estimate", usage.estimated_cost, "amber"),
 		],
 	),
 ]
@@ -83,19 +83,13 @@ SHORTCUTS = [
 	("Foreman settings", SETTINGS),
 ]
 
+# Kept short so it does not push the cards off a phone screen; docs/architecture.md says more.
 NOTE = (
-	"Today and the 29 days before it, for every card and chart, refreshed at most once a minute. A "
-	"question asked again with Retry counts once. People counts everyone who asked in the panel or "
-	"called a tool over MCP. Answer times run from sending a question to the end of its answer, queue "
-	"time included, over completed answers only (the median over the latest 5,000); an answer that "
-	"failed or was closed as stuck is left out. Proposals count new drafts and changes to drafts alike; "
-	"signed off includes "
-	"proposals whose write then failed, and expired includes pending proposals past their expiry. "
-	"Tokens and cost count the model's answers only: replayed and scripted answers call no model and "
-	"cost nothing, and an answer from before this was recorded whose conversation names no provider "
-	"counts as unknown. Costs are estimates to six decimal places, worked out when each answer "
-	"finished from the prices in Foreman settings at the time; answers priced in another currency "
-	"are left out. The provider's invoice is the record of what was charged."
+	"Today and the 29 days before it, refreshed at most once a minute. Answer times run from sending "
+	"a question to the end of its answer, over completed answers. Proposals count new drafts and "
+	"changes to drafts alike; signed off includes writes that then failed. Tokens and cost cover the "
+	"model's answers only. Costs are estimates from the prices in Foreman settings; the provider's "
+	"invoice is the record of what was charged."
 )
 
 
@@ -122,6 +116,8 @@ def card_values(label: str, method, colour: str) -> dict:
 		# The cost card names its currency in its label instead: the widget formats a currency card
 		# to two decimals, which would show a total under half a cent as nothing.
 		"currency": "",
+		# Otherwise the widget shortens the number to two decimals, and a sub-cent cost reads 0.
+		"show_full_number": 1 if path == usage.COST_CARD_METHOD else 0,
 		"show_percentage_stats": 0,
 		"color": INK[colour],
 	}

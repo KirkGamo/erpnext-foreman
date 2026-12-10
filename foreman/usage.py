@@ -148,7 +148,8 @@ def _compute_summary() -> dict:
 		"currency": currency,
 		"cost": float(figures.estimated_cost(turns, currency).quantize(Decimal("0.000001"))),
 		"median_ms": cost.median(durations),
-		"slowest_ms": (slowest[0].get("slowest") if slowest else None),
+		# Frappe reads an aggregate over no values as 0, so with no timed answer there is no slowest.
+		"slowest_ms": (slowest[0].get("slowest") if slowest and durations else None),
 	}
 
 
@@ -289,7 +290,7 @@ COST_CARD_METHOD = "foreman.usage.estimated_cost"
 
 def cost_card_label(currency: str | None) -> str:
 	"""The cost card names its currency: several currencies share the same symbol."""
-	return f"Estimated model cost ({currency or cost.Prices.currency})"
+	return f"Cost estimate ({currency or cost.Prices.currency})"
 
 
 def relabel_cost_card(currency: str | None) -> None:
