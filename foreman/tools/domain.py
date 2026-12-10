@@ -593,6 +593,25 @@ def reorder_fact(
 	return sentence
 
 
+def reorder_why(
+	*, unit: str | None, quantities: Mapping[str, float], level: float, state: Mapping[str, Any]
+) -> str:
+	"""The reason an item is on the reorder list, short enough for a table cell, so a copied table
+	still says why an item with plenty on hand needs ordering."""
+	threshold = show_qty(level, unit)
+	if state["on_hand_at_or_below_level"]:
+		return f"On hand at or below the level of {threshold}"
+	held = [
+		f"{show_qty(quantities.get(key), unit)} {BIN_WORDS[key]}"
+		for key in PROJECTED_DEDUCTIONS
+		if abs(float(quantities.get(key) or 0)) > TOLERANCE
+	]
+	projected = show_qty(quantities.get("projected_qty"), unit)
+	if not held:
+		return f"Projected {projected}, at or below the level of {threshold}"
+	return f"Projected {projected} after {', '.join(held)}; level {threshold}"
+
+
 def work_order_reserved(
 	*,
 	required: float,

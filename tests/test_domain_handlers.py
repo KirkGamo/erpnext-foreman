@@ -625,7 +625,12 @@ def test_reorder_fact_is_built_from_the_bin(fake: types.ModuleType) -> None:
 		}
 	]
 	assert content["display"]["rows"] == [
-		["M20 x 60 bolt (FAS-M20-60)", "306", "500", "2,000 from Pacific Fasteners Ltd"]
+		[
+			"M20 x 60 bolt (FAS-M20-60)",
+			"306",
+			"On hand at or below the level of 500",
+			"2,000 from Pacific Fasteners Ltd",
+		]
 	]
 
 

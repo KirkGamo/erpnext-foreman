@@ -340,12 +340,17 @@ def get_reorder_status(tool_input: ReorderStatusInput, ctx: ToolContext) -> Tool
 	content: dict[str, Any] = {"key_facts": facts[:MAX_FACTS]}
 	if due:
 		content["display"] = domain.display(
-			["Item", "On hand", "Reorder level", "Suggested order"],
+			["Item", "On hand", "Why", "Suggested order"],
 			[
 				[
 					entry["label"],
 					domain.show_qty(entry["quantities"]["actual_qty"], entry["rule"]["stock_uom"]),
-					domain.show_qty(entry["rule"]["level"], entry["rule"]["stock_uom"]),
+					domain.reorder_why(
+						unit=entry["rule"]["stock_uom"],
+						quantities=entry["quantities"],
+						level=float(entry["rule"]["level"] or 0),
+						state=entry["state"],
+					),
 					suggestion(entry),
 				]
 				for entry in due
