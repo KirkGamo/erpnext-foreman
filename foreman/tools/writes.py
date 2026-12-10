@@ -386,6 +386,91 @@ def project_site_store(project: str) -> str | None:
 	return next((row["warehouse"] for row in rows if row.get("warehouse")), None)
 
 
+def work_order_sources(codes: list[str], company: str, project: str | None) -> dict[str, tuple[str, str]]:
+	"""Per item, the first open work order that uses it and the warehouse it takes the item from.
+	A named project's work orders only, when there is a project. Empty when work orders are unreadable."""
+	if unreadable("Work Order") is not None:
+		return {}
+	filters: list[list[Any]] = [
+		["Work Order", "docstatus", "=", 1],
+		["Work Order", "status", "in", ["Not Started", "In Process"]],
+		["Work Order", "company", "=", company],
+		["Work Order Item", "item_code", "in", codes],
+	]
+	if project:
+		filters.append(["Work Order", "project", "=", project])
+	rows = frappe.get_list(
+		"Work Order",
+		filters=filters,
+		fields=[
+			"name",
+			"source_warehouse",
+			"required_items.item_code as item_code",
+			"required_items.source_warehouse as item_warehouse",
+		],
+		order_by="planned_start_date asc, name asc",
+		limit=len(codes) * 10,
+	)
+	found: dict[str, tuple[str, str]] = {}
+	for row in rows:
+		warehouse = row.get("item_warehouse") or row.get("source_warehouse")
+		if row.get("item_code") in codes and warehouse:
+			found.setdefault(row["item_code"], (row["name"], warehouse))
+	return found
+
+
+def bom_components(codes: list[str]) -> dict[str, str | None]:
+	"""Per item that a default bill of materials uses, the source warehouse the bill gives it (None
+	when it gives none). Empty when bills of materials are unreadable."""
+	if not codes or unreadable("BOM") is not None:
+		return {}
+	rows = frappe.get_list(
+		"BOM",
+		filters=[
+			["BOM", "docstatus", "=", 1],
+			["BOM", "is_active", "=", 1],
+			["BOM", "is_default", "=", 1],
+			["BOM Item", "item_code", "in", codes],
+		],
+		fields=["items.item_code as item_code", "items.source_warehouse as warehouse"],
+		limit=len(codes) * 10,
+	)
+	found: dict[str, str | None] = {}
+	for row in rows:
+		code = row.get("item_code")
+		if code in codes and not found.get(code):
+			found[code] = row.get("warehouse") or None
+	return found
+
+
+def purchase_packs(codes: list[str]) -> dict[str, tuple[float | None, str | None, float]]:
+	"""Per item, how it is bought: (stock units in one purchase unit, the purchase unit, the minimum
+	order quantity). The pack is None when the purchase unit is the stock unit or has no conversion."""
+	rows = frappe.get_list(
+		"Item",
+		filters={"name": ["in", codes]},
+		fields=[
+			"name",
+			"stock_uom",
+			"purchase_uom",
+			"min_order_qty",
+			"uoms.uom as uom",
+			"uoms.conversion_factor as factor",
+		],
+		limit=len(codes) * 8,
+	)
+	packs: dict[str, tuple[float | None, str | None, float]] = {}
+	for row in rows:
+		unit = row.get("purchase_uom")
+		pack = None
+		if unit and unit != row.get("stock_uom") and row.get("uom") == unit and row.get("factor"):
+			pack = float(row["factor"])
+		have = packs.get(row["name"])
+		if have is None or (pack and not have[0]):
+			packs[row["name"]] = (pack, unit if pack else None, float(row.get("min_order_qty") or 0))
+	return packs
+
+
 def lead_assumption(required_by: date, lead: int, today: date) -> str:
 	when = domain.show_date(required_by, today)
 	if lead > 1:
@@ -748,9 +833,16 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 				if transfer
 				else lead_assumption(required_by, lead, today)
 			)
+		codes = [item["name"] for item in items]
+		# Materials for workshop work: a shortage check's components go where their work order or
+		# bill of materials takes them from, not to the project's site store.
+		orders = work_order_sources(codes, company, project) if not target else {}
+		components = bom_components(codes) if not target else {}
+		packs = purchase_packs(codes) if not transfer else {}
 		rows = []
 		places = []
-		how = None
+		placed: list[tuple[str, domain.Place]] = []
+		quantities = []
 		for line, item in zip(tool_input.lines, items, strict=True):
 			if not item["is_stock_item"]:
 				raise ToolError(
@@ -759,27 +851,40 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 						item["name"]
 					),
 				)
-			warehouse = target or site_store or item.get("default_warehouse") or item.get("reorder_warehouse")
-			if not warehouse:
+			code = item["name"]
+			default = item.get("default_warehouse") or item.get("reorder_warehouse")
+			place = domain.choose_place(
+				target=target,
+				work_order=orders.get(code),
+				bom_source=(components[code] or default) if code in components else None,
+				site_store=(site_store, project_title) if site_store and project_title else None,
+				default=default,
+			)
+			if place is None:
 				raise ToolError(
 					f"{item_label(item)} has no default warehouse. Ask the user which warehouse it is for.",
-					summary=_("Could not prepare a material request: no warehouse for {0}").format(
-						item["name"]
-					),
+					summary=_("Could not prepare a material request: no warehouse for {0}").format(code),
 				)
-			if not target:
-				how = (
-					f"the site store of {project_title}, where its stock transfers go"
-					if site_store
-					else "the item's default warehouse"
-				)
+			warehouse = place.warehouse
 			places.append(warehouse)
+			placed.append((code, place))
+			quantity = line.quantity
+			if code in packs:
+				pack, pack_unit, minimum = packs[code]
+				quantity = domain.round_up_to_pack(line.quantity, pack, minimum)
+				if quantity != domain.qty(line.quantity):
+					assumptions.append(
+						domain.pack_assumption(
+							code, line.quantity, quantity, item["stock_uom"], pack, pack_unit
+						)
+					)
+			quantities.append(quantity)
 			if not transfer:
-				warning, note = reorder_check(item, line.quantity, "This request")
+				warning, note = reorder_check(item, quantity, "This request")
 				warnings += [warning] if warning else []
 				notes += [note] if note else []
 			row = {
-				**item_row(item, line.quantity),
+				**item_row(item, quantity),
 				"schedule_date": required_by.isoformat(),
 				"warehouse": warehouse,
 			}
@@ -788,10 +893,10 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 			if project:
 				row["project"] = project
 			rows.append(row)
-	if how:
-		if no_store:
-			how += f" ({no_store})"
-		assumptions.append(place_assumption("For", places, how, len(items)))
+	for line in domain.place_assumptions(placed):
+		if no_store and "the item's default warehouse" in line:
+			line = line.replace("the item's default warehouse", f"the item's default warehouse ({no_store})")
+		assumptions.append(line)
 	values: dict[str, Any] = {
 		"doctype": "Material Request",
 		"company": company,
@@ -821,9 +926,7 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 		assumptions=assumptions,
 		warnings=warnings,
 		notes=notes,
-		quantities=[
-			(item_label(item), line.quantity) for line, item in zip(tool_input.lines, items, strict=True)
-		],
+		quantities=[(item_label(item), amount) for amount, item in zip(quantities, items, strict=True)],
 		lines="stock",
 		place_label=_("For"),
 		date_words="the request date",
