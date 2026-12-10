@@ -795,10 +795,14 @@ def mcp_guest_refused() -> str:
 def mcp_session_without_token_refused() -> str:
 	_mcp_settings()
 	_mcp_refused(_mcp(OWNER, "tools/list", token=""), 401, mcp_protocol.NOT_AUTHENTICATED)
-	# Signed in as one user with another user's key: refused, not run as either.
-	return _mcp_refused(
-		_mcp(OWNER, "tools/list", token=_token(PURCHASING)), 401, mcp_protocol.NOT_AUTHENTICATED
-	)
+	# Signed in as one user with another user's key: Frappe keeps the session's user, so the call is
+	# refused and runs as neither (over HTTP the session also needs its CSRF token to get this far).
+	before = {user: len(_mcp_rows(user)) for user in (OWNER, PURCHASING)}
+	reply = _mcp_call(OWNER, "get_reorder_status", {}, token=_token(PURCHASING))
+	outcome = _mcp_refused(reply, 401, mcp_protocol.NOT_AUTHENTICATED)
+	after = {user: len(_mcp_rows(user)) for user in (OWNER, PURCHASING)}
+	expect(after == before, f"a cookie-and-token call was logged: {before} then {after}")
+	return outcome
 
 
 def mcp_without_role_refused() -> str:
@@ -956,7 +960,10 @@ def mcp_checks() -> list[tuple[str, Callable[[], str]]]:
 	return [
 		("mcp: off unless an administrator turns it on", mcp_off_by_default),
 		("mcp: Guest refused", mcp_guest_refused),
-		("mcp: a signed-in session without its own token refused", mcp_session_without_token_refused),
+		(
+			"mcp: a session without its own token, or with another user's, refused and not logged",
+			mcp_session_without_token_refused,
+		),
 		("mcp: no Foreman User role or a website user refused, MCP on or off", mcp_without_role_refused),
 		("mcp: another site's browser origin refused", mcp_origin_refused),
 		("mcp: GET refused", mcp_get_not_allowed),
