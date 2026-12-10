@@ -141,7 +141,7 @@ KNOWN = {"summary", "facts", "table", "assumed", "warnings", "error"}
 
 
 def test_placeholders_are_ones_the_filler_knows() -> None:
-	paths = {"totals.actual_qty", "totals.ordered_qty", "item_name", "item_code"}
+	paths = {"totals.actual_qty", "totals.ordered_qty", "item_name", "item_code", "left_out"}
 	for entry in SCRIPT.entries:
 		for step in entry.steps:
 			for name in placeholders(step.say) + placeholders(step.if_error or ""):
@@ -422,3 +422,18 @@ def test_the_fallback_suggests_only_the_askers_own_prompts_the_script_answers(
 
 def test_the_fallback_without_answerable_prompts_suggests_nothing() -> None:
 	assert SCRIPT.fallback_for(["What is arriving this week?"]) == "I can't answer that one just now."
+
+
+def _heat_words() -> str:
+	entry = next(entry for entry in DATA["entries"] if entry["name"] == "trace-heat-recall")
+	return entry["steps"][1]["say"]
+
+
+def test_the_heat_recall_says_what_was_left_out_and_nothing_when_all_was_read() -> None:
+	content = {"summary": "Heat HR24117.", "key_facts": ["Fact."]}
+	ending = "From the heat's batch and every stock movement that carried it."
+	full = fill(_heat_words(), ToolResultBlock("c", content))
+	assert f"Fact.\n\n{ending}" in full and "\n\n\n" not in full
+	note = "Left out: project names (Project: the user has no permission in ERPNext)."
+	withheld = fill(_heat_words(), ToolResultBlock("c", {**content, "left_out": note}))
+	assert f"Fact.\n\n{note}\n\n{ending}" in withheld

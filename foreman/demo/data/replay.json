@@ -233,8 +233,8 @@
 					]
 				},
 				{
-					"say": "{{summary}}\n\n{{facts}}\n\n{{table}}\n\nFrom the heat's batch and every stock movement that carried it. Finished frames are not tracked by heat, so the deliveries are those of each work order's sales order after it was finished.",
-					"if_error": "I couldn't trace heat HR24117: you may not have access to batches or stock entries in ERPNext. An administrator can grant it if you need it."
+					"say": "{{summary}}\n\n{{facts}}\n\n{{table}}\n\n{{left_out}}\n\nFrom the heat's batch and every stock movement that carried it. Finished frames are not tracked by heat, so the deliveries are those of each work order's sales order after it was finished.",
+					"if_error": "I couldn't trace heat HR24117. Either no batch in ERPNext has that number, or you may not have access to batches or stock entries. Check the number on the mill certificate, or ask an administrator for access if you need it."
 				}
 			]
 		}
