@@ -125,7 +125,7 @@ A domain tool (`check_bom_shortage`, `get_project_health`, `get_overdue_receivab
 - Rounding happens once, on figures returned (quantities 3 places, money 2, unit prices 4, percentages 1, half up); sums are taken before rounding.
 - `refs` link only the records the answer is about (the late orders, the flagged projects, the customers who owe most), at most four.
 - "Today" is the date in the site's time zone, which is what ERPNext's due dates and end dates mean.
-- `trace_heat` takes exactly one of a heat, a work order, a project or an item. Its core record types are Batch, Serial and Batch Bundle and Stock Entry (plus the record named as input). From a heat its `key_facts` end with the reconciliation `<received> received = <used> used in <n> work orders + <in stock> in stock`, adding `+ <q> out other ways` when stock left by any other route; `display` has the columns Where, Quantity, Record, Date. Backward, `display` has the columns Heat, Section, Used, Mill certificate. What each work order made, project names and delivery notes are supplementary. Finished items are not tracked by heat, so deliveries are those of the work order's sales order for the item made, on or after it finished, and `deliveries_note` says so. It reads at most 500 movements and 200 manufacture entries and says so in `not_counted` when it hits either.
+- `trace_heat` takes exactly one of a heat, a work order, a project or an item. Its core record types are Batch, Serial and Batch Bundle and Stock Entry (plus the record named as input). From a heat its `key_facts` end with the reconciliation `<received> received = <used> used in <n> work orders + <in stock> in stock`, adding `+ <q> out other ways` when stock left by any other route; `display` has the columns Where, Quantity, Record, Date. Backward, `display` has the columns Heat, Section, Used, Mill certificate. What each work order made, project names and delivery notes are supplementary. Finished items are not tracked by heat, so deliveries are those of the work order's sales order for the item made, on or after it finished, and `deliveries_note` says so. It reads movements and manufacture entries oldest first, at most 500 and 200, and when it hits either says in `not_counted` what was not counted: from a heat, later receipts and uses are missing, so the stock is the batch's own balance across all warehouses and the reconciliation is left out; from a section, each heat's quantity is its batch balance, not split by warehouse; backward, heats used by later manufacture entries are missing. A stock reconciliation is opening stock only when it is the heat's first movement; a later one that adds stock is a stock count adjustment. For a user whom User Permissions restrict to some warehouses or projects, the movements and stock entries they cannot read are not seen: stock leaving through one counts as out other ways, stock in a warehouse they cannot see is not shown, and a record type they cannot read at all is named in `left_out`.
 
 ## 2. LLM client
 
@@ -266,18 +266,18 @@ actions since your last reply:
 
 **Ending early.** Only a turn that reaches step 6 becomes part of the conversation the model sees. Every other ending is a failed turn:
 
-| Ends with | Code | `retryable` |
-|---|---|---|
-| User pressed Stop | `stopped` | no |
-| Deadline passed, including a provider timeout at or past the deadline | `timeout` | no |
-| Round limit reached | `tool_limit` | no |
-| Token ceiling reached | `token_limit` | no |
-| Reply cut off (`max_tokens`) | `truncated` | no |
-| Model declined (`refusal`) | `refused` | no |
-| Provider unreachable | `model_unreachable` | yes |
-| Provider rate limit | `rate_limited` | yes, unless `retry_after` is 3600 seconds or more (a used-up daily quota) |
-| Provider refused the key, its permissions or the model | `not_configured` | no |
-| Unexpected error, stop reason `other`, or a final reply with no visible text | `internal` | yes |
+| Ends with                                                                    | Code                | `retryable`                                                               |
+| ---------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------- |
+| User pressed Stop                                                            | `stopped`           | no                                                                        |
+| Deadline passed, including a provider timeout at or past the deadline        | `timeout`           | no                                                                        |
+| Round limit reached                                                          | `tool_limit`        | no                                                                        |
+| Token ceiling reached                                                        | `token_limit`       | no                                                                        |
+| Reply cut off (`max_tokens`)                                                 | `truncated`         | no                                                                        |
+| Model declined (`refusal`)                                                   | `refused`           | no                                                                        |
+| Provider unreachable                                                         | `model_unreachable` | yes                                                                       |
+| Provider rate limit                                                          | `rate_limited`      | yes, unless `retry_after` is 3600 seconds or more (a used-up daily quota) |
+| Provider refused the key, its permissions or the model                       | `not_configured`    | no                                                                        |
+| Unexpected error, stop reason `other`, or a final reply with no visible text | `internal`          | yes                                                                       |
 
 - The loop calls `Store.finish_turn` with the failure and emits `turn_failed`. It runs no tool from a reply that did not end in `tool_use`.
 - An assistant message without content is never stored or sent: the API rejects it, and one in the history would make every later request in the session fail. That is why an empty final reply ends as `internal`.
@@ -298,16 +298,16 @@ Realtime event name: `foreman_event`, published to the turn's user only, and onl
 
 `seq` starts at 1 and increases by 1 within a turn. `action_updated` is the exception: it can happen long after its turn has ended, so its `seq` is `null`, `turn` names the turn that proposed the action, and the event carries the whole action so that applying it twice is harmless.
 
-| `type` | Additional fields | Meaning |
-|---|---|---|
-| `turn_started` | `client_ref`, `user_text`, `page`, `started_at`, `server_now` | The user message is stored and work has begun |
-| `activity` | `call_id`, `state` (`running`, `done`, `error`), `label`, `summary`, `trace`, `refs` | A tool started or finished. `summary`, `trace` and `refs` are present once it has finished |
-| `text_delta` | `text` | Next piece of the answer; append it |
-| `text_reset` | `text` | The reply in progress was withdrawn. Replace the answer shown so far with `text` (the text of earlier rounds, often empty) |
-| `action_proposed` | `action` (see 4.1) | A document is waiting for sign-off |
-| `turn_completed` | `text`, `refs`, `usage`, `ended_at` | The turn is finished. `text` is the full answer and replaces whatever was streamed. `usage` is `{ input_tokens, output_tokens, cache_read_tokens, cache_write_tokens }` |
-| `turn_failed` | `code`, `message`, `retryable`, `text`, `ended_at` | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty for `refused` |
-| `action_updated` | `action` (see 4.1) | An action was executed, discarded, failed, superseded, or had its draft discarded. `seq` is `null` |
+| `type`            | Additional fields                                                                    | Meaning                                                                                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turn_started`    | `client_ref`, `user_text`, `page`, `started_at`, `server_now`                        | The user message is stored and work has begun                                                                                                                           |
+| `activity`        | `call_id`, `state` (`running`, `done`, `error`), `label`, `summary`, `trace`, `refs` | A tool started or finished. `summary`, `trace` and `refs` are present once it has finished                                                                              |
+| `text_delta`      | `text`                                                                               | Next piece of the answer; append it                                                                                                                                     |
+| `text_reset`      | `text`                                                                               | The reply in progress was withdrawn. Replace the answer shown so far with `text` (the text of earlier rounds, often empty)                                              |
+| `action_proposed` | `action` (see 4.1)                                                                   | A document is waiting for sign-off                                                                                                                                      |
+| `turn_completed`  | `text`, `refs`, `usage`, `ended_at`                                                  | The turn is finished. `text` is the full answer and replaces whatever was streamed. `usage` is `{ input_tokens, output_tokens, cache_read_tokens, cache_write_tokens }` |
+| `turn_failed`     | `code`, `message`, `retryable`, `text`, `ended_at`                                   | The turn ended early. `text` is what the panel should keep of the streamed answer; it is empty for `refused`                                                            |
+| `action_updated`  | `action` (see 4.1)                                                                   | An action was executed, discarded, failed, superseded, or had its draft discarded. `seq` is `null`                                                                      |
 
 `turn_failed.code` is one of the codes in 3.3, which include `not_configured`. `message` is ready to show to the user. `retryable` is as listed in 3.3.
 
@@ -334,49 +334,76 @@ One shape is used everywhere an action appears: `action_proposed`, `action_updat
 
 ```json
 {
-  "id": "act_7f3a",
-  "turn": "…",
-  "call_id": "…",
-  "status": "pending",
-  "kind": "create",
-  "doctype": "Purchase Order",
-  "title": "Purchase order",
-  "noun": "purchase order",
-  "fields": [ { "label": "Supplier", "value": { "doctype": "Supplier", "name": "Pacific Fasteners Ltd", "title": "Pacific Fasteners Ltd" }, "type": "doc" },
-              { "label": "Required by", "value": "2026-12-12", "type": "date" },
-              { "label": "Deliver to", "value": "Consumables Store - TRS", "type": "text" },
-              { "label": "Cost centre", "value": "Fabrication - TRS", "type": "text" } ],
-  "items": {
-    "columns": [ { "key": "item", "label": "Item", "type": "text", "sub_key": "code" },
-                 { "key": "qty", "label": "Qty", "type": "number", "unit_key": "unit" },
-                 { "key": "rate", "label": "Rate", "type": "currency" },
-                 { "key": "amount", "label": "Amount", "type": "currency" } ],
-    "rows": [ { "item": "M20 x 60 bolt, grade 8.8", "code": "FAS-M20-60", "qty": 2000, "unit": "ea", "rate": 3.12, "amount": 6240.0 } ]
-  },
-  "totals": [ { "label": "Subtotal", "value": 6240.0, "type": "currency" },
-              { "label": "GST 15%", "value": 936.0, "type": "currency" },
-              { "label": "Total", "value": 7176.0, "type": "currency", "emphasis": true } ],
-  "currency": "NZD",
-  "notice": null,
-  "assumptions": [ "Required by 12 Dec, from a 2-day lead time.",
-                   "Rate $3.12 for FAS-M20-60 from Pacific Fasteners Ltd's price in the Standard Buying price list." ],
-  "notes": [ "M20 x 60 bolt, grade 8.8 (FAS-M20-60) is below its reorder level. This order brings projected stock from -174 to 1,826, above the reorder level of 500." ],
-  "warnings": [ ],
-  "primary_label": "Create draft purchase order",
-  "done_label": "Draft purchase order created",
-  "payload_hash": "…64 hex characters…",
-  "expires_at": "2026-12-10T03:30:00Z",
-  "decided_at": null,
-  "decided_by": null,
-  "target": null,
-  "doc": null,
-  "doc_gone": false,
-  "draft": true,
-  "draft_name": null,
-  "can_discard_draft": false,
-  "draft_discarded_at": null,
-  "draft_discarded_by": null,
-  "message": null
+	"id": "act_7f3a",
+	"turn": "…",
+	"call_id": "…",
+	"status": "pending",
+	"kind": "create",
+	"doctype": "Purchase Order",
+	"title": "Purchase order",
+	"noun": "purchase order",
+	"fields": [
+		{
+			"label": "Supplier",
+			"value": {
+				"doctype": "Supplier",
+				"name": "Pacific Fasteners Ltd",
+				"title": "Pacific Fasteners Ltd"
+			},
+			"type": "doc"
+		},
+		{ "label": "Required by", "value": "2026-12-12", "type": "date" },
+		{ "label": "Deliver to", "value": "Consumables Store - TRS", "type": "text" },
+		{ "label": "Cost centre", "value": "Fabrication - TRS", "type": "text" }
+	],
+	"items": {
+		"columns": [
+			{ "key": "item", "label": "Item", "type": "text", "sub_key": "code" },
+			{ "key": "qty", "label": "Qty", "type": "number", "unit_key": "unit" },
+			{ "key": "rate", "label": "Rate", "type": "currency" },
+			{ "key": "amount", "label": "Amount", "type": "currency" }
+		],
+		"rows": [
+			{
+				"item": "M20 x 60 bolt, grade 8.8",
+				"code": "FAS-M20-60",
+				"qty": 2000,
+				"unit": "ea",
+				"rate": 3.12,
+				"amount": 6240.0
+			}
+		]
+	},
+	"totals": [
+		{ "label": "Subtotal", "value": 6240.0, "type": "currency" },
+		{ "label": "GST 15%", "value": 936.0, "type": "currency" },
+		{ "label": "Total", "value": 7176.0, "type": "currency", "emphasis": true }
+	],
+	"currency": "NZD",
+	"notice": null,
+	"assumptions": [
+		"Required by 12 Dec, from a 2-day lead time.",
+		"Rate $3.12 for FAS-M20-60 from Pacific Fasteners Ltd's price in the Standard Buying price list."
+	],
+	"notes": [
+		"M20 x 60 bolt, grade 8.8 (FAS-M20-60) is below its reorder level. This order brings projected stock from -174 to 1,826, above the reorder level of 500."
+	],
+	"warnings": [],
+	"primary_label": "Create draft purchase order",
+	"done_label": "Draft purchase order created",
+	"payload_hash": "…64 hex characters…",
+	"expires_at": "2026-12-10T03:30:00Z",
+	"decided_at": null,
+	"decided_by": null,
+	"target": null,
+	"doc": null,
+	"doc_gone": false,
+	"draft": true,
+	"draft_name": null,
+	"can_discard_draft": false,
+	"draft_discarded_at": null,
+	"draft_discarded_by": null,
+	"message": null
 }
 ```
 
@@ -402,16 +429,16 @@ One shape is used everywhere an action appears: `action_proposed`, `action_updat
 
 Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<name>`. All require a signed-in user with the **Foreman User** role. State-changing methods accept POST only.
 
-| Method | HTTP | Arguments | Returns |
-|---|---|---|---|
-| `send_message` | POST | `client_ref`, `text` (omitted with `retry_of`), `session` (optional), `page` (optional), `retry_of` (optional) | `{ session, turn }`; the turn runs on a background worker |
-| `stop_turn` | POST | `turn` | `{ turn }` |
-| `confirm_action` | POST | `action`, `payload_hash` (optional) | `{ action }` |
-| `discard_action` | POST | `action` | `{ action }` |
-| `discard_draft` | POST | `action` | `{ action }` |
-| `get_session` | GET | `session` | see 5.2 |
-| `list_sessions` | GET | `start`, `page_length` | see 5.3 |
-| `get_starter_prompts` | GET | `page` (optional) | `{ prompts: [ { text, kind } ] }`; `kind` is `role` or `page` |
+| Method                | HTTP | Arguments                                                                                                      | Returns                                                       |
+| --------------------- | ---- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `send_message`        | POST | `client_ref`, `text` (omitted with `retry_of`), `session` (optional), `page` (optional), `retry_of` (optional) | `{ session, turn }`; the turn runs on a background worker     |
+| `stop_turn`           | POST | `turn`                                                                                                         | `{ turn }`                                                    |
+| `confirm_action`      | POST | `action`, `payload_hash` (optional)                                                                            | `{ action }`                                                  |
+| `discard_action`      | POST | `action`                                                                                                       | `{ action }`                                                  |
+| `discard_draft`       | POST | `action`                                                                                                       | `{ action }`                                                  |
+| `get_session`         | GET  | `session`                                                                                                      | see 5.2                                                       |
+| `list_sessions`       | GET  | `start`, `page_length`                                                                                         | see 5.3                                                       |
+| `get_starter_prompts` | GET  | `page` (optional)                                                                                              | `{ prompts: [ { text, kind } ] }`; `kind` is `role` or `page` |
 
 `page` is a `PageContext` as JSON. The argument `action` is an action id; the returned `action` is the object in 4.1.
 
@@ -419,24 +446,24 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 
 **Responses.** Every method returns `{ "ok": true, … }` on success. An expected rejection returns HTTP 200 with `{ "ok": false, "error": { "code": "…", "message": "…" } }`, where `message` is ready to show. Anything unexpected uses Frappe's normal error response.
 
-| Rejection code | When |
-|---|---|
-| `disabled` | Foreman is turned off in settings |
-| `not_configured` | No provider key is available |
-| `empty`, `too_long` | No text, or more than 4,000 characters |
-| `busy` | The session already has a turn running |
-| `hourly_limit` | The user has sent 30 messages in the last hour |
-| `session_full` | The session has reached 40 completed turns |
-| `session_closed` | Provider, model or tool set changed since the session began; start a new one |
-| `not_found` | The session, turn or action does not exist or belongs to someone else |
-| `not_pending` | The action has already been decided or has expired |
-| `not_retryable` | `retry_of` does not name the session's latest turn, or that turn did not fail with `retryable` |
-| `changed` | The document no longer matches what was proposed (see `confirm_action`) |
-| `rejected` | ERPNext refused the document at sign-off (a validation error); the message is ERPNext's |
-| `no_permission` | The caller lacks the ERPNext permission the sign-off or draft deletion needs; the message names the record when one is the cause ("You don't have access to Pacific Fasteners Ltd") |
-| `not_executed` | `discard_draft` on an action that wrote nothing |
-| `gone` | `discard_draft` when the written document no longer exists, or another document now has its name |
-| `not_draft` | `discard_draft` when the document has been submitted or cancelled, or was not created by this action |
+| Rejection code      | When                                                                                                                                                                                |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `disabled`          | Foreman is turned off in settings                                                                                                                                                   |
+| `not_configured`    | No provider key is available                                                                                                                                                        |
+| `empty`, `too_long` | No text, or more than 4,000 characters                                                                                                                                              |
+| `busy`              | The session already has a turn running                                                                                                                                              |
+| `hourly_limit`      | The user has sent 30 messages in the last hour                                                                                                                                      |
+| `session_full`      | The session has reached 40 completed turns                                                                                                                                          |
+| `session_closed`    | Provider, model or tool set changed since the session began; start a new one                                                                                                        |
+| `not_found`         | The session, turn or action does not exist or belongs to someone else                                                                                                               |
+| `not_pending`       | The action has already been decided or has expired                                                                                                                                  |
+| `not_retryable`     | `retry_of` does not name the session's latest turn, or that turn did not fail with `retryable`                                                                                      |
+| `changed`           | The document no longer matches what was proposed (see `confirm_action`)                                                                                                             |
+| `rejected`          | ERPNext refused the document at sign-off (a validation error); the message is ERPNext's                                                                                             |
+| `no_permission`     | The caller lacks the ERPNext permission the sign-off or draft deletion needs; the message names the record when one is the cause ("You don't have access to Pacific Fasteners Ltd") |
+| `not_executed`      | `discard_draft` on an action that wrote nothing                                                                                                                                     |
+| `gone`              | `discard_draft` when the written document no longer exists, or another document now has its name                                                                                    |
+| `not_draft`         | `discard_draft` when the document has been submitted or cancelled, or was not created by this action                                                                                |
 
 A rejected sign-off also returns the action, so the panel shows its new status (`failed`, `expired`, `superseded`) from the same answer.
 
@@ -454,9 +481,9 @@ A rejected sign-off also returns the action, so the panel shows its new status (
 
 - It takes a row lock on the action (a locking read, so it sees the latest committed row) and continues only if the status is `pending`, `expires_at` is in the future, and the caller is the user the action was proposed to. Every status change in this section, and the expiry sweep in 3.2, is a conditional transition under that lock: it applies only if the status is still the one it expects, so a sign-off and an expiry racing each other cannot overwrite one another.
 - Three checks guard what is written. Each refusal writes nothing and is `changed`; the status becomes `failed`, and the model can propose again.
-  1. **Replay.** `payload_hash`, when the panel sends it, must equal the action's stored hash, so a sign-off cannot be replayed against another docket.
-  2. **Hash.** The stored hash is SHA-256 of the canonical JSON of what will be written: `doctype`, `values` (every header field and line the builder set: party, dates, warehouses, project, item code, item name, description, quantity, unit, rate), `taxes` (the template) and `after` (follow-up steps, such as an assignment). The stored payload must hash to it, and the document rebuilt from the stored tool input, as the user, with today's prices and defaults, must hash to it too. A price, default, item name or description that moved since the proposal is refused here, and the message says what moved as the docket showed it ("FAS-M20-60 rate $3.12 is now $3.40", "the order date is now 11 Dec").
-  3. **Digest.** After writing inside a savepoint, the written document is compared with the digest taken from the validated dry run: header `supplier`, `party_name`, `transaction_date`, `schedule_date`, `valid_till`, `material_request_type`, `currency`, `conversion_rate`, `payment_terms_template`, `project`, `cost_center`, `set_warehouse`, `set_from_warehouse`, `taxes_and_charges`; per line `item_code`, `item_name`, `description`, `qty`, `uom`, `rate`, `amount`, `warehouse`, `from_warehouse`, `schedule_date`, `cost_center`, `project`; the net total, tax total, grand total and each tax line; for a task its subject, end date and status; for a comment its record and content. Anything ERPNext fills in differently (an exchange rate, payment terms, a cost centre) rolls back the savepoint.
+    1. **Replay.** `payload_hash`, when the panel sends it, must equal the action's stored hash, so a sign-off cannot be replayed against another docket.
+    2. **Hash.** The stored hash is SHA-256 of the canonical JSON of what will be written: `doctype`, `values` (every header field and line the builder set: party, dates, warehouses, project, item code, item name, description, quantity, unit, rate), `taxes` (the template) and `after` (follow-up steps, such as an assignment). The stored payload must hash to it, and the document rebuilt from the stored tool input, as the user, with today's prices and defaults, must hash to it too. A price, default, item name or description that moved since the proposal is refused here, and the message says what moved as the docket showed it ("FAS-M20-60 rate $3.12 is now $3.40", "the order date is now 11 Dec").
+    3. **Digest.** After writing inside a savepoint, the written document is compared with the digest taken from the validated dry run: header `supplier`, `party_name`, `transaction_date`, `schedule_date`, `valid_till`, `material_request_type`, `currency`, `conversion_rate`, `payment_terms_template`, `project`, `cost_center`, `set_warehouse`, `set_from_warehouse`, `taxes_and_charges`; per line `item_code`, `item_name`, `description`, `qty`, `uom`, `rate`, `amount`, `warehouse`, `from_warehouse`, `schedule_date`, `cost_center`, `project`; the net total, tax total, grand total and each tax line; for a task its subject, end date and status; for a comment its record and content. Anything ERPNext fills in differently (an exchange rate, payment terms, a cost centre) rolls back the savepoint.
 - A permission failure while rebuilding or writing is `no_permission`, and a validation error from ERPNext is `rejected`; both write nothing and leave the status `failed`.
 - Otherwise the document is written. The status change and the write commit together, and the action records the document's name and `creation`. `create` and `update` leave a draft; `submit` submits an existing draft.
 - A repeated call answers from the locked row: the stored result with `ok: true`, never a second document.
@@ -476,25 +503,39 @@ Everything the panel needs to draw a conversation, including one that is still r
 
 ```json
 {
-  "ok": true,
-  "server_now": "…",
-  "session": { "session": "…", "title": "…", "status": "open", "closed_reason": null },
-  "turns": [
-    {
-      "turn": "…",
-      "status": "completed",
-      "started_at": "…",
-      "ended_at": "…",
-      "user_text": "Can we build 20 PF-18 portal frames this week?",
-      "page": { "view": "form", "doctype": "Project", "docname": "PROJ-0003", "route": "/desk/project/PROJ-0003" },
-      "activity": [ { "call_id": "…", "state": "done", "label": "…", "summary": "…", "trace": { }, "refs": [ ] } ],
-      "text": "…",
-      "refs": [ ],
-      "error": null,
-      "last_seq": 23
-    }
-  ],
-  "actions": [ ]
+	"ok": true,
+	"server_now": "…",
+	"session": { "session": "…", "title": "…", "status": "open", "closed_reason": null },
+	"turns": [
+		{
+			"turn": "…",
+			"status": "completed",
+			"started_at": "…",
+			"ended_at": "…",
+			"user_text": "Can we build 20 PF-18 portal frames this week?",
+			"page": {
+				"view": "form",
+				"doctype": "Project",
+				"docname": "PROJ-0003",
+				"route": "/desk/project/PROJ-0003"
+			},
+			"activity": [
+				{
+					"call_id": "…",
+					"state": "done",
+					"label": "…",
+					"summary": "…",
+					"trace": {},
+					"refs": []
+				}
+			],
+			"text": "…",
+			"refs": [],
+			"error": null,
+			"last_seq": 23
+		}
+	],
+	"actions": []
 }
 ```
 
@@ -512,17 +553,17 @@ The signed-in user's own conversations for the full page's list, most recently a
 
 ```json
 {
-  "ok": true,
-  "sessions": [
-    {
-      "session": "ses_…",
-      "title": "Can we build 20 PF-18 portal frames this week? What are we short of?",
-      "last_message_at": "2026-12-10T07:41:09Z",
-      "closed_reason": null,
-      "pending_actions": 1
-    }
-  ],
-  "more": false
+	"ok": true,
+	"sessions": [
+		{
+			"session": "ses_…",
+			"title": "Can we build 20 PF-18 portal frames this week? What are we short of?",
+			"last_message_at": "2026-12-10T07:41:09Z",
+			"closed_reason": null,
+			"pending_actions": 1
+		}
+	],
+	"more": false
 }
 ```
 
@@ -540,26 +581,26 @@ All in module **Foreman**.
 
 **Foreman Settings** (single)
 
-| Field | Type | Default |
-|---|---|---|
-| `enabled` | Check | 1 |
-| `provider` | Select: `gemini`, `anthropic`, `openai_compatible`, `scripted` | `gemini` |
-| `model` | Data | empty, meaning the provider's default: `gemini-3.5-flash-lite` for `gemini`, `claude-opus-5-5` for `anthropic`; `openai_compatible` needs one |
-| `effort` | Select: low, medium, high | low |
-| `api_key` | Password | empty; falls back to the `GEMINI_API_KEY` environment variable for `gemini` and `ANTHROPIC_API_KEY` for `anthropic`. Optional for `openai_compatible`; `scripted` needs none |
-| `base_url` | Data | empty; required by `openai_compatible`, and otherwise overrides the provider's own endpoint |
-| `anthropic_fallbacks` | Check | 1; lets the Anthropic API rerun a policy decline on a fallback model |
-| `max_tool_rounds` | Int | 12 |
-| `turn_timeout_seconds` | Int | 90 |
-| `max_turn_tokens` | Int | 500000 |
-| `messages_per_hour` | Int | 30 |
-| `action_expiry_minutes` | Int | 30 |
-| `max_action_lines` | Int | 20; lines per proposal |
-| `max_action_quantity` | Float | 100000; quantity per line |
-| `max_action_value` | Float | 500000; grand total per proposal, in the company currency |
-| `max_actions_per_session` | Int | 10; proposals per conversation |
-| `allowed_doctypes` | Table of Foreman Allowed DocType | seeded with the demo allowlist |
-| `allowed_reports` | Table of Foreman Allowed Report | seeded with the demo allowlist |
+| Field                     | Type                                                           | Default                                                                                                                                                                      |
+| ------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                 | Check                                                          | 1                                                                                                                                                                            |
+| `provider`                | Select: `gemini`, `anthropic`, `openai_compatible`, `scripted` | `gemini`                                                                                                                                                                     |
+| `model`                   | Data                                                           | empty, meaning the provider's default: `gemini-3.5-flash-lite` for `gemini`, `claude-opus-5-5` for `anthropic`; `openai_compatible` needs one                                |
+| `effort`                  | Select: low, medium, high                                      | low                                                                                                                                                                          |
+| `api_key`                 | Password                                                       | empty; falls back to the `GEMINI_API_KEY` environment variable for `gemini` and `ANTHROPIC_API_KEY` for `anthropic`. Optional for `openai_compatible`; `scripted` needs none |
+| `base_url`                | Data                                                           | empty; required by `openai_compatible`, and otherwise overrides the provider's own endpoint                                                                                  |
+| `anthropic_fallbacks`     | Check                                                          | 1; lets the Anthropic API rerun a policy decline on a fallback model                                                                                                         |
+| `max_tool_rounds`         | Int                                                            | 12                                                                                                                                                                           |
+| `turn_timeout_seconds`    | Int                                                            | 90                                                                                                                                                                           |
+| `max_turn_tokens`         | Int                                                            | 500000                                                                                                                                                                       |
+| `messages_per_hour`       | Int                                                            | 30                                                                                                                                                                           |
+| `action_expiry_minutes`   | Int                                                            | 30                                                                                                                                                                           |
+| `max_action_lines`        | Int                                                            | 20; lines per proposal                                                                                                                                                       |
+| `max_action_quantity`     | Float                                                          | 100000; quantity per line                                                                                                                                                    |
+| `max_action_value`        | Float                                                          | 500000; grand total per proposal, in the company currency                                                                                                                    |
+| `max_actions_per_session` | Int                                                            | 10; proposals per conversation                                                                                                                                               |
+| `allowed_doctypes`        | Table of Foreman Allowed DocType                               | seeded with the demo allowlist                                                                                                                                               |
+| `allowed_reports`         | Table of Foreman Allowed Report                                | seeded with the demo allowlist                                                                                                                                               |
 
 `effort` offers three levels on purpose; the higher levels some models accept are slower than a chat panel should be.
 
@@ -591,9 +632,9 @@ Foreman Action and Foreman Tool Log together are the audit trail: every read, ev
 
 ## 7. Roles and permissions
 
-| Role | Can |
-|---|---|
-| Foreman User | Use the panel. Read their own sessions, turns, actions and tool log entries |
+| Role           | Can                                                                                 |
+| -------------- | ----------------------------------------------------------------------------------- |
+| Foreman User   | Use the panel. Read their own sessions, turns, actions and tool log entries         |
 | System Manager | Read all of the above for every user, read chat messages, and edit Foreman Settings |
 
 - "Their own" means rows whose `user` field is that user. It is enforced on the server for list views, reports and direct links, not only hidden in the interface.

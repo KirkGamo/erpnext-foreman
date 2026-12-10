@@ -21,7 +21,7 @@ Prompts 1 and 7 are marked **cut if late**: skip them and the rest still tells t
 **The day before**
 
 - Rebuild from a clean clone if the code changed: `docker compose -f docker/compose.yaml up -d --build`.
-- Rehearse the prompts with the rehearsal script, which asks the eight and the optional ninth over HTTP as the right users, signs off each proposal, discards the draft and writes a transcript with a pass or fail per prompt. With replay off it uses about 19 model requests; run it once live and once with replay on and `--mode replay` (see [docker/README.md](../docker/README.md#rehearsing-the-demo)):
+- Rehearse the prompts with the rehearsal script, which asks the eight and the optional ninth over HTTP as the right users, signs off each proposal, discards the draft and writes a transcript with a pass or fail per prompt. With replay off it uses about 18 model requests, two per prompt; run it once live and once with replay on and `--mode replay` (see [docker/README.md](../docker/README.md#rehearsing-the-demo)):
 
     ```powershell
     Get-Content tests/live/rehearse.py | docker compose -f docker/compose.yaml exec -T backend env/bin/python - --out /tmp/rehearsal.md --mode live
@@ -41,7 +41,7 @@ Prompts 1 and 7 are marked **cut if late**: skip them and the rest still tells t
     - Priya Sharma, purchasing officer: `priya.sharma@tasmanridge.example.com`
     - Sione Tupou, shop floor supervisor: `sione.tupou@tasmanridge.example.com`
 5. Set browser zoom so the panel and the page both read on the projector. Andrew, Priya and Sione start on the Tasman Ridge workspace. Kiri starts on the Harbour Warehouse project (`/desk/project/PROJ-0003`), because prompts 4 and 5 are asked there, one after the other.
-6. Check the model allowance: the free Gemini tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`, shown on the usage page of the Google AI Studio project. The demo uses about two requests per prompt, so 20 to 30 in all. Send one warm-up question in Sione's window ("How much 310UB40 do we have and where?"), then start a new conversation.
+6. Check the model allowance: the free Gemini tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`, shown on the usage page of the Google AI Studio project. The demo uses two requests per prompt, about 18 for the nine, plus any questions from the audience. Send one warm-up question in Sione's window ("How much 310UB40 do we have and where?"), then start a new conversation.
 7. Have ready: the replay command, the backup video, the repository open on its pull requests, and [architecture.md](architecture.md).
 
 ## The problem (1 minute)
@@ -174,7 +174,7 @@ Type: **The mill has recalled heat HR24117. Where did that steel go?**
 
 What appears: the activity line "Tracing steel by heat number", then: heat HR24117 is 360UB45, cast by Hokianga Rolling Mills Ltd, mill certificate HR-MTC-58202, AS/NZS 3679.1 grade 300. 240 m was received from Kaimai Steel Distributors Ltd on purchase receipt MAT-PRE-2026-00006 (10 Jul†). 112.8 m went into work order MFG-WO-2026-00013 for 6 PF-18 frames on the Harbour Warehouse project (`PROJ-0003`), finished 1 Oct† and delivered to Harbourview Properties Ltd on MAT-DN-2026-00016 (5 Oct†); 8 m went into work order MFG-WO-2026-00004 for 5 PF-18 frames on the Te Rapa Cold Store project (`PROJ-0001`), delivered to Kowhai Construction Ltd on MAT-DN-2026-00006 (27 Jul†). 119.2 m is still in the Raw Steel Yard. A closing line reconciles it: 240 m received = 120.8 m used in 2 work orders + 119.2 m in stock. The table has one row per place: received, in stock, and each work order.
 
-Sione cannot read projects, so his answer names them by ID (`PROJ-0003`) and the trace says project names were left out; asked by Kiri, the same answer names them. Priya can ask it too.
+Sione cannot read projects, so his answer names them by ID (`PROJ-0003`) and has a line saying project names were left out because he has no permission in ERPNext (in replay: "Left out: project names (Project: the user has no permission in ERPNext)."; the model words it its own way). Asked by Kiri, the same answer names the projects, Harbour Warehouse and Te Rapa Cold Store, and has no such line. Priya, who cannot read projects either, gets Sione's version.
 
 Say:
 

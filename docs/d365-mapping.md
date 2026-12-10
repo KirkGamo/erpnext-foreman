@@ -207,7 +207,7 @@ Six sample products belong to the HEAT tracking group, which the mapping file tu
   Row 2 (460UB67): tracks batches, but Activate Serial / Batch No for Item is off in Stock Settings; turn it on, or map its tracking dimension group to none
 ```
 
-and the product file reports 10 to create and 9 rejected. With the setting on, those five rows are created with Has Batch No set instead: 15 to create and 4 rejected.
+and the product file reports 10 to create and 9 rejected. With the setting on, those five rows are created with Has Batch No set instead: 15 to create and 4 rejected. The demo site has the setting on, because the seed tracks the portal frame beams by heat, so its dry run of the sample shows 15 to create and 4 rejected; 10 and 9 is what a site with batch tracking off sees.
 
 ### How rows are matched
 
