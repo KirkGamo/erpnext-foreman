@@ -97,6 +97,10 @@ export const discard_draft = client.discard_draft;
 
 export function send(text) {
 	if (turns.is_busy(state) || state.closed || !(text || "").trim()) return false;
+	if (client.has_other_tab_conversation()) {
+		ask(text);
+		return true;
+	}
 	const page = ui.page_removed ? null : ui.page;
 	client.send(text, page);
 	ui.last_prompt = text.trim();

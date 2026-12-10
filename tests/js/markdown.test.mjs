@@ -233,6 +233,15 @@ test("record names from refs become links; nothing else does", () => {
 	assert.doesNotMatch(render("PUR-ORD-2026-000381", { refs }), /<a /);
 });
 
+test("a code followed by a decimal is a longer name, not the ref", () => {
+	const refs = [{ doctype: "Item", name: "310UB40", title: "310UB40.4 universal beam" }];
+	assert.doesNotMatch(render("We have 56.4 m of 310UB40.4 universal beam.", { refs }), /<a /);
+	assert.match(
+		render("We have 56.4 m of 310UB40.", { refs }),
+		/<a class="fm-ref"[^>]*>310UB40<\/a>\./
+	);
+});
+
 test("raw HTML in record titles and names is neutralised", () => {
 	const refs = [
 		{
