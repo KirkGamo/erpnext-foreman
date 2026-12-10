@@ -85,7 +85,7 @@ PROMPTS = [
 	),
 	Prompt(
 		7,
-		DIRECTOR,
+		PROJECTS,
 		"Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.",
 		["Coastal Developments", "PF-18", "SVC-DELIVERY"],
 		proposal=True,

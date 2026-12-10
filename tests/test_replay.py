@@ -22,7 +22,7 @@ DATA = json.loads(SCRIPT_PATH.read_text(encoding="utf-8"))
 SCRIPT = ReplayScript.from_data(DATA)
 INPUTS = {tool.name: tool.input_model for tool in TOOL_DEFS}
 
-# The eight demo prompts (PLAN.md section 8) and the entry each must play. Prompt 8 is prompt 3
+# The eight demo prompts (PLAN.md section 8, docs/demo-script.md) and the entry each must play. Prompt 8 is prompt 3
 # asked by the shop floor supervisor; the tool refuses it and the script says so.
 DEMO = [
 	("How much 310UB40 do we have and where?", "stock-310UB40"),
@@ -32,6 +32,8 @@ DEMO = [
 	("Raise a material request for those shortages against the Harbour project.", "material-request-harbour"),
 	("Order 2,000 M20 bolts from our usual supplier at the last price.", "purchase-order-M20"),
 	("Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.", "quotation-coastal"),
+	# The wording in docs/demo-script.md.
+	("Order 2,000 M20 x 60 bolts from our usual supplier at the last price.", "purchase-order-M20"),
 	("Who owes us money more than 30 days overdue? Draft reminders.", "overdue-receivables"),
 ]
 

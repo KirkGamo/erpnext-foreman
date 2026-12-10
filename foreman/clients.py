@@ -7,6 +7,7 @@ missing SDK or adapter fails that provider alone.
 
 import hashlib
 import json
+import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -100,6 +101,8 @@ def replay_client() -> LLMClient:
 	operator can follow; nothing in the panel says the answer was replayed."""
 	script = ReplayScript.from_data(json.loads(REPLAY_SCRIPT.read_text(encoding="utf-8")))
 	logger = frappe.logger("foreman", allow_site=True)
+	# Frappe's loggers keep only errors outside developer mode; this line is for the operator.
+	logger.setLevel(logging.INFO)
 
 	def log(asked: str, key: str | None) -> None:
 		logger.info(f"replay: {key or 'fallback'} for {frappe.session.user}: {asked[:120]!r}")
