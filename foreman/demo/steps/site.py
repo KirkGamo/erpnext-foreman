@@ -22,10 +22,8 @@ from foreman.demo.runner import Tally
 from foreman.settings import SETTINGS
 
 LOGO = "/assets/foreman/images/tasman-ridge-wordmark.svg"
-# The mark alone, square, for the splash screen, the company logo and the home tile.
+# The mark alone, square, for the favicon and the splash screen.
 MARK = "/assets/foreman/images/tasman-ridge-mark.svg"
-# The browser tab shows Foreman's mark, as on any site with the app (`website_context` in hooks.py).
-FAVICON = "/assets/foreman/images/foreman-mark.svg"
 APP_NAME = "Tasman Ridge"
 WORKSPACE = "Tasman Ridge"
 MODULE = "Foreman"
@@ -93,7 +91,7 @@ def set_branding(ctx: SeedContext, tally: Tally) -> None:
 	update_single(
 		tally,
 		"Website Settings",
-		{"app_name": APP_NAME, "app_logo": LOGO, "splash_image": MARK, "favicon": FAVICON},
+		{"app_name": APP_NAME, "app_logo": LOGO, "splash_image": MARK, "favicon": MARK},
 	)
 	ensure(
 		tally,
