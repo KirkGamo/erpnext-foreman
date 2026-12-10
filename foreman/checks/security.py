@@ -17,7 +17,7 @@ import frappe
 import frappe.client
 from frappe.utils.password import set_encrypted_password
 
-from foreman import api
+from foreman import api, usage
 from foreman.access import FOREMAN_USER_ROLE, store_writes
 from foreman.agent import actions
 from foreman.agent.tooling import ToolContext, ToolKind, ToolResult
@@ -25,6 +25,7 @@ from foreman.codec import dumps, loads
 from foreman.context import user_context
 from foreman.demo import cards
 from foreman.demo.data.heats import RECALLED_HEAT
+from foreman.demo.steps import usage as usage_steps
 from foreman.mcp import protocol as mcp_protocol
 from foreman.mcp import server as mcp_server
 from foreman.settings import load_config
@@ -1449,7 +1450,107 @@ def checks() -> list[tuple[str, Callable[[], str]]]:
 			),
 		),
 	]
-	return items + write_checks() + mcp_checks()
+	return items + write_checks() + mcp_checks() + usage_checks()
+
+
+# The usage dashboard (foreman/usage.py, foreman/demo/steps/usage.py) counts every user's activity,
+# so only a System Manager may see it, even as totals.
+def _usage_workspace_hidden() -> str:
+	from frappe.desk.desktop import Workspace
+
+	expect(frappe.db.exists("Workspace", usage_steps.WORKSPACE), "the usage workspace is missing")
+	expect(not Workspace({"name": usage_steps.WORKSPACE}, True).is_permitted(), "the workspace is offered")
+	return "not offered"
+
+
+def _usage_widgets_hidden() -> str:
+	"""Desk shows a workspace's cards and charts only to a user permitted each one."""
+	from frappe.desk.desktop import get_desktop_page
+
+	page = get_desktop_page(json.dumps({"name": usage_steps.WORKSPACE, "title": usage_steps.WORKSPACE}))
+	cards = [card for card in page.get("number_cards", {}).get("items", [])]
+	charts = [chart for chart in page.get("charts", {}).get("items", [])]
+	expect(not cards, f"{len(cards)} cards shown")
+	expect(not charts, f"{len(charts)} charts shown")
+	for doctype, names in (
+		(
+			"Number Card",
+			frappe.get_all("Number Card", filters={"method": ["like", "foreman.usage.%"]}, pluck="name"),
+		),
+		("Dashboard Chart", list(usage.CHARTS)),
+	):
+		expect(bool(names), f"no {doctype} records to check")
+		readable = [name for name in names if frappe.has_permission(doctype, doc=name)]
+		expect(not readable, f"{doctype} readable: {readable}")
+	return "no cards or charts"
+
+
+def _usage_methods_refused() -> str:
+	for method in usage.CARD_METHODS:
+		raises(frappe.PermissionError, method)
+	for chart in usage.CHARTS:
+		raises(frappe.PermissionError, lambda chart=chart: usage.get_chart(chart_name=chart))
+	return f"{len(usage.CARD_METHODS)} cards and {len(usage.CHARTS)} charts refused"
+
+
+def _usage_methods_answer() -> str:
+	for method in usage.CARD_METHODS:
+		answer = method()
+		expect(set(answer) >= {"value", "fieldtype", "route"}, f"{method.__name__} answered {answer}")
+	for chart in usage.CHARTS:
+		data = usage.get_chart(chart_name=chart)
+		expect(set(data) == {"labels", "datasets"}, f"{chart} answered {sorted(data)}")
+	return f"{len(usage.CARD_METHODS)} cards and {len(usage.CHARTS)} charts"
+
+
+def _forged_card_counts_own_rows() -> str:
+	"""Frappe's own card method takes the card's definition from the caller; it still counts only the
+	rows the caller may read."""
+	from frappe.desk.doctype.number_card.number_card import get_result
+
+	for doctype in (TURN, "Foreman Tool Log"):
+		doc = {"type": "Document Type", "document_type": doctype, "function": "Count", "filters_json": "[]"}
+		counted = get_result(doc, "[]")
+		own = frappe.db.count(doctype, {"user": frappe.session.user})
+		expect(counted == own, f"{doctype}: counted {counted}, own rows {own}")
+	return "own rows only"
+
+
+def _own_usage_rows_only() -> str:
+	rows = frappe.get_list(TURN, fields=["user", "estimated_cost", "duration_ms"], limit=0)
+	strangers = {row.user for row in rows} - {frappe.session.user}
+	expect(not strangers, f"saw turns of {len(strangers)} other users")
+	calls = frappe.get_list("Foreman Tool Log", fields=["user", "refusal"], limit=0)
+	expect({row.user for row in calls} <= {frappe.session.user}, "saw other users' tool calls")
+	return f"{len(rows)} own turns, {len(calls)} own tool calls"
+
+
+def usage_checks() -> list[tuple[str, Callable[[], str]]]:
+	items: list[tuple[str, Callable[[], str]]] = []
+	for label, user in (("Foreman User", OWNER), ("supervisor", SUPERVISOR)):
+		items += [
+			(f"{label}: usage workspace not offered", lambda user=user: _as(user, _usage_workspace_hidden)),
+			(
+				f"{label}: usage cards and charts not shown",
+				lambda user=user: _as(user, _usage_widgets_hidden),
+			),
+			(
+				f"{label}: usage card and chart methods refused",
+				lambda user=user: _as(user, _usage_methods_refused),
+			),
+			(
+				f"{label}: a forged number card counts own rows only",
+				lambda user=user: _as(user, _forged_card_counts_own_rows),
+			),
+			(
+				f"{label}: turns and tool log still own rows only",
+				lambda user=user: _as(user, _own_usage_rows_only),
+			),
+		]
+	items.append(
+		("Administrator: usage cards and charts answer", lambda: _as("Administrator", _usage_methods_answer))
+	)
+	return items
 
 
 def _as(user: str, call: Callable[[], str]) -> str:

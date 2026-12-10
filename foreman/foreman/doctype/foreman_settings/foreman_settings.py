@@ -4,6 +4,10 @@ from frappe.model.document import Document
 
 from foreman.defaults import NEVER_ALLOWED, OPENAI_COMPATIBLE
 
+# The usage dashboard's cost card (foreman/usage.py), named here so saving the settings does not
+# import the dashboard.
+COST_CARD_METHOD = "foreman.usage.estimated_cost"
+
 
 class ForemanSettings(Document):
 	def validate(self) -> None:
@@ -25,3 +29,9 @@ class ForemanSettings(Document):
 		):
 			if frappe.utils.cint(self.get(fieldname)) < 1:
 				frappe.throw(_("{0} must be at least 1.").format(_(self.meta.get_label(fieldname))))
+
+	def on_update(self) -> None:
+		# The usage dashboard's cost card shows money in the card's own currency, so it follows the
+		# price currency. Its value sums only turns priced in that currency (foreman/usage.py).
+		for card in frappe.get_all("Number Card", filters={"method": COST_CARD_METHOD}, pluck="name"):
+			frappe.db.set_value("Number Card", card, "currency", self.cost_currency or "")

@@ -19,7 +19,7 @@ from foreman.demo import snapshot
 from foreman.demo.context import SeedContext
 from foreman.demo.data.company import COMPANY
 from foreman.demo.runner import SeedError, Step, Tally, run_steps
-from foreman.demo.steps import heats, history, masters, production, projects, setup, site, story, users
+from foreman.demo.steps import heats, history, masters, production, projects, setup, site, story, usage, users
 
 # Set in the site config by the Compose stack's create-site service; reset refuses without it.
 DEMO_SITE_FLAG = "foreman_demo_site"
@@ -64,6 +64,7 @@ STEPS: list[Step] = [
 	Step("Buy sections in stock lengths", masters.set_purchase_lengths),
 	Step("Set the company branding", site.set_branding),
 	Step("Create the home workspace", site.create_home_workspace),
+	Step("Create the usage dashboard", usage.create_usage_dashboard),
 	Step("Arrange the sidebar", site.arrange_sidebar),
 	Step("Let Foreman draft documents", site.allow_foreman_writes),
 	Step("Let stock users trace heats", heats.let_stock_users_trace_heats),
