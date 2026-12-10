@@ -265,3 +265,18 @@ def test_relabelling_the_cost_card_moves_its_block_too():
 	]
 	assert figures.relabel_content(content, "x", "x") == content
 	assert figures.relabel_content(None, "a", "b") is None
+
+
+def test_malformed_workspace_content_is_left_alone():
+	for content in ("{not json", '{"type": "number_card"}', '["text", 3]'):
+		assert figures.relabel_content(content, "a", "b") == content
+
+
+def test_two_users_never_share_cached_figures():
+	keys = {figures.summary_key(user) for user in ("Administrator", "andrew@example.com", "a@example.com")}
+	assert len(keys) == 3
+	assert all(key.startswith(figures.SUMMARY_PREFIX) for key in keys)
+	source = (ROOT / "usage.py").read_text(encoding="utf-8")
+	assert "figures.summary_key(frappe.session.user)" in source
+	assert "SUMMARY_KEY" not in source
+	assert "frappe.cache.delete_keys(figures.SUMMARY_PREFIX)" in source

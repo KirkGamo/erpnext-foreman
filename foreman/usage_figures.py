@@ -26,6 +26,12 @@ PERMISSION = "Permission"
 ALLOWLIST = "Allowlist"
 # The tools chart lists this many, most used first.
 TOP_TOOLS = 10
+# The cached card figures, one key per user: what a user may read decides the figures.
+SUMMARY_PREFIX = "foreman:usage:summary:"
+
+
+def summary_key(user: str) -> str:
+	return f"{SUMMARY_PREFIX}{user}"
 
 
 def answerer(row: Row) -> str:
@@ -143,8 +149,16 @@ def relabel_content(content: str | None, old: str, new: str) -> str | None:
 	block finds its row by the row's label."""
 	if not content or old == new:
 		return content
-	blocks = json.loads(content)
+	try:
+		blocks = json.loads(content)
+	except ValueError:
+		# Content Foreman cannot read is left as it is, rather than stop the settings saving.
+		return content
+	if not isinstance(blocks, list):
+		return content
 	for block in blocks:
+		if not isinstance(block, dict):
+			continue
 		data = block.get("data") or {}
 		if block.get("type") == "number_card" and data.get("number_card_name") == old:
 			data["number_card_name"] = new

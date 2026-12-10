@@ -3,7 +3,8 @@
 Only a System Manager may see them. The dashboard counts every user's questions, so a Foreman User,
 who may read only their own log rows, gets a permission error from every method here rather than a
 count of their own rows that would read as the company's. The rows are still read through
-`frappe.get_list`, so the log doctypes' own permission rules apply as well.
+`frappe.get_list`, so the log doctypes' own permission rules and any User Permissions apply as well;
+that is why each manager's figures are cached apart (`figures.summary_key`).
 
 Every figure covers the same window: today and the 29 days before it, in the site's time zone.
 Token counts and costs cover the model's answers only: replayed and scripted answers call no model.
@@ -32,7 +33,6 @@ PANEL = "Panel"
 MCP = "MCP"
 # The median answer time is taken over at most this many of the latest completed answers.
 ANSWER_TIME_ROWS = 5000
-SUMMARY_KEY = "foreman:usage:summary"
 SUMMARY_SECONDS = 60
 COMPLETED = "Completed"
 
@@ -154,12 +154,14 @@ def _compute_summary() -> dict:
 
 
 def summary() -> dict:
-	"""Every card's figure, worked out once a minute at most and shared by all the cards."""
-	cached = frappe.cache.get_value(SUMMARY_KEY, expires=True)
+	"""Every card's figure for the signed-in manager, worked out once a minute at most and shared
+	by all the cards. Kept per user: what `frappe.get_list` returns depends on who asks."""
+	key = figures.summary_key(frappe.session.user)
+	cached = frappe.cache.get_value(key, expires=True)
 	if cached and cached.get("since") == _since_text():
 		return cached
 	result = {**_compute_summary(), "since": _since_text()}
-	frappe.cache.set_value(SUMMARY_KEY, result, expires_in_sec=SUMMARY_SECONDS)
+	frappe.cache.set_value(key, result, expires_in_sec=SUMMARY_SECONDS)
 	return result
 
 
@@ -310,7 +312,8 @@ def relabel_cost_card(currency: str | None) -> None:
 				"Workspace", row.parent, "content", figures.relabel_content(content, row.label, label)
 			)
 			clear_document_cache("Workspace", row.parent)
-	frappe.cache.delete_value(SUMMARY_KEY)
+	# Every manager's figures: `delete_keys` removes the keys that start with the prefix.
+	frappe.cache.delete_keys(figures.SUMMARY_PREFIX)
 
 
 def _period() -> list:
