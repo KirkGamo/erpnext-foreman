@@ -14,3 +14,4 @@ Short records of the decisions that shaped Foreman. Each gives the context, the 
 | [0008](0008-idempotent-seed-with-snapshot.md)      | Demo data as an idempotent seed with snapshot and reset                       |
 | [0009](0009-escape-first-markdown-renderer.md)     | An escape-first Markdown renderer with DOMPurify behind it                    |
 | [0010](0010-replay-mode-with-real-tools.md)        | Replay mode: scripted words, real tool calls                                  |
+| [0011](0011-read-tools-as-an-mcp-server.md)        | The read tools as a stateless MCP server, authenticated by the user's API key |
