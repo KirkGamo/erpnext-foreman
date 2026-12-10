@@ -196,6 +196,7 @@
   },
   {
    "default": "120",
+   "description": "Counted apart from messages per hour. 0 or empty means the default, 120; to stop MCP calls, untick Allow MCP clients.",
    "fieldname": "mcp_calls_per_hour",
    "fieldtype": "Int",
    "label": "MCP tool calls per user per hour",
@@ -223,7 +224,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-15 09:00:00.000000",
+ "modified": "2026-12-16 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Settings",

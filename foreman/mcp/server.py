@@ -1,10 +1,11 @@
 """The MCP endpoint on the Frappe site: `POST /api/method/foreman.mcp.server.endpoint`.
 
-Each request stands alone. In order: only POST is served; a browser Origin must be the site's own;
-MCP must be turned on in Foreman Settings; the caller must have authenticated with their own Frappe
-API key and secret (`Authorization: token <key>:<secret>`), be a desk user and hold Foreman User. Then
-`protocol.handle` answers the message, and each tool runs as that user through the same registry,
-allowlists and ERPNext permissions as the panel, and is written to Foreman Tool Log with source MCP.
+Each request stands alone. In order: only POST is served; the body must be small; a browser Origin must
+be the site's own; the caller must have authenticated with their own Frappe API key and secret
+(`Authorization: token <key>:<secret>`); MCP must be turned on in Foreman Settings; the caller must be a
+desk user holding Foreman User. Then `protocol.handle` answers the message, and each tool runs as that
+user through the same registry, allowlists and ERPNext permissions as the panel, and is written to
+Foreman Tool Log with source MCP.
 
 A signed-in browser session alone is never enough: a request without the token header is refused,
 so a page that can make the user's browser send cookies to this site cannot use the endpoint.
@@ -12,6 +13,7 @@ so a page that can make the user's browser send cookies to this site cannot use 
 
 import hmac
 import json
+import math
 import time
 from collections.abc import Mapping
 from datetime import timedelta
@@ -19,6 +21,7 @@ from urllib.parse import urlsplit
 
 import frappe
 from frappe import _
+from frappe.utils import get_url
 from frappe.utils.password import get_decrypted_password
 from werkzeug.wrappers import Response
 
@@ -30,13 +33,22 @@ from foreman.context import user_context
 from foreman.mcp import protocol
 from foreman.settings import Config, load_config
 from foreman.store import TOOL_LOG
-from foreman.times import to_db, utcnow
+from foreman.times import from_db, to_db, utcnow
 from foreman.tools.registry import get_registry
 
 SOURCE = "MCP"
 SERVER_NAME = "foreman"
 # Origins a browser-based MCP client may call from, besides the site itself (site config).
 ORIGINS_KEY = "foreman_mcp_allowed_origins"
+# The challenge on every 401 and 403. Frappe replaces WWW-Authenticate on those statuses with a Bearer
+# challenge pointing at its OAuth metadata when that metadata is published (frappe/app.py,
+# process_response); headers in `frappe.local.response_headers` are applied after that, so this one
+# is what the client sees. This endpoint takes no OAuth token, so a Bearer challenge would send an
+# MCP client into an OAuth flow whose token is then refused.
+CHALLENGE = 'Token realm="Foreman"'
+# Characters of a call's arguments kept in the log. A real call's arguments are a few hundred.
+LOG_INPUT_CHARS = 4000
+WINDOW = timedelta(hours=1)
 INSTRUCTIONS = (
 	"Foreman reads this ERPNext site as the user whose API key you connected with, and only what that "
 	"user may read in ERPNext and Foreman's settings allow. Every figure in a result comes from ERPNext. "
@@ -56,6 +68,8 @@ def endpoint() -> Response:
 		request.get_data(),
 		authorization=request.headers.get("Authorization", ""),
 	)
+	if reply.status in (401, 403):
+		frappe.local.response_headers["WWW-Authenticate"] = CHALLENGE
 	return _response(reply)
 
 
@@ -71,24 +85,29 @@ def serve(
 			_("Only POST is supported at this endpoint."),
 			headers=(("Allow", "POST"),),
 		)
+	too_large = protocol.oversized(body)
+	if too_large:
+		return too_large
 	lowered = {key.lower(): value for key, value in headers.items()}
 	origin = lowered.get("origin")
 	if origin and not allowed_origin(origin):
 		return protocol.error_reply(403, protocol.FORBIDDEN, _("This origin may not call Foreman."))
-	config = load_config()
-	if not (config.enabled and config.mcp_enabled):
-		return protocol.error_reply(
-			403,
-			protocol.FORBIDDEN,
-			_("MCP clients are turned off. An administrator can allow them in Foreman Settings."),
-		)
+	# Authentication comes before the settings, so an anonymous caller gets the same answer whether MCP
+	# is on or off, and a request without a valid key never loads Foreman Settings.
 	user = token_user(authorization)
 	if user is None:
 		return protocol.error_reply(
 			401,
 			protocol.NOT_AUTHENTICATED,
 			_("Sign in with your ERPNext API key and secret: Authorization: token <key>:<secret>."),
-			headers=(("WWW-Authenticate", 'Token realm="Foreman"'),),
+			headers=(("WWW-Authenticate", CHALLENGE),),
+		)
+	config = load_config()
+	if not (config.enabled and config.mcp_enabled):
+		return protocol.error_reply(
+			403,
+			protocol.FORBIDDEN,
+			_("MCP clients are turned off. An administrator can allow them in Foreman Settings."),
 		)
 	if frappe.db.get_value("User", user, "user_type") != "System User" or not can_use_foreman(user):
 		return protocol.error_reply(
@@ -104,7 +123,9 @@ def server_info() -> protocol.Server:
 		name=SERVER_NAME,
 		version=foreman.__version__,
 		instructions=INSTRUCTIONS,
-		site_url=frappe.utils.get_url(),
+		# The site's configured address, never the request's Host header: links in results must not be
+		# steerable by whoever sends the request.
+		site_url=get_url(allow_header_override=False),
 	)
 
 
@@ -133,6 +154,13 @@ def token_user(authorization: str) -> str | None:
 	return user
 
 
+def _hostname(address: str) -> str | None:
+	"""The host name of an origin or of site config `host_name`, which may be written without a scheme."""
+	if "://" not in address:
+		address = f"http://{address}"
+	return urlsplit(address).hostname
+
+
 def allowed_origin(origin: str) -> bool:
 	"""The site's own host name (any port or scheme), or an origin listed in site config.
 
@@ -140,7 +168,9 @@ def allowed_origin(origin: str) -> bool:
 	attacker's host name is what the browser sends as both, while the site behind it stays the same.
 	"""
 	host = urlsplit(origin).hostname
-	own = {frappe.local.site, urlsplit(frappe.conf.get("host_name") or "").hostname}
+	own = {frappe.local.site}
+	if configured := frappe.conf.get("host_name"):
+		own.add(_hostname(str(configured)))
 	if host and host in own:
 		return True
 	listed = frappe.conf.get(ORIGINS_KEY) or []
@@ -170,7 +200,8 @@ class SiteTools:
 				_(
 					"You've reached the limit of {0} tool calls an hour through MCP. Wait a little before calling again."
 				).format(limit),
-				{"limit": limit, "window_seconds": 3600},
+				{"limit": limit, "window_seconds": int(WINDOW.total_seconds())},
+				(("Retry-After", str(retry_after(self.user))),),
 			)
 		now = utcnow()
 		ctx = ToolContext(
@@ -198,6 +229,10 @@ class SiteTools:
 		return result
 
 
+def _window_filters(user: str) -> dict:
+	return {"user": user, "source": SOURCE, "creation": [">", to_db(utcnow() - WINDOW)]}
+
+
 def calls_in_last_hour(user: str) -> int:
 	"""MCP tool calls the user made in the last hour, counted from the log.
 
@@ -205,8 +240,16 @@ def calls_in_last_hour(user: str) -> int:
 	tools and a model call, an MCP call runs one tool and no model. Like the panel's count it takes no
 	lock, so two calls in the same instant at the limit can both pass.
 	"""
-	since = to_db(utcnow() - timedelta(hours=1))
-	return frappe.db.count(TOOL_LOG, {"user": user, "source": SOURCE, "creation": [">", since]})
+	return frappe.db.count(TOOL_LOG, _window_filters(user))
+
+
+def retry_after(user: str) -> int:
+	"""Seconds until the oldest call in the window leaves it, at least 1."""
+	oldest = frappe.db.get_value(TOOL_LOG, _window_filters(user), "creation", order_by="creation asc")
+	moment = from_db(oldest)
+	if moment is None:
+		return 60
+	return max(1, math.ceil((moment + WINDOW - utcnow()).total_seconds()))
 
 
 def _error_text(result: ToolResult) -> str | None:
@@ -220,7 +263,8 @@ def _error_text(result: ToolResult) -> str | None:
 
 def log_call(user: str, call: protocol.Call, result: ToolResult, duration_ms: int) -> None:
 	"""One Foreman Tool Log row, as the panel writes one per tool call. The request's own commit keeps
-	it: Frappe commits a POST that returns normally."""
+	it: Frappe commits a POST that returns normally. The arguments are the client's own, so only their
+	first LOG_INPUT_CHARS characters are kept."""
 	with store_writes():
 		frappe.get_doc(
 			{
@@ -230,7 +274,7 @@ def log_call(user: str, call: protocol.Call, result: ToolResult, duration_ms: in
 				"call_id": call.call_id,
 				"user": user,
 				"tool_name": call.name,
-				"input": dumps(call.arguments),
+				"input": protocol.clip(dumps(call.arguments), LOG_INPUT_CHARS),
 				"summary": result.summary,
 				"outcome": _error_text(result),
 				"row_count": result.trace.row_count if result.trace else None,
