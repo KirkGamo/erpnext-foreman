@@ -136,6 +136,8 @@ def chart_values(name: str, kind: str, empty: str, options: dict) -> dict:
 		"source": usage.SOURCE,
 		"type": kind,
 		"timeseries": 0,
+		# Mandatory on Dashboard Chart; these charts take no filters.
+		"filters_json": "[]",
 		"currency": "",
 		"empty_state_message": empty,
 		"custom_options": json.dumps(options) if options else "",
