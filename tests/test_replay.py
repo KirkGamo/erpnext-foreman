@@ -141,7 +141,7 @@ def test_placeholders_are_ones_the_filler_knows() -> None:
 	for entry in SCRIPT.entries:
 		for step in entry.steps:
 			for name in placeholders(step.say) + placeholders(step.if_error or ""):
-				assert name in KNOWN or name in paths or name.startswith(("fact ", "table ")), (
+				assert name in KNOWN or name in paths or name.startswith(("fact ", "table ", "each ")), (
 					f"{entry.key}: {name}"
 				)
 
@@ -192,6 +192,77 @@ def test_long_tables_are_cut_at_eight_rows() -> None:
 	table = fill("{{table}}", ToolResultBlock("c", {"display": {"columns": ["N"], "rows": rows}}))
 	assert table.count("\n| ") == 8
 	assert table.endswith("3 more not shown.")
+
+
+def test_each_repeats_its_words_for_every_row() -> None:
+	result = ToolResultBlock(
+		"c",
+		{"rows": [{"name": "Alpha Ltd", "owed": {"total": 1250}}, {"name": "Beta Ltd"}, "not a row"]},
+	)
+	words = "Drafts:\n\n{{each rows: **[[name]]**\n> Kia ora [[ name ]], [[owed.total]]}}"
+	assert fill(words, result) == (
+		"Drafts:\n\n**Alpha Ltd**\n> Kia ora Alpha Ltd, 1,250\n\n**Beta Ltd**\n> Kia ora Beta Ltd,"
+	)
+	assert fill("{{each missing: [[name]]}}", result) == ""
+
+
+def test_each_stops_at_five_rows_and_counts_the_rest() -> None:
+	rows = [{"name": f"Customer {n}"} for n in range(7)]
+	text = fill("{{each rows: [[name]]}}", ToolResultBlock("c", {"rows": rows}))
+	assert text.split("\n\n") == [f"Customer {n}" for n in range(5)] + ["2 more not shown."]
+
+
+OVERDUE = {
+	"key_facts": [
+		"3 invoices more than 30 days overdue, $185,795 in total, from 3 customers.",
+		"Oldest: ACC-SINV-2026-00011 to Pukeko Construction Ltd, $30,763, due 20 Sep, 81 days overdue.",
+		"Largest: Coastal Developments Ltd owes $140,300 on 1 invoice.",
+	],
+	"display": {
+		"columns": ["Customer", "Overdue", "Oldest", "Invoices"],
+		"rows": [
+			["Coastal Developments Ltd", "$140,300", "51 days", "1"],
+			["Pukeko Construction Ltd", "$30,763", "81 days", "1"],
+			["Northbank Industrial Ltd", "$14,733", "51 days", "1"],
+		],
+	},
+	"customers": [
+		{
+			"customer": "Coastal Developments Ltd",
+			"name": "Coastal Developments Ltd",
+			"invoices": ["ACC-SINV-2026-00013"],
+			"overdue": "Invoice ACC-SINV-2026-00013 for $140,300 was due on 20 Oct and is 51 days overdue.",
+		},
+		{
+			"customer": "Pukeko Construction Ltd",
+			"name": "Pukeko Construction Ltd",
+			"invoices": ["ACC-SINV-2026-00011"],
+			"overdue": "Invoice ACC-SINV-2026-00011 for $30,763 was due on 20 Sep and is 81 days overdue.",
+		},
+		{
+			"customer": "Northbank Industrial Ltd",
+			"name": "Northbank Industrial Ltd",
+			"invoices": ["ACC-SINV-2026-00014"],
+			"overdue": "Invoice ACC-SINV-2026-00014 for $14,733 was due on 20 Oct and is 51 days overdue.",
+		},
+	],
+}
+
+
+def test_the_overdue_answer_drafts_a_named_reminder_for_each_customer() -> None:
+	client = ReplayClient(SCRIPT)
+	question = ask("Who owes us money more than 30 days overdue? Draft reminders.")
+	first = play(client, [question])
+	result = ToolResultBlock(first.tool_calls[0].id, OVERDUE)
+	answer = play(client, [question, Message("assistant", first.tool_calls), Message("user", (result,))])
+	text = answer.text
+	for customer in OVERDUE["customers"]:
+		name = customer["name"]
+		assert f"**{name}**\n> Kia ora {name},\n> {customer['overdue']} Could you" in text
+	assert text.count("> Ngā mihi, Tasman Ridge Structures Ltd") == 3
+	assert "[" not in text and "<" not in text
+	assert "nothing has been saved or sent" in text
+	assert text.index("| Coastal Developments Ltd |") < text.index("**Coastal Developments Ltd**")
 
 
 def ask(text: str) -> Message:
