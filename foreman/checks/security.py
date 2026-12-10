@@ -928,7 +928,7 @@ def mcp_body_limit() -> str:
 	_mcp_settings()
 	rows = len(_mcp_rows(OWNER))
 	huge = "x" * (mcp_protocol.MAX_BODY_BYTES + 1)
-	summary = _mcp_refused(_mcp(OWNER, "tools/call", raw=huge), 413, mcp_protocol.INVALID_REQUEST)
+	summary = _mcp_refused(_mcp(OWNER, "tools/list", raw=huge), 413, mcp_protocol.INVALID_REQUEST)
 	expect(len(_mcp_rows(OWNER)) == rows, "the oversized request was logged")
 	_mcp_call(OWNER, "get_reorder_status", {"item": "x" * 20_000})
 	logged = _mcp_rows(OWNER)
