@@ -58,7 +58,7 @@ Or, shared with a team in `.mcp.json` (the variable is expanded when the client 
 Desktop and command-line clients are what this endpoint is for. A browser-based client on another origin needs two things Foreman does not set up:
 
 - Foreman refuses a request whose `Origin` is another host name unless that exact origin is listed in site config `foreman_mcp_allowed_origins` (a JSON list, for example `["https://assistant.example.com"]`). Listing it is not enough on its own: the browser's CORS preflight is answered by Frappe, and CORS response headers come only from Frappe's `allow_cors` site config.
-- A browser that is also signed in to the site sends its session cookie as well. The call still runs as the token's user, but such a client should not send cookies (`credentials: "omit"`).
+- A browser that is also signed in to the site sends its session cookie as well, and Frappe then treats the request as that session's: without the CSRF token it refuses it, and with it the endpoint answers 401 unless the token belongs to the signed-in user. Such a client must not send cookies (`credentials: "omit"`).
 
 ## 4. Try it with curl
 
@@ -105,7 +105,7 @@ The result has a readable text block (summary, key facts, a table and a link int
 ## What a client cannot do
 
 - Call a write tool. `propose_*` and `add_*` are not listed, and calling one by name is an unknown tool.
-- Use a browser session. Without the `token` header the endpoint answers 401, even for a signed-in Administrator. With both a cookie and a token, the call runs as the token's user.
+- Use a browser session. Without the `token` header a signed-in user gets 401 (or Frappe's CSRF error without the CSRF token). With a valid session cookie for one user and another user's token, Frappe keeps the cookie's user: without the session's CSRF token Frappe refuses the POST first (400, `CSRFTokenError`); with it, the endpoint answers 401 because the token is not that user's. Nothing runs and no row is written (observed with Kiri's session and Sione's token).
 - Send more than 64 KB in one request. The answer is HTTP 413 and nothing runs. The log keeps at most 4,000 characters of a call's arguments.
 - Exceed the hourly budget. Over it the answer is HTTP 429 with `Retry-After`, and the call does not run.
 - Get live links or markup from record text. Values from records are escaped in the readable block; the only link is "Open in ERPNext", built from the site's configured address.
