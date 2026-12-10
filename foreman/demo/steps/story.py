@@ -37,6 +37,7 @@ def check_story(ctx: SeedContext, tally: Tally) -> None:
 		check_bank,
 		check_310ub40,
 		check_taxes,
+		check_letter_head,
 		check_prompt_drafts,
 	):
 		failures += [f"{check.__name__}: {problem}" for problem in check(ctx)]
@@ -244,6 +245,27 @@ def check_taxes(ctx: SeedContext) -> list[str]:
 		)
 		if untaxed:
 			problems.append(f"{untaxed} {doctype} records carry no GST")
+	return problems
+
+
+def check_letter_head(ctx: SeedContext) -> list[str]:
+	"""Printed documents carry the Tasman Ridge letter head, and ERPNext's print view has the company
+	details it asks for before printing its own formats."""
+	from foreman.demo.steps.site import LETTER_HEAD
+
+	problems = []
+	if frappe.db.get_value("Letter Head", {"is_default": 1}) != LETTER_HEAD:
+		problems.append(f"the default letter head is not {LETTER_HEAD}")
+	for doctype in TAXED_DOCTYPES:
+		other = frappe.db.count(
+			doctype, {"company": ctx.company, "docstatus": 1, "letter_head": ("!=", LETTER_HEAD)}
+		)
+		if other:
+			problems.append(f"{other} {doctype} records print with another letter head")
+	company = frappe.db.get_value("Company", ctx.company, ["phone_no", "email", "company_logo"], as_dict=True)
+	missing = [field for field, value in company.items() if not value]
+	if missing:
+		problems.append(f"the company has no {', '.join(missing)}, so the print view asks for them")
 	return problems
 
 

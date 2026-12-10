@@ -254,5 +254,10 @@ def test_no_real_looking_contact_details() -> None:
 	for text in everything:
 		if text.startswith("https://"):
 			assert text.endswith(".example.com"), text
+		if text == company.PHONE:
+			# The one exception, which ERPNext's print view requires; its local part starts with the
+			# trunk prefix, so it cannot be dialled.
+			assert re.fullmatch(r"\+64 \d 0[0 ]+", text), text
+			continue
 		# No phone numbers at all: nothing like +64 9 123 4567 or 021 123 4567.
 		assert not re.search(r"\+\d{2}|\b0\d{1,2}[ -]?\d{3}[ -]?\d{3,4}\b", text), text

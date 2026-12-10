@@ -28,6 +28,8 @@ APP_NAME = "Tasman Ridge"
 WORKSPACE = "Tasman Ridge"
 MODULE = "Foreman"
 LETTER_HEAD = "Tasman Ridge Structures"
+# The letter heads ERPNext's installer creates (erpnext/setup/install.py).
+ERPNEXT_LETTER_HEADS = ["Company Letterhead", "Company Letterhead - Grey"]
 MILL_SCALE = "#27313B"
 CARDS_MODULE = "foreman.demo.cards"
 
@@ -83,7 +85,38 @@ def set_branding(ctx: SeedContext, tally: Tally) -> None:
 			"is_default": 1,
 		},
 	)
-	update_doc(tally, "Company", ctx.company, {"default_letter_head": LETTER_HEAD})
+	# ERPNext's print view asks for the company's phone and logo before printing its own formats,
+	# and refuses users who cannot edit the company, so both are filled in.
+	update_doc(
+		tally,
+		"Company",
+		ctx.company,
+		{"default_letter_head": LETTER_HEAD, "company_logo": MARK, "phone_no": company_data.PHONE},
+	)
+	move_to_letter_head(tally)
+
+
+def move_to_letter_head(tally: Tally) -> None:
+	"""Put the documents ERPNext stamped with its own default letter head on Tasman Ridge's.
+
+	ERPNext's installer makes one of its letter heads the default, and the history is posted before
+	this step, so every seeded transaction carries it and prints with ERPNext's grey header.
+	"""
+	doctypes = frappe.get_all(
+		"DocField",
+		filters={"fieldname": "letter_head", "fieldtype": "Link", "options": "Letter Head"},
+		pluck="parent",
+	)
+	for doctype in sorted(set(doctypes)):
+		meta = frappe.get_meta(doctype)
+		if meta.issingle or meta.istable or meta.is_virtual:
+			continue
+		filters = {"letter_head": ["in", ERPNEXT_LETTER_HEADS]}
+		count = frappe.db.count(doctype, filters)
+		if count:
+			# Submitted documents cannot be saved again; the letter head only affects printing.
+			frappe.db.set_value(doctype, filters, "letter_head", LETTER_HEAD, update_modified=False)
+			tally.update(doctype, count)
 
 
 # Number card colours: Espresso's ink tokens, which follow the theme. Step 9 reads at 7:1 or more
