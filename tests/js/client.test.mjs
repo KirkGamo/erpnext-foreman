@@ -300,3 +300,104 @@ test("a tab opened before another tab's first message joins that conversation", 
 	assert.equal(t.last("send_message").args.session, S);
 	assert.equal(t.client.has_other_tab_conversation(), false);
 });
+
+// The full page's list: switching between the user's conversations.
+
+const S2 = "ses_cccccccccccccccc";
+const T2 = "turn_dddddddddddddddd";
+
+function other_payload(text = "Other question") {
+	return {
+		ok: true,
+		session: { session: S2, title: text, status: "open", closed_reason: null },
+		turns: [
+			{
+				turn: T2,
+				status: "completed",
+				user_text: text,
+				activity: [],
+				text: "Other answer",
+				refs: [],
+				error: null,
+				last_seq: 3,
+			},
+		],
+		actions: [],
+	};
+}
+
+test("opening another conversation shows it and remembers it for the drawer", async () => {
+	const t = setup();
+	t.client.send("Hi");
+	t.last("send_message").resolve({ ok: true, session: S, turn: T });
+	await t.settle();
+	const opened = t.client.open_session(S2);
+	// The old conversation is cleared at once, so nothing of it shows under the new one.
+	assert.equal(t.state.session, S2);
+	assert.equal(t.state.turns.length, 0);
+	assert.deepEqual(t.last("get_session").args, { session: S2 });
+	t.last("get_session").resolve(other_payload());
+	assert.equal(await opened, "loaded");
+	assert.deepEqual(
+		t.state.turns.map((turn) => turn.text),
+		["Other answer"]
+	);
+	assert.equal(t.stored.get("session"), S2);
+	// The turn left running in the first conversation is not stopped.
+	assert.equal(t.last("stop_turn"), undefined);
+	// Its events no longer reach the screen.
+	t.client.on_event(event("text_delta", 1, { text: "late" }));
+	assert.deepEqual(
+		t.state.turns.map((turn) => turn.text),
+		["Other answer"]
+	);
+});
+
+test("an answer for the conversation left behind changes nothing", async () => {
+	const t = setup({ remembered: S });
+	t.client.recover();
+	const stale = t.last("get_session");
+	const opened = t.client.open_session(S2);
+	const fresh = t.last("get_session");
+	assert.notEqual(stale, fresh);
+	fresh.resolve(other_payload());
+	await opened;
+	stale.resolve(session_payload(2, "running"));
+	await t.settle();
+	assert.equal(t.state.session, S2);
+	assert.deepEqual(
+		t.state.turns.map((turn) => turn.turn),
+		[T2]
+	);
+	assert.equal(t.state.syncing, false);
+});
+
+test("a link to a conversation that is not the user's says so and keeps the one shown", async () => {
+	const t = setup({ remembered: S });
+	t.client.recover();
+	t.last("get_session").resolve(session_payload(2, "completed"));
+	await t.settle();
+	const opened = t.client.open_session(S2);
+	t.last("get_session").resolve({ ok: false, error: { code: "not_found", message: "gone" } });
+	await t.settle();
+	// The conversation shown before comes back.
+	assert.equal(t.state.session, S);
+	assert.deepEqual(t.last("get_session").args, { session: S });
+	t.last("get_session").resolve(session_payload(2, "completed"));
+	assert.equal(await opened, "not_found");
+	assert.equal(t.state.turns.length, 1);
+	assert.equal(t.stored.get("session"), S);
+});
+
+test("opening the conversation already shown only brings it up to date", async () => {
+	const t = setup({ remembered: S });
+	t.client.recover();
+	t.last("get_session").resolve(session_payload(2, "completed"));
+	await t.settle();
+	const before = t.calls.length;
+	t.client.open_session(S);
+	assert.equal(t.calls.length, before + 1);
+	assert.equal(t.state.turns.length, 1);
+	t.client.open_session(null);
+	assert.equal(t.calls.length, before + 1);
+});

@@ -1012,8 +1012,9 @@
 	try {
 		localStorage.removeItem(`foreman:session:${USER}`);
 		if (sc.stored) localStorage.setItem(`foreman:session:${USER}`, SESSION);
-		if (params.get("wide") === "1") localStorage.setItem(`foreman:wide:${USER}`, "1");
-		else localStorage.removeItem(`foreman:wide:${USER}`);
+		// "Wide" is the drawer dragged to its widest.
+		if (params.get("wide") === "1") localStorage.setItem(`foreman:width:${USER}`, "640");
+		else localStorage.removeItem(`foreman:width:${USER}`);
 	} catch (error) {
 		console.warn(error);
 	}

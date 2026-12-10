@@ -70,6 +70,44 @@ export function unique_refs(lists) {
 	return out;
 }
 
+// The full-page view is the Desk page named "foreman" (foreman/foreman/page/foreman):
+// /desk/foreman shows the current conversation and /desk/foreman/<session> a given one.
+export const FULL_PAGE = "foreman";
+const SESSION_ID = /^ses_[A-Za-z0-9]{1,64}$/;
+
+export function is_full_page(route) {
+	return Array.isArray(route) && route[0] === FULL_PAGE;
+}
+
+// The conversation a full-page route names, or null for /desk/foreman or anything that is not
+// a session id.
+export function full_page_session(route) {
+	if (!is_full_page(route)) return null;
+	const id = route[1] === undefined || route[1] === null ? "" : String(route[1]);
+	return SESSION_ID.test(id) ? id : null;
+}
+
+// The route array for frappe.set_route.
+export function full_page_route(session) {
+	return session && SESSION_ID.test(session) ? [FULL_PAGE, session] : [FULL_PAGE];
+}
+
+// Where "Open in side panel" goes back to: the last Desk path that is not the full page, kept in
+// this tab's session storage under return_key.
+export function return_key(user) {
+	return `foreman:return:${user}`;
+}
+
+export function return_path(path) {
+	if (typeof path !== "string" || !safe_desk_route(path)) return null;
+	// Desk may put a sidebar's slug in front: /desk/<shell>/foreman.
+	const segments = path
+		.replace(/^\/desk\/?/, "")
+		.split(/[?#]/)[0]
+		.split("/");
+	return segments.slice(0, 2).includes(FULL_PAGE) ? null : path;
+}
+
 // The page context sent with a message (docs/contracts.md 1.1, PageContext), from Desk's route
 // array (frappe.get_route()) and the path on screen.
 export function page_context(route, pathname) {

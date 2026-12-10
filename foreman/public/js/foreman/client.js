@@ -21,6 +21,8 @@ export function make_client(deps) {
 	let resync_attempts = 0;
 	// The reload in flight, so a prompt sent from outside the panel can wait for it.
 	let syncing = null;
+	// Bumped when the panel switches conversation, so an answer for the one it left changes nothing.
+	let generation = 0;
 
 	function remember_session() {
 		if (storage.get("session") !== (state.session || null)) {
@@ -38,17 +40,21 @@ export function make_client(deps) {
 	}
 
 	// Rebuild the conversation from get_session (contracts section 4, "Ordering and recovery").
+	// Resolves with what load_session made of it ("loaded", "gap", "not_found"), or undefined.
 	function resync({ from_watchdog = false } = {}) {
 		if (!state.session) return Promise.resolve();
 		if (state.syncing) return syncing || Promise.resolve();
 		const session = state.session;
+		const mine = generation;
 		turns.begin_sync(state);
 		const done = call("get_session", { session }, "GET").then(
 			(payload) => {
+				// The panel switched to another conversation, which has its own reload.
+				if (mine !== generation) return undefined;
 				if (state.session !== session) {
 					// The user started another conversation meanwhile.
 					turns.end_sync_failed(state, now());
-					return;
+					return undefined;
 				}
 				const result = turns.load_session(state, payload, now());
 				remember_session();
@@ -59,8 +65,10 @@ export function make_client(deps) {
 					return resync({ from_watchdog });
 				}
 				resync_attempts = 0;
+				return result;
 			},
 			() => {
+				if (mine !== generation) return undefined;
 				resync_attempts = 0;
 				const result = turns.end_sync_failed(state, now());
 				if (from_watchdog || result === "gap") {
@@ -164,6 +172,26 @@ export function make_client(deps) {
 		turns.announce(state, messages.new_conversation());
 	}
 
+	// Show another of the user's conversations (the full page's list, or a link to one). A turn
+	// still running in the one left behind carries on at the server, and its events are ignored
+	// here until the user comes back to it. Resolves with load_session's result, so a link to a
+	// conversation that is gone or not the user's can say so ("not_found"); the conversation shown
+	// before then comes back.
+	function open_session(session) {
+		if (!session) return Promise.resolve(undefined);
+		if (session === state.session) return resync();
+		const previous = state.session;
+		generation += 1;
+		syncing = null;
+		resync_attempts = 0;
+		turns.new_conversation(state);
+		state.session = session;
+		return resync().then((result) => {
+			if (result !== "not_found" || !previous || state.session) return result;
+			return open_session(previous).then(() => result);
+		});
+	}
+
 	// The watchdog, once a second while a turn is open: ask the server about a silent turn.
 	function tick() {
 		if (turns.needs_resync(state, now())) return resync({ from_watchdog: true });
@@ -230,6 +258,7 @@ export function make_client(deps) {
 		resend,
 		stop,
 		new_conversation,
+		open_session,
 		tick,
 		recover,
 		confirm: (id) => decide(id, "confirm"),

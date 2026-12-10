@@ -15,12 +15,11 @@
 			<button
 				type="button"
 				class="fm-icon-btn fm-expand"
-				:aria-label="__('Wider panel')"
-				:aria-pressed="wide ? 'true' : 'false'"
-				:title="wide ? __('Narrower panel') : __('Wider panel')"
-				@click="$emit('toggle-wide')"
+				:aria-label="__('Open full page')"
+				:title="__('Open full page, with all your conversations')"
+				@click="$emit('full-page')"
 			>
-				<Icon :name="wide ? 'collapse' : 'expand'" />
+				<Icon name="expand" />
 			</button>
 			<button
 				type="button"
@@ -43,11 +42,10 @@ export default {
 	name: "PanelHeader",
 	components: { Icon },
 	props: {
-		wide: { type: Boolean, default: false },
 		// Drawn when there is no context chip below the header to carry the rule.
 		ruled: { type: Boolean, default: false },
 	},
-	emits: ["new", "toggle-wide", "close"],
+	emits: ["new", "full-page", "close"],
 	data() {
 		return { glyph: GLYPH_SVG };
 	},

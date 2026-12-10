@@ -6,6 +6,7 @@
 // for when the dock is pinned, the sidebar is collapsed or the page hides the sidebar.
 
 import { GLYPH_SVG } from "./foreman/glyph";
+import { full_page_route, return_key, return_path } from "./foreman/routes";
 
 const PANEL_BUNDLE = "foreman_panel.bundle.js";
 const DRAWER_ID = "fm-drawer";
@@ -52,6 +53,45 @@ foreman.ask = function (text) {
 		.then((panel) => panel.ask(text))
 		.catch(show_open_error);
 };
+
+// The full-page view (/desk/foreman, a Desk page shipped by the app). Its page script calls this
+// once, with the page's wrapper; the panel bundle draws it.
+foreman.show_page = function (wrapper) {
+	const page = frappe.ui.make_app_page({
+		parent: wrapper,
+		title: __("Foreman"),
+		single_column: true,
+	});
+	if (!foreman.is_available()) {
+		const note = document.createElement("p");
+		note.className = "text-muted";
+		note.textContent = __(
+			"Foreman is turned off. Ask an administrator to turn it on in Foreman Settings."
+		);
+		page.main.get(0).append(note);
+		return Promise.resolve();
+	}
+	return load_panel()
+		.then((panel) => panel.mount_page(page))
+		.catch(show_open_error);
+};
+
+// The drawer's expand control: the same conversation on the full page.
+foreman.open_full_page = function (session) {
+	return frappe.set_route(full_page_route(session));
+};
+
+// The page before the full page, for its "Open in side panel" (store.leave_page). Kept for this
+// tab only, and per user.
+function remember_return_path() {
+	const path = window.location.pathname + window.location.search;
+	if (!return_path(path)) return;
+	try {
+		sessionStorage.setItem(return_key(frappe.session.user), path);
+	} catch {
+		// Without storage "Open in side panel" goes to the Desk home.
+	}
+}
 
 function show_open_error(error) {
 	console.error(error);
@@ -178,6 +218,8 @@ $(document).on("app_ready", () => {
 	if (!foreman.is_available()) return;
 	bind_shortcut();
 	add_launchers();
+	remember_return_path();
 	// The sidebar and its dock fill in their utilities after announcing themselves.
 	$(document).on("sidebar_setup page-change", () => setTimeout(add_launchers, 0));
+	$(document).on("page-change", () => setTimeout(remember_return_path, 0));
 });
