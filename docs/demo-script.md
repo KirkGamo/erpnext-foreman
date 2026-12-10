@@ -20,20 +20,28 @@ Prompts 1 and 7 are marked **cut if late**: skip them and the rest still tells t
 **The day before**
 
 - Rebuild from a clean clone if the code changed: `docker compose -f docker/compose.yaml up -d --build`.
-- Rehearse the eight prompts once and note anything that differs from this sheet.
+- Rehearse the eight prompts with the rehearsal script, which asks them over HTTP as the right users, signs off each proposal, discards the draft and writes a transcript with a pass or fail per prompt. With replay off it uses about 17 model requests; run it once live and once with replay on and `--mode replay` (see [docker/README.md](../docker/README.md#rehearsing-the-demo)):
+
+    ```powershell
+    Get-Content tests/live/rehearse.py | docker compose -f docker/compose.yaml exec -T backend env/bin/python - --out /tmp/rehearsal.md --mode live
+    docker compose -f docker/compose.yaml cp backend:/tmp/rehearsal.md rehearsal.md
+    ```
+
+- Note anything in the transcript that differs from this sheet.
 
 **Thirty minutes before**
 
 1. Start Docker Desktop and the stack: `docker compose -f docker/compose.yaml up -d` (about 40 seconds).
 2. Reset to the seeded state: `docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-reset --yes` (about 30 seconds). It warns if the snapshot is more than seven days old; if so, the day counts have drifted, and a fresh seed from an empty volume is better (see [docker/README.md](../docker/README.md#full-reset)).
-3. Open four browser profiles (one per user, because ERPNext keeps one sign-in per browser profile) at http://foreman.localhost:8080, and sign in as:
+3. Check which mode Foreman is in: `docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay status`. For a live demo it should say replay is off and the provider is `gemini`. The reset does not change it, because replay is kept in site config.
+4. Open four browser profiles (one per user, because ERPNext keeps one sign-in per browser profile) at http://foreman.localhost:8080, and sign in as:
     - Andrew Mackay, managing director: `andrew.mackay@tasmanridge.example.com`
     - Kiri Hemara, project manager: `kiri.hemara@tasmanridge.example.com`
     - Priya Sharma, purchasing officer: `priya.sharma@tasmanridge.example.com`
     - Sione Tupou, shop floor supervisor: `sione.tupou@tasmanridge.example.com`
-4. Set browser zoom so the panel and the page both read on the projector. Andrew, Priya and Sione start on the Tasman Ridge workspace. Kiri starts on the Harbour Warehouse project (`/desk/project/PROJ-0003`), because prompts 4 and 5 are asked there, one after the other.
-5. Check the model allowance: the free Gemini tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`, shown on the usage page of the Google AI Studio project. The demo uses about two requests per prompt, so 20 to 30 in all. Send one warm-up question in Sione's window ("How much 310UB40 do we have and where?"), then start a new conversation.
-6. Have ready: the backup video, the repository open on its pull requests, and [architecture.md](architecture.md).
+5. Set browser zoom so the panel and the page both read on the projector. Andrew, Priya and Sione start on the Tasman Ridge workspace. Kiri starts on the Harbour Warehouse project (`/desk/project/PROJ-0003`), because prompts 4 and 5 are asked there, one after the other.
+6. Check the model allowance: the free Gemini tier allows 15 requests a minute and 500 a day for `gemini-3.5-flash-lite`, shown on the usage page of the Google AI Studio project. The demo uses about two requests per prompt, so 20 to 30 in all. Send one warm-up question in Sione's window ("How much 310UB40 do we have and where?"), then start a new conversation.
+7. Have ready: the replay command, the backup video, the repository open on its pull requests, and [architecture.md](architecture.md).
 
 ## The problem (1 minute)
 
@@ -47,7 +55,8 @@ Say:
 
 Show, without Foreman:
 
-- The **Tasman Ridge workspace**: number cards such as projects at risk, overdue receivables, items below reorder level and overdue purchase orders, and two charts: overdue receivables by customer and monthly sales.
+- The **Tasman Ridge home workspace**, where every user lands after signing in. Andrew sees seven number cards (work orders to finish, items below reorder level, purchase orders awaiting goods, overdue purchase orders, projects at risk, open tasks overdue, overdue receivables), five charts, shortcuts to the daily documents, and an "Ask Foreman" block with starter questions for him. The cards and charts are filtered by what each role can read: Kiri sees six cards, Priya and Sione four.
+- The **apps screen** at `/desk`, which Frappe 16 always shows: its Foreman tile leads back to the workspace.
 - A **project**: Coastal Distribution Centre (`PROJ-0002`), with its tasks, estimate and costs.
 - A **bill of materials**: the PF-18 portal frame (`BOM-PF-18-001`), with its steel sections, plate, bolts and operations.
 - A **work order**: `MFG-WO-2026-00018` for 20 PF-18 frames on the Harbour Warehouse project.
@@ -60,7 +69,7 @@ Say: this is ERPNext v16 with six months of a small fabricator's trading, and ev
 
 Type: **How much 310UB40 do we have and where?**
 
-What appears: the activity line "Checking stock for 310UB40", then an answer: 56.4 m on hand, 38.4 m in the Raw Steel Yard and 18 m in Fabrication WIP, with 96 m on order. Expand the trace: Bin, "Item is 310UB40", 2 of 2 rows, and an "Open in list view" link.
+What appears: the activity line "Checking stock for 310UB40", then an answer: 56.4 m on hand, 38.4 m in the Raw Steel Yard and 18 m in Fabrication WIP, with 96 m on order, and a table by warehouse. Expand the trace: Bin, "Item is 310UB40", 2 of 2 rows, and an "Open in list view" link.
 
 Say:
 
@@ -82,7 +91,7 @@ Say:
 
 Type: **Who owes us money more than 30 days overdue? Draft reminders.**
 
-What appears: three invoices, $185,795 in total†: Coastal Developments $140,300 (51 days†), Pukeko Construction $30,763 (81 days†, the oldest), Northbank Industrial $14,733 (51 days†). Below, short reminder drafts as text in the answer.
+What appears: three invoices, $185,795 in total†: Coastal Developments $140,300 (51 days†), Pukeko Construction $30,763 (81 days†, the oldest), Northbank Industrial $14,733 (51 days†). Below, a short reminder draft as text in the answer, with a line saying the user sends it themselves.
 
 Say:
 
@@ -110,24 +119,27 @@ Stay on the Harbour Warehouse project and in the same conversation: "those short
 
 Type: **Raise a material request for those shortages against the Harbour project.**
 
-What appears: a docket for a purchase material request against PROJ-0003 with the three lines (71.6 m, 256.8 m, 174), "Checked by ERPNext. Nothing is saved until you sign it off.", the expiry time, and the buttons Create draft material request, Change and Discard.
+What appears: a docket for a purchase material request against PROJ-0003 with three lines: 410UB54 72 m, 360UB45 264 m and FAS-M20-60 174. Under "Assumed": the beams rounded up to whole 12 m lengths ("rounded up from 71.6 m to 72 m: 6 lengths of 12 m", and 256.8 m to 264 m, 22 lengths), and the warehouses: the Raw Steel Yard for the beams and the Consumables Store for the bolts, the source warehouses of work order MFG-WO-2026-00018. A warning says the bolts are still below their reorder level of 500. Then "Checked by ERPNext. Nothing is saved until you sign it off.", the expiry time, and the buttons Create draft material request, Change and Discard.
 
 Say:
 
 - The docket is the only strongly styled element in the panel, because it is where a document would be created. Every value on it is what ERPNext validated in a dry run, and every value the server assumed is listed.
+- Steel is bought in 12 m lengths and stocked in metres, so the request asks for whole lengths; the materials go to the yard and the store the work order draws from, not the project's site.
 - Nothing exists yet. Sign it off: the docket folds into a receipt with the draft's number. Open it in ERPNext: it is a draft, owned by Kiri, created with her permissions.
 
 ### 6. Purchase order (Priya, workspace)
 
-Type: **Order 2,000 M20 x 60 bolts from our usual supplier at the last price.**
+Type: **Order 2,000 M20 bolts from our usual supplier at the last price.**
 
-What appears: a purchase order docket for Pacific Fasteners Ltd, 2,000 FAS-M20-60 at $3.12, subtotal $6,240.00, GST 15% $936.00, total $7,176.00, with "Assumed" lines saying where the rate and date came from, and a note that the order clears the reorder level.
+What appears: a purchase order docket for Pacific Fasteners Ltd, 2,000 FAS-M20-60 at $3.12, subtotal $6,240.00, GST 15% $936.00, total $7,176.00. Under "Assumed": "Item taken as M20 x 60 bolt, grade 8.8 (FAS-M20-60).", "Supplier Pacific Fasteners Ltd, chosen as the usual supplier of the item.", the required-by date from a 2-day lead time, the rate from Pacific Fasteners' price in the Standard Buying price list, the Consumables Store, and the GST template. A note says the order brings projected stock from -174 to 1,826, above the reorder level of 500.
 
 Say:
 
+- "M20 bolts" could be the plain bolt or the holding-down bolt set; the server picked the closer match and says so on the docket. A bare "bolts" would make it ask which one.
 - The supplier, the rate and the GST were worked out in code and priced by ERPNext. The model never quotes a total.
 - At sign-off the server rebuilds the order from today's data. If the price had changed since the docket was shown, it refuses and says what moved.
-- Sign off, open the draft, then press Discard draft on the receipt: it is deleted, because it is still the same untouched draft and Priya may delete it.
+- Sign off and open the draft. Use **Print**, then **Download PDF**: the purchase order comes out with the Tasman Ridge letter head, rendered on the server by headless Chrome in about two seconds (the first after a restart takes longer). Drafts can be printed on this site.
+- Back in the panel, press Discard draft on the receipt: it is deleted, because it is still the same untouched draft and Priya may delete it.
 
 ### 7. Quotation (Kiri, same conversation or a new one) — cut if late
 
@@ -146,7 +158,7 @@ Say:
 
 Type: **Who owes us money more than 30 days overdue? Draft reminders.**
 
-What appears: the activity line shows a refusal ("Could not read Sales Invoice: no permission"), and the answer says he does not have permission to read sales invoices and that an administrator can grant access.
+What appears: the activity line shows a refusal ("Could not read Sales Invoice: no permission"), and the answer says he does not have access to sales invoices and that an administrator can grant it.
 
 Say:
 
@@ -169,16 +181,20 @@ Say:
 
 ## If it goes wrong
 
-| What happens                                                                                                                                                 | What to do                                                                                                                                                                                                                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A slow answer                                                                                                                                                | Wait; the turn has a 90-second deadline and ends with a message                                                                                                                                                                                                                     |
-| "Foreman couldn't reach the model. Try again in a moment." or "The model's usage limit was reached. Try again in a minute."                                  | Press Try again once. The free tier allows 15 requests a minute; pause briefly if you went fast                                                                                                                                                                                     |
-| "Today's free usage limit for the model is used up. It resets in about {n} hours; until then an administrator can choose another model in Foreman Settings." | The day's allowance for this model is gone. As Andrew, set the model in Foreman Settings (`/desk/foreman-settings`) to `gemini-3.1-flash-lite`, which has its own daily allowance. Changing the model closes open conversations, so start new ones. Otherwise play the backup video |
-| A wrong or odd answer                                                                                                                                        | Open the trace. The trace shows which records the figures came from, so a wrong sentence can be checked                                                                                                                                                                             |
-| The purchase order asks which M20 bolt you mean                                                                                                              | Answer "M20 x 60", or "the grade 8.8 bolt". Plain "M20 bolts" matches two items (#33)                                                                                                                                                                                               |
-| The stack is down                                                                                                                                            | Play the backup video and walk through the code and pull requests                                                                                                                                                                                                                   |
+The fallbacks, in order: replay mode, then the second Gemini model, then the backup video.
 
-Replay without a model: setting the provider to `scripted` in Foreman Settings runs without any model call, but today it replays only the 310UB40 stock question; it cannot run the rest of the demo (#33). Changing the provider also closes open conversations.
+| What happens                                                                                                                                                 | What to do                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A slow answer                                                                                                                                                | Wait; the turn has a 90-second deadline and ends with a message                                                                                                                                                                                             |
+| "Foreman couldn't reach the model. Try again in a moment." or "The model's usage limit was reached. Try again in a minute."                                  | Press Try again once. The free tier allows 15 requests a minute; pause briefly if you went fast. If it keeps failing, switch to replay                                                                                                                      |
+| "Today's free usage limit for the model is used up. It resets in about {n} hours; until then an administrator can choose another model in Foreman Settings." | Switch to replay (below). If replay is not an option, as Andrew set the model in Foreman Settings (`/desk/foreman-settings`) to `gemini-3.1-flash-lite`, which has its own daily allowance; changing the model closes open conversations, so start new ones |
+| No network at all                                                                                                                                            | Switch to replay: it needs no model and no network                                                                                                                                                                                                          |
+| In replay, an answer suggests other questions to ask                                                                                                         | The question was not close enough to a demo prompt, or had a different number or code. Ask the prompt as written on this sheet                                                                                                                              |
+| In replay, prompt 5 says it needs the shortages first                                                                                                        | Prompt 4 was not asked in this conversation. Ask prompt 4, then prompt 5, in the same conversation                                                                                                                                                          |
+| A wrong or odd answer                                                                                                                                        | Open the trace. The trace shows which records the figures came from, so a wrong sentence can be checked                                                                                                                                                     |
+| The stack is down                                                                                                                                            | Play the backup video and walk through the code and pull requests                                                                                                                                                                                           |
+
+**Replay mode.** Run `docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay on`, check it with `foreman-replay status`, then start a new conversation in each window: a conversation that was open ends at its next message. Replay answers the eight prompts from a committed script without any model call. The tools still run as the signed-in user, so figures, permission refusals and dockets are real and sign-off works the same way; only the words are scripted. Questions off the script get a short answer suggesting the demo questions. Nothing in the panel says an answer was replayed, so say it out loud. `foreman-replay off` goes back to the model; start new conversations again after it.
 
 Fallback line: "The model is a free tier with a daily cap. The permissions, the docket and the audit trail are on the site and in the code, so let me show those."
 
@@ -201,4 +217,5 @@ Fallback line: "The model is a free tier with a daily cap. The permissions, the 
 | Are we locked in to one AI vendor?                                      | No. The provider sits behind one interface; Gemini, Anthropic, any OpenAI-compatible endpoint and a scripted replay all plug in                                                                                                                                                                                                                      |
 | How would it work with our data?                                        | The same app installs on any ERPNext site. The domain tools answer generic questions (stock, shortages, project cost, receivables); new ones are written for the questions your people ask most                                                                                                                                                      |
 | How long does a migration take?                                         | For a single-entity fabricator with a small set of customisations, about five to eight months from discovery to the end of a parallel run; [fit-gap.md](fit-gap.md#migration-outline) has the phases                                                                                                                                                 |
+| Was that answer scripted? (in replay)                                   | The words were; the figures were not. Replay scripts what the model would say and nothing else: the tools ran as the signed-in user against today's data, with the same permission checks and sign-off                                                                                                                                               |
 | Why not Frappe's own Flow framework?                                    | Flow shipped in this Frappe version and I have not evaluated it. Foreman's tool and permission layer (tools that run as the user, the allowlists, the sign-off and the audit) would carry over to it or to any other agent framework                                                                                                                 |
