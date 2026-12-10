@@ -215,9 +215,29 @@ LIFECYCLE_STATE = Column("ProductLifecycleStateId")
 # D365's party types (DirPartyBaseType) to ERPNext's customer and supplier types.
 PARTY_TYPES = {"organization": "Company", "person": "Individual"}
 
-# OnHoldStatus values (the CustVendorBlocked enum). "No" and "Never" both mean not on hold; "Never"
-# also exempts the account from D365's automatic hold for inactivity, which ERPNext does not have.
-NOT_HELD = ("", "no", "never")
+# OnHoldStatus values, compared without case or spaces. "No" and "Never" both mean not on hold;
+# "Never" also exempts the account from D365's automatic hold for inactivity, which ERPNext does not
+# have. What each hold stops, for the notes:
+HOLDS = {
+	"all": "every transaction",
+	"invoice": "invoicing",
+	"payment": "payments",
+	"requisition": "requisitions",
+	"purchaseorder": "purchase orders",
+}
+KNOWN_HOLDS = "No, Invoice, All, Payment, Requisition, Purchase order, Never"
+
+
+def _hold(reader: _Reader) -> str:
+	"""The OnHoldStatus as a key of HOLDS, or empty when the account is not on hold."""
+	value = reader.text(ON_HOLD)
+	key = value.casefold().replace(" ", "")
+	if key in ("", "no", "never"):
+		return ""
+	if key not in HOLDS:
+		reader.problems.append(f"on-hold status '{value}' is not one D365 uses ({KNOWN_HOLDS})")
+		return ""
+	return key
 
 
 def _name(reader: _Reader, name_column: Column, party_type: str, what: str) -> tuple[str, str, str]:
@@ -302,24 +322,16 @@ def _customer(reader: _Reader) -> PartyRecord:
 	key = reader.text(CUSTOMER_ACCOUNT)
 	party_type = _party_type(reader, PARTY_TYPE)
 	name, first, last = _name(reader, ORGANIZATION_NAME, party_type, "customer")
-	hold = reader.text(ON_HOLD)
-	on_hold = False
-	if hold.casefold() in NOT_HELD:
-		pass
-	elif hold.casefold() == "all":
-		on_hold = True
-	elif hold.casefold() == "invoice":
-		on_hold = True
+	hold = _hold(reader)
+	# ERPNext has one customer block, which stops every transaction.
+	on_hold = hold in ("all", "invoice")
+	if hold == "invoice":
 		reader.notes.append(
 			"is on hold for invoicing in D365; ERPNext blocks a customer for every transaction, so it is blocked"
 		)
-	elif hold.casefold() in ("payment", "requisition"):
+	elif hold and not on_hold:
 		reader.notes.append(
-			f"is on hold for {hold.casefold()}s in D365; ERPNext has no such customer hold, so it is not blocked"
-		)
-	else:
-		reader.problems.append(
-			f"on-hold status '{hold}' is not one D365 uses (No, Invoice, All, Payment, Requisition, Never)"
+			f"is on hold for {HOLDS[hold]} in D365; ERPNext has no such customer hold, so it is not blocked"
 		)
 
 	territory = reader.mapping.default("territory")
@@ -353,19 +365,11 @@ def _vendor(reader: _Reader) -> PartyRecord:
 	key = reader.text(VENDOR_ACCOUNT)
 	party_type = _party_type(reader, VENDOR_PARTY_TYPE)
 	name, first, last = _name(reader, VENDOR_NAME, party_type, "vendor")
-	hold = reader.text(ON_HOLD)
-	hold_type = ""
-	if hold.casefold() in NOT_HELD:
-		pass
-	elif hold.casefold() in VENDOR_HOLDS:
-		hold_type = VENDOR_HOLDS[hold.casefold()]
-	elif hold.casefold() == "requisition":
+	hold = _hold(reader)
+	hold_type = VENDOR_HOLDS.get(hold, "")
+	if hold and not hold_type:
 		reader.notes.append(
-			"is on hold for requisitions in D365; ERPNext has no requisition hold, so it is not held"
-		)
-	else:
-		reader.problems.append(
-			f"on-hold status '{hold}' is not one D365 uses (No, Invoice, All, Payment, Requisition, Never)"
+			f"is on hold for {HOLDS[hold]} in D365; ERPNext has no such supplier hold, so it is not held"
 		)
 	return PartyRecord(
 		key=key,

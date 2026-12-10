@@ -349,6 +349,8 @@ def test_a_good_vendor_row_from_an_upper_case_export_becomes_a_record() -> None:
 		("Invoice", "Invoices"),
 		("Payment", "Payments"),
 		("Requisition", ""),
+		("Purchase order", ""),
+		("PurchaseOrder", ""),
 	],
 )
 def test_vendor_holds_map_to_supplier_hold_types(hold: str, hold_type: str) -> None:
@@ -356,8 +358,10 @@ def test_vendor_holds_map_to_supplier_hold_types(hold: str, hold_type: str) -> N
 	assert (result.record.on_hold, result.record.hold_type) == (bool(hold_type), hold_type)
 	if hold == "Requisition":
 		assert result.notes == (
-			"is on hold for requisitions in D365; ERPNext has no requisition hold, so it is not held",
+			"is on hold for requisitions in D365; ERPNext has no such supplier hold, so it is not held",
 		)
+	if hold.startswith("Purchase"):
+		assert result.notes[0].startswith("is on hold for purchase orders in D365")
 
 
 @pytest.mark.parametrize(
