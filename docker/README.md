@@ -155,11 +155,15 @@ Set `HEADED=1` to watch it, or `FOREMAN_URL` for a site at another address.
 
 ### Usage dashboard
 
-System Managers see Foreman's usage over the last 30 days on the **Foreman usage** workspace, under Assistant records in the Tasman Ridge sidebar: questions, people, answer times, tool calls, refusals, proposals, tokens and the estimated model cost. Cost estimates need the prices per million tokens in Foreman Settings, under Prices for cost estimates; they default to 0. A site seeded before the dashboard existed gets it, and the Foreman mark as its favicon, from a seed run:
+System Managers see Foreman's usage for today and the 29 days before it on the **Foreman usage** workspace, under Assistant records in the Tasman Ridge sidebar: questions, people, answer times, tool calls, refusals, proposals, tokens and the estimated model cost. The figures are worked out at most once a minute. Cost estimates need the prices per million tokens in Foreman Settings, under Prices for cost estimates; they default to 0. The cost card names the price currency and shows six decimal places. A site seeded before the dashboard existed gets it from a seed run, which leaves the Tasman Ridge mark as the site's favicon:
 
 ```powershell
 docker compose -f docker/compose.yaml exec -T backend bench --site foreman.localhost foreman-seed
 ```
+
+Turns from before `answered_by` was recorded get it from their conversation's provider and model when the site migrates (`foreman/patches/set_turn_answered_by.py`, run by `bench migrate`, which the stack runs on every start); any left without one count as unknown, not as model usage.
+
+`/favicon.ico` redirects (302, cached for an hour) to the site's favicon: Website Settings' favicon when one is set, as the demo seed does, or else the Foreman mark. A favicon set to anything but a path on the site falls back to the Foreman mark.
 
 ### Loading D365 exports
 
