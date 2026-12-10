@@ -285,6 +285,27 @@ def test_customers_group_by_id_not_name() -> None:
 	]
 
 
+def test_what_a_customer_owes_is_written_out_for_a_reminder() -> None:
+	groups = domain.overdue_by_customer(INVOICES, TODAY, 0)["customers"]
+	coastal, pukeko = groups[0], groups[1]
+	assert domain.owed_sentence(pukeko["invoices"], pukeko["total"], "NZD", TODAY) == (
+		"Invoice SINV-11 for $30,763 was due on 20 Sep and is 81 days overdue."
+	)
+	assert domain.owed_sentence(coastal["invoices"], coastal["total"], "NZD", TODAY) == (
+		"Invoices SINV-13 ($140,300, due 20 Oct, 51 days overdue) and SINV-26 ($50,175, due 9 Dec, "
+		"1 day overdue) are overdue, $190,475 in total."
+	)
+
+
+def test_a_long_list_of_invoices_names_the_oldest_and_counts_the_rest() -> None:
+	many = [_invoice(f"SINV-{n}", "X", date(2026, 11, n), 100) for n in range(1, 6)]
+	group = domain.overdue_by_customer(many, TODAY, 0)["customers"][0]
+	assert domain.owed_sentence(group["invoices"], group["total"], "NZD", TODAY) == (
+		"Invoices SINV-1 ($100.00, due 1 Nov, 39 days overdue), SINV-2 ($100.00, due 2 Nov, 38 days "
+		"overdue), SINV-3 ($100.00, due 3 Nov, 37 days overdue) and 2 more are overdue, $500.00 in total."
+	)
+
+
 def test_mixed_currencies_are_reported() -> None:
 	result = domain.overdue_by_customer(
 		[_invoice("A", "X", date(2026, 11, 1), 10), _invoice("B", "Y", date(2026, 11, 1), 5, "AUD")], TODAY, 0
