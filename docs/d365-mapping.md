@@ -134,7 +134,7 @@ It is an administrator's command line tool. The assistant has no tool for it and
 
 ### Running it
 
-A dry run is the default. It reads the file, checks every row against the site, and reports what it would do; it writes nothing.
+A dry run is the default. It reads the file, checks every row against the site, then writes each row inside the transaction exactly as a committed run would, so ERPNext's own validation runs, and rolls everything back. It reports what a committed run would do; nothing it wrote is kept.
 
 ```powershell
 docker compose -f docker/compose.yaml exec -T backend bench --site foreman.localhost foreman-import-d365 customers
@@ -148,7 +148,9 @@ docker compose -f docker/compose.yaml cp mapping.toml backend:/tmp/mapping.toml
 docker compose -f docker/compose.yaml exec -T backend bench --site foreman.localhost foreman-import-d365 customers /tmp/customers.csv --map /tmp/mapping.toml
 ```
 
-Add `--commit` to write. A committed run writes one file in one transaction: if ERPNext refuses any row, the whole file is rolled back, the report says which row and why, and the command exits with status 1. Rejected rows are never written; the rest of the file is.
+Give absolute paths inside the container. Bench runs the command from `/home/frappe/frappe-bench/sites`, so a relative path is read from there.
+
+Add `--commit` to write. A committed run writes one file in one transaction. Rows the loader rejects (a missing value, an unmapped code, a name clash) are skipped and the rest of the file is written. A row ERPNext itself refuses is different: the whole file is rolled back, the report says which row and why, and the command exits with status 1. Each row is written in its own savepoint, so the report lists every row ERPNext refused, not only the first. The dry run makes the same writes, so it shows those refusals too, says a commit would roll back, and exits with status 1; a file whose dry run is clean commits.
 
 The three files do not refer to one another, so they load in any order.
 
@@ -195,16 +197,26 @@ Notes
 Columns not loaded (7): NameAlias, AddressDescription, DeliveryTerms, PaymentMethod, LanguageId, InvoiceAccount, CredManAccountStatusId
 ```
 
-Rejections stop a row; notes do not. An update lists each field that changes, old value to new. The samples are built to show each kind of rejection: in the vendor file a missing name, an unknown vendor group, an unmapped payment term and a repeated account; in the product file a missing item number, an unmapped unit, an unknown item group, and `FAS-M24-80`, which the demo seed already created and the loader therefore will not touch.
+Rejections stop a row; notes do not. An update lists each field that changes, as ERPNext stored it before and after, so a value ERPNext cleans on save (an ampersand in a description is kept as `&amp;`) is not reported as a change on the next run. The samples are built to show each kind of rejection: in the vendor file a missing name, an unknown vendor group, an unmapped payment term and a repeated account; in the product file a missing item number, an unmapped unit, an unknown item group, and `FAS-M24-80`, which the demo seed already created and the loader therefore will not touch. The product file's last row, `FAS-NUT-M16`, has an ampersand in its name and description.
+
+Six sample products belong to the HEAT tracking group, which the mapping file turns into batch tracking. ERPNext refuses batch or serial tracking on a new item while **Activate Serial / Batch No for Item** is off in Stock Settings. While it is off, the dry run rejects those rows (GRT-32 is already rejected for its unit, so five more lines):
+
+```text
+  Row 2 (460UB67): tracks batches, but Activate Serial / Batch No for Item is off in Stock Settings; turn it on, or map its tracking dimension group to none
+```
+
+and the product file reports 10 to create and 9 rejected. With the setting on, those five rows are created with Has Batch No set instead: 15 to create and 4 rejected.
 
 ### How rows are matched
 
 Each record remembers where it came from in a custom field this app installs: **D365 customer account** on Customer, **D365 vendor account** on Supplier and **D365 item number** on Item (unique, in the standard filters). ERPNext has no field for a foreign system's key; the item code could carry the item number, but nothing would then tell a loaded item from one created in ERPNext.
 
-- A row whose account or item number is already on a record updates that record. A second run of the same file reports every row as unchanged.
+- A row whose account or item number is already on a record updates that record. A second run of the same file reports every loaded row as unchanged and writes nothing; rows rejected the first time are rejected again.
 - A row whose name (or, for products, item code) already belongs to a record without the key is rejected: the loader never changes a record that did not come from D365. To adopt an existing record, put the D365 account or item number in its field and run the file again.
 - An account or item number that appears on two rows rejects both rows; which one is right is for a person to decide.
-- An empty value in the file leaves the ERPNext value as it is, and nothing is ever deleted: an update adds a missing email, phone or item tax template rather than replacing the ones already there.
+- An empty value in the file leaves the ERPNext value as it is, and nothing is ever deleted: an update adds a new email, phone or item tax template and makes the email or phone primary, keeping the ones already there. The report shows the contact's emails or phones before and after.
+- An address or contact is saved only when the file changes it. A primary address that is also linked to other records is left as it is, with a note, so one party's export cannot rewrite another's address.
+- Releasing a vendor's hold clears its hold type as well.
 
 ### The mapping file
 
@@ -241,7 +253,7 @@ Group codes, terms of payment, tax groups, units and the like are set up per com
 | SalesDistrict                                                                    | Territory                                    | Through `sales_districts`; blank takes the default territory                                                                                                                              |
 | TaxExemptNumber                                                                  | Tax ID                                       |                                                                                                                                                                                           |
 | AddressStreet, AddressCity, AddressState, AddressZipCode, AddressCountryRegionId | Billing address, set as the primary address  | The street's first line is address line 1, the rest line 2. No street or city: loaded without an address, with a note                                                                     |
-| PrimaryContactEmail, PrimaryContactPhone                                         | Primary contact                              | A company's contact carries its name, as ERPNext's own quick entry does; a malformed email is left out with a note                                                                        |
+| PrimaryContactEmail, PrimaryContactPhone                                         | Primary contact                              | A company's contact carries its name, as ERPNext's own quick entry does; an email or phone number ERPNext would not accept is left out with a note                                        |
 
 Read and ignored when present: every other column, listed in the report. In the sample: NameAlias, AddressDescription, DeliveryTerms, PaymentMethod, LanguageId, InvoiceAccount and CredManAccountStatusId. Credit management, delivery terms, payment methods, invoice accounts and the remaining address, contact and party columns would each need a decision in a real migration.
 
@@ -275,7 +287,7 @@ Ignored in the sample: VendorSearchName, AddressDescription, DefaultVendorPaymen
 | InventoryUnitSymbol                                       | Default Unit of Measure                        | Required, through `units`                                                                                                                                                                         |
 | PurchaseUnitSymbol, SalesUnitSymbol                       | Default purchase and sales units               | A unit that differs from the inventory unit needs a conversion factor, which lives in D365's unit conversions; it is left off with a note                                                         |
 | ItemModelGroupId                                          | Valuation Method                               | Through `item_model_groups`; stock items only                                                                                                                                                     |
-| TrackingDimensionGroupName                                | Has Batch No, Has Serial No                    | Through `tracking_dimension_groups`; the sample's HEAT group (steel tracked by heat number) becomes batch tracking                                                                                |
+| TrackingDimensionGroupName                                | Has Batch No, Has Serial No                    | Through `tracking_dimension_groups`; the sample's HEAT group (steel tracked by heat number) becomes batch tracking. Needs Activate Serial / Batch No for Item on in Stock Settings                |
 | NetProductWeight                                          | Weight Per Unit, in the unit from `[defaults]` |                                                                                                                                                                                                   |
 | UnitCost                                                  | Valuation Rate                                 |                                                                                                                                                                                                   |
 | SalesSalesTaxItemGroupCode, PurchaseSalesTaxItemGroupCode | Item Tax Template rows                         | Through `item_tax_groups`                                                                                                                                                                         |
@@ -285,7 +297,7 @@ Ignored in the sample: ProductNumber, StorageDimensionGroupName, BOMUnitSymbol, 
 
 ### Where the column names come from
 
-Column names are the attribute names in Microsoft's Common Data Model reference for each entity, which is generated from the entity metadata. Microsoft's data entity pages write the same names in upper case (`INVENTORYUNITSYMBOL`), so the loader matches headers without regard to case, and ignores spaces and a byte order mark. Checked on 10 December 2026:
+Column names are the attribute names in Microsoft's Common Data Model reference for each entity, which is generated from the entity metadata. Microsoft's data entity pages write the same names in upper case (`INVENTORYUNITSYMBOL`), so the loader matches headers without regard to case, and ignores spaces (`Customer Account` matches `CustomerAccount`) and a byte order mark. A header that has two spellings of the same field, such as both `ProductGroupId` and `ItemGroup`, is refused rather than one being picked. Checked on 10 December 2026:
 
 - Customers V3: [CustCustomerV3Entity in the Common Data Model reference](https://learn.microsoft.com/en-us/common-data-model/schema/core/operationscommon/entities/finance/accountsreceivable/custcustomerv3entity) (page metadata dated 22 February 2022) and the [Customers V3 entity page](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/entity-customers-v3-customerv3).
 - Vendors V2: [VendVendorV2Entity in the Common Data Model reference](https://learn.microsoft.com/en-us/common-data-model/schema/core/operationscommon/entities/supplychain/procurementandsourcing/vendvendorv2entity) (22 February 2022).
@@ -293,13 +305,18 @@ Column names are the attribute names in Microsoft's Common Data Model reference 
 - ProductName and ProductDescription, and the allowed values of ProductType (Item, Service; default Item) and ProductSubType (Product, ProductMaster): [Products V2 entity page](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/entity-products-v2-productsv2) (1 September 2026) and [EcoResProductV2Entity in the Common Data Model reference](https://learn.microsoft.com/en-us/common-data-model/schema/core/operationscommon/entities/supplychain/productinformationmanagement/ecoresproductv2entity).
 - PartyType values (Organization, Person; default Organization): [Customer definitions entity page](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/entity-customer-definitions-customerbase).
 - OnHoldStatus values (No, Invoice, All, Payment, Requisition, Purchase order, Never) and what each stops: [Set up vendor accounts](https://learn.microsoft.com/en-us/dynamics365/supply-chain/procurement/set-up-vendor-accounts) (12 November 2026) and the training module [Create vendors](https://learn.microsoft.com/en-us/training/modules/configure-accounts-payable-dyn365-finance/8-create-vendors) (7 December 2026).
+- File encoding: [Data import and export jobs overview](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/fin-ops/data-entities/data-import-export-job) (8 September 2026). It recommends a Unicode code page for import and export, says the built-in Unicode source formats have Unicode in their names, and lists the code pages to choose from: 1200 and 1201 (UTF-16), 12000 and 12001 (UTF-32), 65000 (UTF-7) and 65001 (UTF-8). The loader reads UTF-8, UTF-16 and UTF-32 files that start with a byte order mark, and UTF-8 without one.
 
 What I could not settle:
 
 - Microsoft's Released products V2 page calls two fields `ITEMGROUP` and `PURCHUNITSYMBOL`, where the Common Data Model reference has `ProductGroupId` and `PurchaseUnitSymbol`. The loader reads either spelling.
 - The Common Data Model pages are dated 2022 and do not give enum values. A later D365 release may add columns (the loader lists any it does not read) or values (an unknown OnHoldStatus rejects the row rather than guessing).
 - Both hold pages give the values as labels and describe vendors. I found no page showing how an export spells "Purchase order", so the loader accepts it with or without the space, and assumes customers use the same values (Customers V3 and Vendors V2 both name the column OnHoldStatus).
-- The export format itself (UTF-8 with a byte order mark, quoted values, Windows line endings) is what the loader is built and tested to accept. I have not had a D365 environment to export from, so the samples are built from the documented column names rather than copied from a real export.
+- The encoding page does not say which code page the built-in CSV-Unicode format uses, or whether D365 writes a byte order mark. A UTF-16 file without one would be refused as not valid UTF-8; UTF-7 is not read. The samples are UTF-8 with a byte order mark and quoted values; the unit tests also cover Windows line endings, also cover UTF-16 and UTF-32. I have not had a D365 environment to export from, so the samples are built from the documented column names rather than copied from a real export.
+
+### Limits of the dry run
+
+The dry run's writes are rolled back with the transaction, but one thing happens outside it: ERPNext indexes each Item it saves in its item search index straight away. After a dry run or a rolled-back run of products, the index can hold item codes that do not exist; ERPNext drops names it cannot find when it answers a search, so they never reach a user. Customers and suppliers have no such step.
 
 ### Out of scope
 
