@@ -187,6 +187,9 @@ class ReplayScript:
 	entries: tuple[ReplayEntry, ...]
 	fallback: str
 	pause_ms: int = 0
+	# Follows the fallback when the asker has questions the script answers; {0} is those questions,
+	# quoted with their own closing punctuation.
+	suggest: str = "Try asking {0}"
 
 	@classmethod
 	def from_data(cls, data: Mapping[str, Any]) -> ReplayScript:
@@ -194,7 +197,18 @@ class ReplayScript:
 			entries=tuple(ReplayEntry.from_data(entry) for entry in data["entries"]),
 			fallback=data["fallback"],
 			pause_ms=int(data.get("pause_ms", 0)),
+			suggest=data.get("suggest", "Try asking {0}"),
 		)
+
+	def fallback_for(self, suggestions: Sequence[str]) -> str:
+		"""The fallback answer, suggesting those of the asker's own starter prompts the script
+		answers, so nobody is pointed at a question they may not ask."""
+		answerable = [text for text in dict.fromkeys(suggestions) if self.match(text)][:3]
+		if not answerable:
+			return self.fallback
+		quoted = [f'"{text}"' for text in answerable]
+		joined = quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " or " + quoted[-1]
+		return f"{self.fallback} {self.suggest.format(joined)}"
 
 	def match(self, asked: str) -> ReplayEntry | None:
 		"""The entry the question is closest to, if it is close enough; the first on a tie. A question
@@ -300,10 +314,12 @@ def chunks(text: str) -> list[str]:
 @dataclass
 class ReplayClient:
 	"""Answers from a `ReplayScript`. `on_play` hears which entry each question matched (None for the
-	fallback), for the operator's log."""
+	fallback), for the operator's log. `suggestions` are the asker's starter prompts, for the
+	fallback."""
 
 	script: ReplayScript
 	on_play: Callable[[str, str | None], None] | None = None
+	suggestions: tuple[str, ...] = ()
 	_steps: list[ReplayStep] = field(default_factory=list)
 
 	def stream_turn(
@@ -324,7 +340,9 @@ class ReplayClient:
 			entry = self.script.match(asked)
 			if self.on_play:
 				self.on_play(asked, entry.key if entry else None)
-			self._steps = list(entry.steps) if entry else [ReplayStep(say=self.script.fallback)]
+			self._steps = (
+				list(entry.steps) if entry else [ReplayStep(say=self.script.fallback_for(self.suggestions))]
+			)
 		step = self._steps.pop(0) if self._steps else ReplayStep()
 		result = results[-1] if results else None
 		if result is not None and result.is_error and step.if_error is not None:
@@ -389,7 +407,8 @@ def switch(state: str, site: str, on: bool, provider: str) -> Switch:
 			True,
 			f"Replay is on for {site}. New conversations answer the demo prompts from the script; a "
 			"conversation already open ends at its next message, with a prompt to start a new one. "
-			"Workers pick this up within a minute. Each replayed question is logged to logs/foreman.log.",
+			"This applies to the next message, in every process. Each replayed question is logged to "
+			"logs/foreman.log.",
 		)
 	if not on:
 		return Switch(None, f"Replay was not on for {site}; nothing changed.{warning}")

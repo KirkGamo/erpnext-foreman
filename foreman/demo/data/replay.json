@@ -1,6 +1,7 @@
 {
 	"pause_ms": 60,
-	"fallback": "I can't answer that one just now. Try asking how much 310UB40 we have and where, which projects are over budget or running late, who owes us money more than 30 days overdue, or whether we can build 20 PF-18 portal frames this week.",
+	"fallback": "I can't answer that one just now.",
+	"suggest": "Try asking {0}",
 	"entries": [
 		{
 			"name": "stock-310UB40",
