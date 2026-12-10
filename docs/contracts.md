@@ -115,7 +115,7 @@ The model is always given the whole registry, in registration order. Tools are n
 
 ### 1.4 Domain tool results
 
-A domain tool (`check_bom_shortage`, `get_project_health`, `get_overdue_receivables`, `get_purchase_orders_due`, `get_reorder_status`, `get_purchase_price_history`) answers one demo question in one call. The model is small and poor at arithmetic, so the result carries the answer ready to phrase, and the raw rows behind it stay out.
+A domain tool (`check_bom_shortage`, `get_project_health`, `get_overdue_receivables`, `get_purchase_orders_due`, `get_reorder_status`, `get_purchase_price_history`, `trace_heat`) answers one demo question in one call. The model is small and poor at arithmetic, so the result carries the answer ready to phrase, and the raw rows behind it stay out.
 
 - `display`: the table an answer should show. `columns` is at most four short headings; `rows` is at most eight rows of strings, written as the answer shows them (money as `$244,737`, under $1,000 as `$3.12`; dates as `26 Nov`, with the year only when it is not this year; quantities with a short unit, `71.6 m`). When there are more rows, `more_rows_not_shown` says how many. A one-row display is meant to be said in a sentence.
 - `key_facts`: at most eight self-contained sentences, each with its figures already written out (`3 invoices more than 30 days overdue, $185,795 in total, from 3 customers.`). Together with `display` these are the only figures the model needs.
@@ -125,6 +125,7 @@ A domain tool (`check_bom_shortage`, `get_project_health`, `get_overdue_receivab
 - Rounding happens once, on figures returned (quantities 3 places, money 2, unit prices 4, percentages 1, half up); sums are taken before rounding.
 - `refs` link only the records the answer is about (the late orders, the flagged projects, the customers who owe most), at most four.
 - "Today" is the date in the site's time zone, which is what ERPNext's due dates and end dates mean.
+- `trace_heat` takes exactly one of a heat, a work order, a project or an item. Its core record types are Batch, Serial and Batch Bundle and Stock Entry (plus the record named as input). From a heat its `key_facts` end with the reconciliation `<received> received = <used> used in <n> work orders + <in stock> in stock`, adding `+ <q> out other ways` when stock left by any other route; `display` has the columns Where, Quantity, Record, Date. Backward, `display` has the columns Heat, Section, Used, Mill certificate. What each work order made, project names and delivery notes are supplementary. Finished items are not tracked by heat, so deliveries are those of the work order's sales order for the item made, on or after it finished, and `deliveries_note` says so. It reads at most 500 movements and 200 manufacture entries and says so in `not_counted` when it hits either.
 
 ## 2. LLM client
 
