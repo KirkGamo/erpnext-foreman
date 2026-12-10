@@ -205,7 +205,7 @@ def mcp_tool_calls(filters: str | dict | None = None) -> dict:
 
 @frappe.whitelist()
 def proposals_prepared(filters: str | dict | None = None) -> dict:
-	"""Proposals of every kind."""
+	"""Proposals of every kind: new drafts and changes to drafts alike."""
 	return _card("prepared", ACTION)
 
 
