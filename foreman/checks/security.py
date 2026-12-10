@@ -22,6 +22,7 @@ from foreman.agent import actions
 from foreman.agent.tooling import ToolContext, ToolResult
 from foreman.codec import dumps, loads
 from foreman.context import user_context
+from foreman.demo import cards
 from foreman.settings import load_config
 from foreman.store import ACTION, SESSION, TURN
 from foreman.times import to_db, utcnow
@@ -565,8 +566,44 @@ def no_confirming_tool() -> str:
 	return "the model can only propose"
 
 
+def card_method(user: str, name: str) -> Callable[[], str]:
+	"""A home workspace card counts only for a user who may read what it counts, and refuses
+	otherwise: select permission, which `get_list` accepts, is not enough."""
+
+	def check() -> str:
+		frappe.set_user(user)
+		try:
+			doctype = cards.COUNTS[name]
+			method = getattr(cards, name)
+			if frappe.has_permission(doctype, "read"):
+				value = method()["value"]
+				expect(isinstance(value, int), f"returned {value!r}")
+				return f"{value} (reads {doctype})"
+			return raises(frappe.PermissionError, method)
+		finally:
+			frappe.set_user("Administrator")
+
+	return check
+
+
+def card_checks() -> list[tuple[str, Callable[[], str]]]:
+	items = [
+		(f"{label}: card {name}", card_method(user, name))
+		for label, user in (("supervisor", SUPERVISOR), ("purchasing officer", PURCHASING))
+		for name in cards.CARD_METHODS
+	]
+	items.append(
+		(
+			"supervisor: overdue tasks card refused",
+			lambda: _as(SUPERVISOR, lambda: raises(frappe.PermissionError, cards.overdue_tasks)),
+		)
+	)
+	return items
+
+
 def write_checks() -> list[tuple[str, Callable[[], str]]]:
 	return [
+		*card_checks(),
 		(
 			"supervisor: purchase order refused before any proposal",
 			lambda: refused_before_proposal(SUPERVISOR, "propose_purchase_order", ORDER),
