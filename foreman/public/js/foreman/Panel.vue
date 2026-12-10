@@ -145,6 +145,12 @@ export default {
 		toggle() {
 			state.open ? this.close() : this.open();
 		},
+		// Open and send a prompt from outside the panel (the workspace's "Ask Foreman" block), as a
+		// starter prompt in the empty state does. The list mounts on open, so send after it.
+		ask(text) {
+			this.open();
+			nextTick(() => this.send_prompt(text));
+		},
 		after_toggle() {
 			this.place();
 			foreman.set_launcher_state(state.open);

@@ -1,6 +1,6 @@
 """Figures for the home workspace's number cards that a document count cannot give.
 
-Both read through `frappe.get_list`, so a user's permissions limit what they count.
+The records counted are read through `frappe.get_list`, so a user's permissions limit what they count.
 """
 
 import frappe
@@ -30,6 +30,36 @@ def items_below_reorder(filters: str | dict | None = None) -> dict:
 		and flt(row.actual_qty) < levels[(row.item_code, row.warehouse)]
 	)
 	return {"value": count, "fieldtype": "Int"}
+
+
+OPEN_PO_STATUSES = ("To Receive and Bill", "To Receive")
+OPEN_TASK_STATUSES = ("Open", "Working", "Pending Review", "Overdue")
+
+
+@frappe.whitelist()
+def overdue_purchase_orders(filters: str | dict | None = None) -> dict:
+	"""Submitted purchase orders still waiting for goods after their required-by date."""
+	count = frappe.get_list(
+		"Purchase Order",
+		filters=[
+			["docstatus", "=", 1],
+			["status", "in", OPEN_PO_STATUSES],
+			["schedule_date", "<", getdate()],
+		],
+		fields=[{"COUNT": "*", "as": "count"}],
+	)
+	return {"value": int(count[0]["count"]) if count else 0, "fieldtype": "Int"}
+
+
+@frappe.whitelist()
+def overdue_tasks(filters: str | dict | None = None) -> dict:
+	"""Tasks not yet done whose expected end is before today."""
+	count = frappe.get_list(
+		"Task",
+		filters=[["status", "in", OPEN_TASK_STATUSES], ["exp_end_date", "<", getdate()]],
+		fields=[{"COUNT": "*", "as": "count"}],
+	)
+	return {"value": int(count[0]["count"]) if count else 0, "fieldtype": "Int"}
 
 
 @frappe.whitelist()

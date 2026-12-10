@@ -36,14 +36,30 @@ function load_panel() {
 foreman.toggle = function () {
 	return load_panel()
 		.then((panel) => panel.toggle())
-		.catch((error) => {
-			console.error(error);
-			frappe.show_alert({
-				message: __("Couldn't open Foreman. Reload the page and try again."),
-				indicator: "red",
-			});
-		});
+		.catch(show_open_error);
 };
+
+// Open the panel (the workspace's "Ask Foreman" block), and optionally send a prompt in it as the
+// empty state's starter prompts do.
+foreman.open = function () {
+	return load_panel()
+		.then((panel) => panel.open())
+		.catch(show_open_error);
+};
+
+foreman.ask = function (text) {
+	return load_panel()
+		.then((panel) => panel.ask(text))
+		.catch(show_open_error);
+};
+
+function show_open_error(error) {
+	console.error(error);
+	frappe.show_alert({
+		message: __("Couldn't open Foreman. Reload the page and try again."),
+		indicator: "red",
+	});
+}
 
 foreman.launchers = function () {
 	return Array.from(document.querySelectorAll(`.${LAUNCHER_CLASS}`));
