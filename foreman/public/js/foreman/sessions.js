@@ -47,6 +47,11 @@ export function merge_rows(existing, incoming, start) {
 export function make_session_list({ state, call }) {
 	// A refresh makes any page still on its way out of date.
 	let generation = 0;
+	// A next page is on its way; a refresh that overtakes it asks for it again afterwards, since
+	// nothing else would (the "Show more" button never left the screen, so it is not seen again).
+	let paging = false;
+	// That page was overtaken and is still wanted, until a refresh succeeds.
+	let resume = false;
 
 	function request(start, page_length) {
 		return call("list_sessions", { start, page_length }, "GET");
@@ -57,9 +62,11 @@ export function make_session_list({ state, call }) {
 		const mine = generation;
 		const start = state.rows.length;
 		state.loading = true;
+		paging = true;
 		return request(start, PAGE_LENGTH).then(
 			(answer) => {
 				if (mine !== generation) return false;
+				paging = false;
 				state.loading = false;
 				if (!answer || answer.ok !== true) {
 					state.failed = true;
@@ -73,6 +80,7 @@ export function make_session_list({ state, call }) {
 			},
 			() => {
 				if (mine !== generation) return false;
+				paging = false;
 				state.loading = false;
 				state.failed = true;
 				return false;
@@ -85,6 +93,8 @@ export function make_session_list({ state, call }) {
 	function refresh() {
 		generation += 1;
 		const mine = generation;
+		if (paging) resume = true;
+		paging = false;
 		const length = Math.min(MAX_PAGE_LENGTH, Math.max(PAGE_LENGTH, state.rows.length));
 		state.loading = true;
 		return request(0, length).then(
@@ -101,7 +111,9 @@ export function make_session_list({ state, call }) {
 				if (loaded <= length) state.more = Boolean(answer.more);
 				state.loaded = true;
 				state.failed = false;
-				return true;
+				if (!resume) return true;
+				resume = false;
+				return state.more ? load_more().then(() => true) : true;
 			},
 			() => {
 				if (mine !== generation) return false;

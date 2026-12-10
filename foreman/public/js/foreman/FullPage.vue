@@ -14,8 +14,17 @@
 		>
 			<div class="fm-sessions__head">
 				<h2 id="fm-sessions-title">{{ __("Conversations") }}</h2>
-				<button type="button" class="fm-btn fm-btn--outline" @click="start_new">
-					<Icon name="new" />{{ __("New conversation") }}
+				<!-- The label is hidden, not removed, where the column is narrow: it stays the
+				     button's name. -->
+				<button
+					type="button"
+					class="fm-btn fm-btn--outline fm-sessions__new"
+					:title="__('New conversation')"
+					@click="start_new"
+				>
+					<Icon name="new" /><span class="fm-sessions__new-label">{{
+						__("New conversation")
+					}}</span>
 				</button>
 			</div>
 			<div class="fm-sessions__scroll">
@@ -130,6 +139,8 @@
 				:disabled="!configured"
 				:last_prompt="ui.last_prompt"
 				:restore="state.restore_draft"
+				:drafts="drafts"
+				:session="state.session"
 				@restored="state.restore_draft = null"
 				@send="send_text"
 				@stop="stop_turn"
@@ -143,6 +154,7 @@ import { nextTick, reactive } from "vue";
 import * as store from "./store.js";
 import { is_busy } from "./turns.js";
 import { full_page_route } from "./routes.js";
+import { is_missing, on_route_session, url_for } from "./full_page.js";
 import {
 	group_rows,
 	last_active,
@@ -185,6 +197,7 @@ export default {
 		return {
 			state,
 			ui,
+			drafts: store.drafts,
 			list,
 			sessions: make_session_list({ state: list, call }),
 			spoken: "",
@@ -226,13 +239,17 @@ export default {
 	watch: {
 		"ui.full_page"(on) {
 			if (on && !this.visible) this.show();
-			if (!on) this.visible = false;
+			if (!on) this.hide();
 		},
 		// Another conversation in the URL: a row picked, a link followed, Back or Forward.
-		"ui.route_session"(session) {
-			if (!ui.full_page) return;
-			if (session && session !== state.session) this.open(session);
-			else if (!session && state.session) this.sync_url();
+		"ui.route_session"(route_session) {
+			const step = on_route_session({
+				full_page: ui.full_page,
+				route_session,
+				session: state.session,
+			});
+			if (step === "open") this.open(route_session);
+			else if (step === "sync") this.sync_url();
 		},
 		// The URL names the conversation on screen, so it can be bookmarked, reloaded or shared
 		// with oneself in another tab.
@@ -244,8 +261,10 @@ export default {
 				this.roving = session;
 			}
 		},
+		// Only while the page is on screen: the drawer's messages change the same conversation, and
+		// the page refreshes its list each time it is shown again.
 		list_signature() {
-			if (!state.session) return;
+			if (!ui.full_page || !state.session) return;
 			clearTimeout(this.refresh_timer);
 			this.refresh_timer = setTimeout(() => this.sessions.refresh(), REFRESH_DELAY_MS);
 		},
@@ -263,7 +282,6 @@ export default {
 	mounted() {
 		this.on_resize = () => this.measure();
 		window.addEventListener("resize", this.on_resize);
-		this.clock_timer = setInterval(() => (this.clock = Date.now()), CLOCK_MS);
 		store.update_page();
 		if (ui.full_page) this.show();
 	},
@@ -281,6 +299,8 @@ export default {
 			this.missing = false;
 			this.list_open = false;
 			this.clock = Date.now();
+			clearInterval(this.clock_timer);
+			this.clock_timer = setInterval(() => (this.clock = Date.now()), CLOCK_MS);
 			const shown = store.on_page_show();
 			this.after_open(shown);
 			if (this.list.loaded) this.sessions.refresh();
@@ -291,22 +311,30 @@ export default {
 				this.focus_input();
 			});
 		},
+		// Desk keeps the page's element when another page is shown: nothing here runs until the page
+		// is shown again.
+		hide() {
+			this.visible = false;
+			clearInterval(this.clock_timer);
+			this.clock_timer = null;
+			clearTimeout(this.refresh_timer);
+		},
 		open(session) {
 			this.missing = false;
 			this.after_open(store.open_session(session));
 		},
 		after_open(pending) {
 			Promise.resolve(pending).then((result) => {
-				if (result !== "not_found") return;
+				if (!is_missing(result)) return;
 				this.missing = true;
 				this.sync_url();
 			});
 		},
 		sync_url() {
-			const wanted = state.session || null;
-			if ((ui.route_session || null) === wanted) return;
+			const route = url_for({ route_session: ui.route_session, session: state.session });
+			if (!route) return;
 			frappe.route_flags.replace_route = true;
-			frappe.set_route(full_page_route(wanted));
+			frappe.set_route(route);
 		},
 		// The page fills the window below Desk's page head; the list and the conversation each
 		// scroll on their own.

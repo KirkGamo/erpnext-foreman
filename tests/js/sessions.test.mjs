@@ -120,6 +120,42 @@ test("a refresh makes a page still on its way out of date", async () => {
 	assert.equal(t.state.more, false);
 });
 
+test("a next page overtaken by a refresh is asked for again without a click", async () => {
+	const t = setup();
+	t.list.load_more();
+	t.last().resolve({ ok: true, sessions: [row("ses_a"), row("ses_b")], more: true });
+	await t.settle();
+	// "Show more" scrolled into view, then an answer arrived and the list refreshed.
+	t.list.load_more();
+	const overtaken = t.last();
+	t.list.refresh();
+	// A second refresh before the first answers still remembers the page.
+	t.list.refresh();
+	t.last().resolve({ ok: true, sessions: [row("ses_a"), row("ses_b")], more: true });
+	await t.settle();
+	overtaken.resolve({ ok: true, sessions: [row("ses_c")], more: false });
+	await t.settle();
+	assert.deepEqual(t.last().args, { start: 2, page_length: PAGE_LENGTH });
+	t.last().resolve({ ok: true, sessions: [row("ses_c")], more: false });
+	await t.settle();
+	assert.deepEqual(
+		t.state.rows.map((r) => r.session),
+		["ses_a", "ses_b", "ses_c"]
+	);
+	assert.equal(t.state.more, false);
+	assert.equal(t.state.loading, false);
+	// Only once: a later refresh does not page again.
+	const count = t.calls.length;
+	t.list.refresh();
+	t.last().resolve({
+		ok: true,
+		sessions: [row("ses_a"), row("ses_b"), row("ses_c")],
+		more: false,
+	});
+	await t.settle();
+	assert.equal(t.calls.length, count + 1);
+});
+
 test("merging a page keeps one row per conversation, where the server put it", () => {
 	const merged = merge_rows(
 		[row("a"), row("b"), row("c")],
