@@ -56,7 +56,7 @@ Say:
 Show, without Foreman:
 
 - The **Tasman Ridge home workspace**, where every user lands after signing in. Andrew sees seven number cards (work orders to finish, items below reorder level, purchase orders awaiting goods, overdue purchase orders, projects at risk, open tasks overdue, overdue receivables), five charts, shortcuts to the daily documents, and an "Ask Foreman" block with starter questions for him. The cards and charts are filtered by what each role can read: Kiri sees six cards, Priya and Sione four.
-- The **apps screen** at `/desk`, which Frappe 16 always shows: its Tasman Ridge tile, with the company's mark, leads back to the workspace. The sidebar header carries the same mark and name; the Foreman row beneath it keeps Foreman's own mark. On a site without the demo data the tile is Foreman's.
+- The **apps screen** at `/desk`, which Frappe 16 always shows: its Home tile, with the company's mark, leads back to the workspace. The sidebar header carries the same mark beside the company's name; the Foreman row beneath it keeps Foreman's own mark. On a site without the demo data the tile is Foreman's.
 - A **project**: Coastal Distribution Centre (`PROJ-0002`), with its tasks, estimate and costs.
 - A **bill of materials**: the PF-18 portal frame (`BOM-PF-18-001`), with its steel sections, plate, bolts and operations.
 - A **work order**: `MFG-WO-2026-00018` for 20 PF-18 frames on the Harbour Warehouse project.

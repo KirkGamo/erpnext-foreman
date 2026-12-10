@@ -41,13 +41,13 @@ def _bootinfo() -> dict:
 	}
 
 
-def test_a_demo_site_shows_the_home_app_with_the_company_mark_and_name(boot: types.ModuleType) -> None:
+def test_a_demo_site_shows_the_app_as_home_with_the_company_mark(boot: types.ModuleType) -> None:
 	sys.modules["frappe"].workspaces.add("Tasman Ridge")
 	bootinfo = _bootinfo()
 	boot.extend_bootinfo(bootinfo)
 	erpnext, foreman = bootinfo["app_data"]
 	assert foreman["app_logo_url"] == "/assets/foreman/images/tasman-ridge-mark.svg"
-	assert foreman["app_title"] == "Tasman Ridge"
+	assert foreman["app_title"] == "Home"
 	assert erpnext == _bootinfo()["app_data"][0]
 	# The assistant's own boot data is still only for users who may use it.
 	assert "foreman" not in bootinfo
