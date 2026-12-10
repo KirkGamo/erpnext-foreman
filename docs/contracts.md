@@ -650,19 +650,10 @@ Foreman Action and Foreman Tool Log together are the audit trail: every read, ev
 
 ### 8.1 Revisions and methods
 
-<<<<<<< HEAD
-
 | Revision                           | How a client uses it                                                                                                                                                                                                                                                                                                                       | Methods                                               |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| 2026-07-28                         | Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`, and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body                                                                                            | `server/discover`, `tools/list`, `tools/call`         |
-| 2025-11-25, 2025-06-18, 2025-03-26 | `initialize` once (the server echoes a revision it supports, otherwise offers 2025-11-25, and issues no session id), then the `MCP-Protocol-Version` header; without the header 2025-03-26 is assumed                                                                                                                                      | `initialize`, `ping`, `tools/list`, `tools/call`      |
-| =======                            |
-| Revision                           | How a client uses it                                                                                                                                                                                                                                                                                                                       | Methods                                               |
-| ---                                | ---                                                                                                                                                                                                                                                                                                                                        | ---                                                   |
 | 2026-07-28                         | Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` (and optionally `io.modelcontextprotocol/clientInfo`, which then needs a name and version), and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body | `server/discover`, `tools/list`, `tools/call`, `ping` |
 | 2025-11-25, 2025-06-18, 2025-03-26 | `initialize` once, with `protocolVersion`, `capabilities` and `clientInfo` (name and version); the server echoes a revision it supports, otherwise offers 2025-11-25, and issues no session id. Then the `MCP-Protocol-Version` header; without the header 2025-03-26 is assumed                                                           | `initialize`, `ping`, `tools/list`, `tools/call`      |
-
-> > > > > > > bcfd901 (docs: cover frappe's mcp server, challenges and browser limits)
 
 - Notifications and responses from the client get 202 with no body and run nothing. Batches (a JSON array) are refused. GET and DELETE get 405 with `Allow: POST`: there is no server stream and no session.
 - 2026-07-28 results carry `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and `tools/list` carry `ttlMs` (300000) and `cacheScope: "private"`. The list is never paged, so a `cursor` is invalid.
@@ -689,38 +680,20 @@ The call then runs as that user through `ToolRegistry.run` with an empty session
 
 ### 8.3 Errors
 
-<<<<<<< HEAD
-
-| HTTP    | Code   | Meaning                                                                                                                                                                      |
-| ------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400     | -32700 | Not JSON (Frappe may answer first, see ADR 0011)                                                                                                                             |
-| 400     | -32600 | Not a single JSON-RPC 2.0 request, a batch, or an id that is not a string or integer                                                                                         |
-| 400     | -32602 | `params` not an object, or 2026-07-28 `_meta` fields missing                                                                                                                 |
-| 400     | -32020 | Headers do not match the body                                                                                                                                                |
-| 400     | -32022 | Unsupported revision; `data` has `supported` and `requested`                                                                                                                 |
-| 404     | -32601 | Method not offered                                                                                                                                                           |
-| 405     | -32600 | GET or DELETE                                                                                                                                                                |
-| 200     | -32602 | `tools/call` with an unknown or write tool, a missing name or non-object arguments, or `tools/list` with a cursor                                                            |
-| 401     | -31001 | Not authenticated (step 4)                                                                                                                                                   |
-| 403     | -31003 | Turned off, not a Foreman User, a website user, or a disallowed origin                                                                                                       |
-| 429     | -31029 | Hourly limit; `data` has `limit` and `window_seconds`                                                                                                                        |
-| ======= |
-| HTTP    | Code   | Meaning                                                                                                                                                                      |
-| ---     | ---    | ---                                                                                                                                                                          |
-| 400     | -32700 | Not JSON (Frappe may answer first, see ADR 0011)                                                                                                                             |
-| 400     | -32600 | Not a single JSON-RPC 2.0 request, a batch, or an id that is not a string or integer                                                                                         |
-| 400     | -32602 | `params` not an object; 2026-07-28 `_meta` fields missing or a `clientInfo` without name and version; `initialize` without `protocolVersion`, `capabilities` or `clientInfo` |
-| 400     | -32020 | Headers do not match the body                                                                                                                                                |
-| 400     | -32022 | Unsupported revision; `data` has `supported` and `requested`                                                                                                                 |
-| 404     | -32601 | Method not offered                                                                                                                                                           |
-| 405     | -32600 | GET or DELETE                                                                                                                                                                |
-| 413     | -32600 | Body over 64 KB; `data` has `limit`                                                                                                                                          |
-| 200     | -32602 | `tools/call` with an unknown or write tool, a missing name or non-object arguments, or `tools/list` with a cursor                                                            |
-| 401     | -31001 | Not authenticated (step 4)                                                                                                                                                   |
-| 403     | -31003 | Turned off, not a Foreman User, a website user, or a disallowed origin                                                                                                       |
-| 429     | -31029 | Hourly limit; `data` has `limit` and `window_seconds`; `Retry-After` header                                                                                                  |
-
-> > > > > > > bcfd901 (docs: cover frappe's mcp server, challenges and browser limits)
+| HTTP | Code   | Meaning                                                                                                                                                                      |
+| ---- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400  | -32700 | Not JSON (Frappe may answer first, see ADR 0011)                                                                                                                             |
+| 400  | -32600 | Not a single JSON-RPC 2.0 request, a batch, or an id that is not a string or integer                                                                                         |
+| 400  | -32602 | `params` not an object; 2026-07-28 `_meta` fields missing or a `clientInfo` without name and version; `initialize` without `protocolVersion`, `capabilities` or `clientInfo` |
+| 400  | -32020 | Headers do not match the body                                                                                                                                                |
+| 400  | -32022 | Unsupported revision; `data` has `supported` and `requested`                                                                                                                 |
+| 404  | -32601 | Method not offered                                                                                                                                                           |
+| 405  | -32600 | GET or DELETE                                                                                                                                                                |
+| 413  | -32600 | Body over 64 KB; `data` has `limit`                                                                                                                                          |
+| 200  | -32602 | `tools/call` with an unknown or write tool, a missing name or non-object arguments, or `tools/list` with a cursor                                                            |
+| 401  | -31001 | Not authenticated (step 4)                                                                                                                                                   |
+| 403  | -31003 | Turned off, not a Foreman User, a website user, or a disallowed origin                                                                                                       |
+| 429  | -31029 | Hourly limit; `data` has `limit` and `window_seconds`; `Retry-After` header                                                                                                  |
 
 -32020 and -32022 are the codes MCP 2026-07-28 defines. -31001, -31003 and -31029 are Foreman's own, outside the range JSON-RPC 2.0 reserves; MCP defines no codes for these cases (ADR 0011).
 
