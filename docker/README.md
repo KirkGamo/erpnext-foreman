@@ -14,19 +14,19 @@ Run every command below from the repository root in PowerShell. Compose reads `d
 
 ## Configure
 
-Copy the example environment file and add your Anthropic API key. The Administrator and database passwords default to `admin` and are only applied when the site and database are first created. The demo users' password, `DEMO_USER_PASSWORD`, is applied when the seed creates them. Those defaults are for a local demo; set your own before sharing or hosting the stack.
+Copy the example environment file and add your Gemini API key from Google AI Studio; Gemini is Foreman's default provider and the free tier is enough for the demo. The Administrator and database passwords default to `admin` and are only applied when the site and database are first created. The demo users' password, `DEMO_USER_PASSWORD`, is applied when the seed creates them. Those defaults are for a local demo; set your own before sharing or hosting the stack.
 
 ```powershell
 Copy-Item docker/.env.example docker/.env
 ```
 
-For the alternative model provider, also set `GEMINI_API_KEY`. Compose passes both keys only to the backend and to `queue-foreman`, the worker that runs Foreman's turns on their own `foreman` queue so an answer never waits behind ERPNext's long jobs; the other two workers never see them.
+Set `GEMINI_API_KEY`. `ANTHROPIC_API_KEY` is optional: it is used only if the provider in Foreman Settings is switched to `anthropic`. Compose passes both keys only to the backend and to `queue-foreman`, the worker that runs Foreman's turns on their own `foreman` queue so an answer never waits behind ERPNext's long jobs; the other two workers never see them.
 
-The stack also starts without `docker/.env`; Foreman then has no API key. If you keep the env file somewhere else, pass it by path on every command, for example `docker compose --env-file path/to/.env -f docker/compose.yaml up -d --build`; variables the file does not set keep their defaults.
+The stack also starts without `docker/.env`; Foreman then has no model key and says so when asked a question. If you keep the env file somewhere else, pass it by path on every command, for example `docker compose --env-file path/to/.env -f docker/compose.yaml up -d --build`; variables the file does not set keep their defaults.
 
 The site is published on 127.0.0.1 only, so other machines on your network cannot reach it.
 
-A variable set in your shell wins over `docker/.env`. If `ANTHROPIC_API_KEY` is already set in the terminal you run Compose from, that key is the one the stack uses.
+A variable set in your shell wins over `docker/.env`. If `GEMINI_API_KEY` or `ANTHROPIC_API_KEY` is already set in the terminal you run Compose from, that key is the one the stack uses.
 
 ## First start
 
