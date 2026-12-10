@@ -75,4 +75,30 @@ def foreman_reset(context, skip_migrate: bool = False, yes: bool = False) -> Non
 	click.echo(f"Reset {site} in {time.monotonic() - started:.0f} s")
 
 
-commands = [foreman_seed, foreman_reset]
+@click.command("foreman-replay")
+@click.argument("state", type=click.Choice(["on", "off", "status"]))
+@pass_context
+def foreman_replay(context, state: str) -> None:
+	"""Answer the demo prompts from the committed script (on), go back to the model (off), or say
+	which is in use (status). Tools still run against the site; only the model's words are scripted.
+	Replay is kept in site config only, so it survives foreman-reset and foreman-seed unchanged."""
+	from frappe.installer import update_site_config
+
+	from foreman.agent.replay import switch
+	from foreman.defaults import DEFAULT_PROVIDER, REPLAY_KEY
+	from foreman.settings import SETTINGS, replay_on
+
+	site = get_site(context)
+	frappe.init(site)
+	frappe.connect()
+	try:
+		provider = frappe.db.get_single_value(SETTINGS, "provider") or DEFAULT_PROVIDER
+		decided = switch(state, site, replay_on(), provider)
+		if decided.turn_on is not None:
+			update_site_config(REPLAY_KEY, 1 if decided.turn_on else "None")
+		click.echo(decided.message)
+	finally:
+		frappe.destroy()
+
+
+commands = [foreman_seed, foreman_reset, foreman_replay]

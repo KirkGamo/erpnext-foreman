@@ -294,7 +294,7 @@ class ScriptedClient:
 
 	def _next(self, messages: Sequence[Message]) -> ScriptedTurn:
 		if self.scripts and _starts_turn(messages):
-			user_text = _typed_text(messages[-1])
+			user_text = typed_text(messages[-1])
 			script = next((s for s in self.scripts if s.matches(user_text)), None)
 			if script is None:
 				raise LLMUnavailable("no scripted reply matches this message")
@@ -313,7 +313,8 @@ def _starts_turn(messages: Sequence[Message]) -> bool:
 	)
 
 
-def _typed_text(message: Message) -> str:
-	# The first text block is the context block; the user's own words come last.
+def typed_text(message: Message) -> str:
+	"""What the user typed in a message. The first text block is the context block; the user's own
+	words come last."""
 	texts = [block.text for block in message.blocks if isinstance(block, TextBlock)]
 	return texts[-1] if texts else ""
