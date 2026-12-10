@@ -76,7 +76,10 @@ def get_stock_levels(tool_input: GetStockLevelsInput, ctx: ToolContext) -> ToolR
 	content: dict[str, Any] = {
 		"item_code": item["name"],
 		"item_name": item["item_name"],
-		"unit": item["stock_uom"],
+		# The short unit an answer writes after a number ("56.4 m"); empty for a count.
+		"unit": domain.unit_word(item["stock_uom"]),
+		"stock_uom": item["stock_uom"],
+		"on_hand": domain.show_qty(totals.get("actual_qty", 0), item["stock_uom"]),
 		"warehouses": rows,
 		"totals": totals,
 	}
