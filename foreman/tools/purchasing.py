@@ -25,6 +25,7 @@ from foreman.agent.tooling import ToolContext, ToolError, ToolResult, Trace
 from foreman.tools import domain
 from foreman.tools.base import (
 	CANDIDATES,
+	ItemHints,
 	LeftOut,
 	doc_ref,
 	expected_failures,
@@ -82,7 +83,7 @@ def get_purchase_orders_due(tool_input: PurchaseOrdersDueInput, ctx: ToolContext
 			route.append(("supplier", "=", supplier))
 		if tool_input.item:
 			require("Item")
-			item = one_item(tool_input.item.strip())["name"]
+			item = one_item(tool_input.item.strip(), ItemHints(page=ctx.page))["name"]
 			filters.append(["Purchase Order Item", "item_code", "=", item])
 			conditions.append(render_condition(_("Item"), "=", item))
 		rows = frappe.get_list(
@@ -437,7 +438,7 @@ def get_purchase_price_history(tool_input: PurchasePriceHistoryInput, ctx: ToolC
 	left_out = LeftOut()
 	with expected_failures(_("purchase prices")):
 		require("Purchase Order", "Item")
-		items = match_items(tool_input.item.strip())
+		items = match_items(tool_input.item.strip(), ItemHints(page=ctx.page))
 		if not items:
 			raise ToolError(
 				f"No item has a code or name containing {tool_input.item!r}. Check it with the user.",

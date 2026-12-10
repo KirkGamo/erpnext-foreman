@@ -39,12 +39,13 @@ from foreman.store import ACTION, action_dict
 from foreman.times import to_db
 from foreman.tools import domain
 from foreman.tools.base import (
+	ItemHints,
 	config,
 	expected_failures,
 	find_record,
-	one_item,
 	require,
 	resolve_doctype,
+	resolve_item,
 	site_today,
 	title_field,
 	unreadable,
@@ -257,9 +258,18 @@ def item_details(codes: list[str], company: str) -> dict[str, dict[str, Any]]:
 	return details
 
 
-def resolve_items(texts: list[str], company: str) -> list[dict[str, Any]]:
+def resolve_items(
+	texts: list[str], company: str, hints: ItemHints | None = None, assumptions: list[str] | None = None
+) -> list[dict[str, Any]]:
+	"""The items the lines name. Each item taken from loose words adds an "Assumed" line saying which
+	it was, so the person signing off sees the match, not only the model's words."""
 	require("Item")
-	codes = [one_item(text.strip())["name"] for text in texts]
+	codes = []
+	for text in texts:
+		row, assumed = resolve_item(text.strip(), hints)
+		codes.append(row["name"])
+		if assumed and assumptions is not None and assumed not in assumptions:
+			assumptions.append(assumed)
 	details = item_details(list(dict.fromkeys(codes)), company)
 	return [details[code] for code in codes]
 
@@ -403,10 +413,18 @@ def build_purchase_order(tool_input: ProposePurchaseOrderInput, ctx: ToolContext
 	warnings: list[str] = []
 	notes: list[str] = []
 	with expected_failures(label):
-		items = resolve_items([line.item for line in tool_input.lines], company)
+		named = None
 		if tool_input.supplier:
 			require("Supplier")
-			supplier = find_record("Supplier", tool_input.supplier.strip())["name"]
+			named = find_record("Supplier", tool_input.supplier.strip())["name"]
+		items = resolve_items(
+			[line.item for line in tool_input.lines],
+			company,
+			ItemHints(supplier=named, buying=True),
+			assumptions,
+		)
+		if named:
+			supplier = named
 		else:
 			usual = {item["default_supplier"] for item in items if item.get("default_supplier")}
 			if len(usual) != 1:
@@ -579,7 +597,7 @@ def build_quotation(tool_input: ProposeQuotationInput, ctx: ToolContext) -> Draf
 		texts = [line.item for line in tool_input.lines]
 		rates = [line.rate for line in tool_input.lines]
 		quantities = [line.quantity for line in tool_input.lines]
-		items = resolve_items(texts, company)
+		items = resolve_items(texts, company, None, assumptions)
 		if tool_input.delivery:
 			delivery = find_delivery_item()
 			if delivery is None:
@@ -692,7 +710,12 @@ def build_material_request(tool_input: ProposeMaterialRequestInput, ctx: ToolCon
 	warnings: list[str] = []
 	notes: list[str] = []
 	with expected_failures(label):
-		items = resolve_items([line.item for line in tool_input.lines], company)
+		items = resolve_items(
+			[line.item for line in tool_input.lines],
+			company,
+			ItemHints(buying=not transfer),
+			assumptions,
+		)
 		target = find_warehouse(tool_input.warehouse) if tool_input.warehouse else None
 		source = find_warehouse(tool_input.from_warehouse) if tool_input.from_warehouse else None
 		if transfer and not source:

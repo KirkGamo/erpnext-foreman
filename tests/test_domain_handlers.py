@@ -677,3 +677,26 @@ def test_price_list_rates_when_readable(fake: types.ModuleType) -> None:
 		"M20 x 60 bolt (FAS-M20-60): only one order, at $2.85 (7 Aug); nothing to compare with.",
 		"M20 x 60 bolt (FAS-M20-60) price list now: $2.85 standard.",
 	]
+
+
+# Item lookup shared by the tools
+
+
+def test_loose_words_find_the_clear_item_and_close_ones_ask(fake: types.ModuleType) -> None:
+	fake.tables["Item"].append(
+		{"name": "FAS-HD-M20", "item_name": "M20 holding-down bolt set", "stock_uom": "Nos"}
+	)
+	for row in fake.tables["Item"]:
+		row.setdefault("disabled", 0)
+	base = importlib.import_module("foreman.tools.base")
+	assert base.one_item("M20 bolts")["name"] == "FAS-M20-60"
+	assert base.resolve_item("M20 bolts")[1] == "Item taken as M20 x 60 bolt (FAS-M20-60)."
+	assert base.resolve_item("FAS-M20-60")[1] is None
+	with pytest.raises(
+		ToolError, match=r"2 items fit 'portal frame' equally well: Portal frame 18 m \(PF-18\)"
+	):
+		base.one_item("portal frame")
+	page = PageContext(view="form", doctype="Item", docname="PF-24", route="/desk/item/PF-24")
+	chosen, assumed = base.resolve_item("portal frame", base.ItemHints(page=page))
+	assert chosen["name"] == "PF-24"
+	assert assumed == "Item taken as Portal frame 24 m (PF-24), the item on this page."
