@@ -101,4 +101,50 @@ def foreman_replay(context, state: str) -> None:
 		frappe.destroy()
 
 
-commands = [foreman_seed, foreman_reset, foreman_replay]
+@click.command("foreman-import-d365")
+@click.argument("entity", type=click.Choice(["customers", "vendors", "products"]))
+@click.argument("path", required=False)
+@click.option(
+	"--map",
+	"map_path",
+	help="Mapping file from D365 codes to ERPNext values. Defaults to the one beside the samples.",
+)
+@click.option("--commit", is_flag=True, help="Write the records. Without it nothing is written.")
+@pass_context
+def foreman_import_d365(context, entity: str, path: str | None, map_path: str | None, commit: bool) -> None:
+	"""Load a D365 data-entity export (Customers V3, Vendors V2 or Released products V2) from CSV.
+
+	A dry run unless --commit is given: it checks every row against the site and reports what would
+	be created, updated and rejected. With no PATH it loads the bundled sample for ENTITY."""
+	from pathlib import Path
+
+	from foreman.demo.d365 import writer
+	from foreman.demo.d365.csvfile import ExportError
+	from foreman.demo.d365.entities import ENTITIES
+	from foreman.demo.d365.mapping import SAMPLE_MAPPING, SAMPLES, MappingError, read_mapping
+	from foreman.demo.d365.report import format_report
+
+	chosen = ENTITIES[entity]
+	export = Path(path).resolve() if path else SAMPLES / chosen.sample_name
+	mapping_path = Path(map_path).resolve() if map_path else SAMPLE_MAPPING
+	for given in (export, mapping_path):
+		if not given.is_file():
+			raise click.ClickException(f"There is no file at {given}.")
+	if not path:
+		click.echo(f"No file given; loading the sample {export}")
+	site = get_site(context)
+	frappe.init(site)
+	frappe.connect()
+	try:
+		mapping = read_mapping(mapping_path)
+		report = writer.run(chosen, export, mapping, commit=commit)
+	except (ExportError, MappingError, writer.LoadError) as error:
+		raise click.ClickException(str(error)) from error
+	finally:
+		frappe.destroy()
+	click.echo(format_report(report), nl=False)
+	if report.failure:
+		sys.exit(1)
+
+
+commands = [foreman_seed, foreman_reset, foreman_replay, foreman_import_d365]

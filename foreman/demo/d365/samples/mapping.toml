@@ -1,0 +1,105 @@
+# How the D365 codes in the sample exports become ERPNext values, for foreman-import-d365.
+#
+# The D365 code is on the left and the ERPNext value on the right. Codes are matched without regard
+# to case, as D365 matches them. A code missing from this file is reported against its row and the
+# row is not loaded; nothing is guessed. Every ERPNext value must already exist on the site.
+#
+# A real migration starts from a copy of this file and fills it in from the D365 setup tables:
+# customer and vendor groups, terms of payment, sales tax groups, item groups, units, item model
+# groups and tracking dimension groups.
+
+[defaults]
+company = "Tasman Ridge Structures Ltd"
+# Used only when a value is blank in the file, never for a code with no entry below.
+territory = "New Zealand"
+country = "New Zealand"
+# D365 holds net weight in the unit set on the product's physical dimensions; the samples use kg.
+weight_uom = "Kg"
+
+# CustomerGroupId to Customer Group
+[customer_groups]
+DEV = "Developers"
+MAIN = "Main Contractors"
+COUNCIL = "Councils"
+COMM = "Commercial"
+
+# VendorGroupId to Supplier Group
+[vendor_groups]
+STEEL-DIST = "Steel Distributors"
+STEEL-MERCH = "Steel Merchants"
+FAST = "Fasteners"
+COAT = "Coatings and Galvanising"
+CRANE = "Crane Hire"
+SERV = "Services"
+CONS = "Hardware"
+
+# PaymentTerms (customers) and DefaultPaymentTermsName (vendors) to Payment Terms Template
+[payment_terms]
+M20 = "20th of the month following"
+Net30 = "Net 30"
+Net7 = "Net 7"
+
+# SalesTaxGroup (customers) and SalesTaxGroupCode (vendors) to Tax Category. Empty means "known,
+# set nothing": the company's NZ GST 15% template applies, as it does for every seeded party.
+[sales_tax_groups]
+DOM = ""
+EXP = ""
+
+# SalesDistrict to Territory
+[sales_districts]
+AKL = "Auckland"
+WKO = "Waikato"
+BOP = "Bay of Plenty"
+WGN = "Wellington"
+CAN = "Canterbury"
+INTL = "Rest Of The World"
+
+# AddressCountryRegionId (three-letter codes such as NZL in a standard D365 setup) to Country
+[countries]
+NZL = "New Zealand"
+AUS = "Australia"
+FJI = "Fiji"
+
+# ProductGroupId (the item group) to Item Group
+[item_groups]
+SECTIONS = "Steel Sections"
+PLATE = "Plate"
+PURLIN = "Purlins and Girts"
+FAST = "Fasteners"
+PAINT = "Paint and Coatings"
+CONSUMABLE = "Workshop Consumables"
+ASSY = "Fabricated Assemblies"
+SERVICE = "Services"
+
+# InventoryUnitSymbol, PurchaseUnitSymbol and SalesUnitSymbol to UOM
+[units]
+m = "Metre"
+ea = "Nos"
+kg = "Kg"
+L = "Litre"
+hr = "Hour"
+len = "Length"
+
+# ItemModelGroupId to valuation method: FIFO, Moving Average, LIFO, Standard Cost, or empty for the
+# stock settings default. D365's weighted average models have no ERPNext equivalent.
+[item_model_groups]
+FIFO = "FIFO"
+STDCOST = "Standard Cost"
+SERVICE = ""
+
+# TrackingDimensionGroupName to tracking: none, batch, serial, or batch and serial. HEAT is this
+# company's group for steel tracked by heat number, which ERPNext records as a batch.
+[tracking_dimension_groups]
+NONE = "none"
+HEAT = "batch"
+SERIAL = "serial"
+
+# SalesSalesTaxItemGroupCode and PurchaseSalesTaxItemGroupCode to Item Tax Template. Empty means
+# the standard rate from the company's template.
+[item_tax_groups]
+GST = ""
+
+# ProductLifecycleStateId to item status: active or disabled
+[lifecycle_states]
+Active = "active"
+Obsolete = "disabled"

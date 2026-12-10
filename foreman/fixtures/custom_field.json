@@ -1,0 +1,44 @@
+[
+	{
+		"doctype": "Custom Field",
+		"name": "Customer-d365_customer_account",
+		"dt": "Customer",
+		"module": "Foreman",
+		"fieldname": "d365_customer_account",
+		"fieldtype": "Data",
+		"label": "D365 customer account",
+		"description": "The CustomerAccount this customer was loaded from. foreman-import-d365 updates only customers that carry one; set it on an existing customer to link it to its D365 account.",
+		"insert_after": "customer_details",
+		"unique": 1,
+		"no_copy": 1,
+		"in_standard_filter": 1
+	},
+	{
+		"doctype": "Custom Field",
+		"name": "Supplier-d365_vendor_account",
+		"dt": "Supplier",
+		"module": "Foreman",
+		"fieldname": "d365_vendor_account",
+		"fieldtype": "Data",
+		"label": "D365 vendor account",
+		"description": "The VendorAccountNumber this supplier was loaded from. foreman-import-d365 updates only suppliers that carry one; set it on an existing supplier to link it to its D365 account.",
+		"insert_after": "supplier_details",
+		"unique": 1,
+		"no_copy": 1,
+		"in_standard_filter": 1
+	},
+	{
+		"doctype": "Custom Field",
+		"name": "Item-d365_item_number",
+		"dt": "Item",
+		"module": "Foreman",
+		"fieldname": "d365_item_number",
+		"fieldtype": "Data",
+		"label": "D365 item number",
+		"description": "The ItemNumber this item was loaded from. foreman-import-d365 updates only items that carry one; set it on an existing item to link it to its D365 item.",
+		"insert_after": "item_group",
+		"unique": 1,
+		"no_copy": 1,
+		"in_standard_filter": 1
+	}
+]

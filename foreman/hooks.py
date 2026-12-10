@@ -31,8 +31,25 @@ add_to_apps_screen = [
 	}
 ]
 
-# Synced on install and on every migrate.
-fixtures = [{"dt": "Role", "filters": [["name", "=", "Foreman User"]]}]
+# Synced on install and on every migrate. The custom fields hold the D365 keys the import command
+# matches on (foreman/demo/d365); the filter keeps export-fixtures from picking up anyone else's.
+fixtures = [
+	{"dt": "Role", "filters": [["name", "=", "Foreman User"]]},
+	{
+		"dt": "Custom Field",
+		"filters": [
+			[
+				"name",
+				"in",
+				[
+					"Customer-d365_customer_account",
+					"Supplier-d365_vendor_account",
+					"Item-d365_item_number",
+				],
+			]
+		],
+	},
+]
 
 # Settings defaults and the default allowlists, without overwriting an administrator's edits.
 after_install = "foreman.settings.ensure_defaults"
