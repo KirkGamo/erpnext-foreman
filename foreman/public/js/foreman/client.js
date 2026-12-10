@@ -13,7 +13,7 @@ export const MAX_RESYNC_ATTEMPTS = 3;
 //   storage   { get(name), set(name, value) }, remembered per user
 //   now       () => milliseconds
 //   new_ref   () => a fresh client_ref
-//   messages  { send_failed, stalled, new_conversation, action_failed } => text
+//   messages  { send_failed, stalled, new_conversation, action_failed(kind, action) } => text
 //   on_reset  called when the conversation is gone and the panel starts afresh
 export function make_client(deps) {
 	const { state, call, storage, now, new_ref, messages } = deps;
@@ -178,7 +178,7 @@ export function make_client(deps) {
 					state,
 					action_id,
 					response,
-					messages.action_failed(kind)
+					messages.action_failed(kind, found.action)
 				),
 			() => {
 				// The request may have reached the server before the connection dropped, so the
@@ -187,7 +187,7 @@ export function make_client(deps) {
 					state,
 					action_id,
 					null,
-					messages.action_failed(kind)
+					messages.action_failed(kind, found.action)
 				);
 				resync();
 				return result;
