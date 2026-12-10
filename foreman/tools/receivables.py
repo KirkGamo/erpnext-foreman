@@ -130,9 +130,7 @@ def get_overdue_receivables(tool_input: OverdueReceivablesInput, ctx: ToolContex
 				if len(group["invoices"]) > NAMES_PER_CUSTOMER
 				else {}
 			),
-			"overdue": domain.owed_sentence(
-				group["invoices"], group["total"], currency, today, NAMES_PER_CUSTOMER
-			),
+			"overdue": domain.owed_sentence(group["invoices"], today, NAMES_PER_CUSTOMER),
 		}
 		for group in grouped["customers"][: domain.DISPLAY_ROWS]
 	]

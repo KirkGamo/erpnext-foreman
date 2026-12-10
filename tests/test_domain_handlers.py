@@ -555,6 +555,18 @@ def test_one_day_overdue_counts_for_plain_overdue(fake: types.ModuleType) -> Non
 	)
 
 
+def test_a_customer_in_another_currency_is_totalled_in_their_own(fake: types.ModuleType) -> None:
+	# Mixed currencies make the result's currency the user's; a customer's total must not take it.
+	for row in fake.tables["Sales Invoice"]:
+		if row["customer"] == "CUST-COA":
+			row["currency"] = "GBP"
+	content = _run("receivables", "get_overdue_receivables")(OverdueReceivablesInput()).content
+	assert any("mix currencies" in fact for fact in content["key_facts"])
+	coastal = next(row for row in content["customers"] if row["customer"] == "CUST-COA")
+	assert coastal["overdue"].endswith("are overdue, GBP 190,475 in total.")
+	assert "GBP 140,300" in coastal["overdue"]
+
+
 # get_purchase_orders_due
 
 

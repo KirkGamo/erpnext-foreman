@@ -288,10 +288,10 @@ def test_customers_group_by_id_not_name() -> None:
 def test_what_a_customer_owes_is_written_out_for_a_reminder() -> None:
 	groups = domain.overdue_by_customer(INVOICES, TODAY, 0)["customers"]
 	coastal, pukeko = groups[0], groups[1]
-	assert domain.owed_sentence(pukeko["invoices"], pukeko["total"], "NZD", TODAY) == (
+	assert domain.owed_sentence(pukeko["invoices"], TODAY) == (
 		"Invoice SINV-11 for $30,763 was due on 20 Sep and is 81 days overdue."
 	)
-	assert domain.owed_sentence(coastal["invoices"], coastal["total"], "NZD", TODAY) == (
+	assert domain.owed_sentence(coastal["invoices"], TODAY) == (
 		"Invoices SINV-13 ($140,300, due 20 Oct, 51 days overdue) and SINV-26 ($50,175, due 9 Dec, "
 		"1 day overdue) are overdue, $190,475 in total."
 	)
@@ -300,9 +300,40 @@ def test_what_a_customer_owes_is_written_out_for_a_reminder() -> None:
 def test_a_long_list_of_invoices_names_the_oldest_and_counts_the_rest() -> None:
 	many = [_invoice(f"SINV-{n}", "X", date(2026, 11, n), 100) for n in range(1, 6)]
 	group = domain.overdue_by_customer(many, TODAY, 0)["customers"][0]
-	assert domain.owed_sentence(group["invoices"], group["total"], "NZD", TODAY) == (
+	assert domain.owed_sentence(group["invoices"], TODAY) == (
 		"Invoices SINV-1 ($100.00, due 1 Nov, 39 days overdue), SINV-2 ($100.00, due 2 Nov, 38 days "
 		"overdue), SINV-3 ($100.00, due 3 Nov, 37 days overdue) and 2 more are overdue, $500.00 in total."
+	)
+
+
+def test_a_customer_billed_in_another_currency_is_totalled_in_it() -> None:
+	invoices = [
+		_invoice("A", "X", date(2026, 11, 1), 100, "GBP"),
+		_invoice("B", "X", date(2026, 11, 2), 50, "GBP"),
+		_invoice("C", "Y", date(2026, 11, 1), 70),
+	]
+	x, y = domain.overdue_by_customer(invoices, TODAY, 0)["customers"]
+	assert domain.owed_sentence(x["invoices"], TODAY) == (
+		"Invoices A (GBP 100.00, due 1 Nov, 39 days overdue) and B (GBP 50.00, due 2 Nov, 38 days "
+		"overdue) are overdue, GBP 150.00 in total."
+	)
+	assert domain.owed_sentence(x["invoices"][:1], TODAY) == (
+		"Invoice A for GBP 100.00 was due on 1 Nov and is 39 days overdue."
+	)
+	assert domain.owed_sentence(y["invoices"], TODAY) == (
+		"Invoice C for $70.00 was due on 1 Nov and is 39 days overdue."
+	)
+
+
+def test_a_customer_billed_in_several_currencies_gets_no_total() -> None:
+	invoices = [
+		_invoice("A", "X", date(2026, 11, 1), 100, "GBP"),
+		_invoice("B", "X", date(2026, 11, 2), 50, "EUR"),
+	]
+	[x] = domain.overdue_by_customer(invoices, TODAY, 0)["customers"]
+	assert domain.owed_sentence(x["invoices"], TODAY) == (
+		"Invoices A (GBP 100.00, due 1 Nov, 39 days overdue) and B (EUR 50.00, due 2 Nov, 38 days "
+		"overdue) are overdue."
 	)
 
 
