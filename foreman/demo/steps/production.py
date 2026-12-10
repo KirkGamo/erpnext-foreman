@@ -1,5 +1,7 @@
 """Opening stock, workstations, operations and bills of materials."""
 
+import frappe
+
 from foreman.demo.context import SeedContext
 from foreman.demo.data import company as company_data
 from foreman.demo.data import items as item_data
@@ -7,12 +9,19 @@ from foreman.demo.data import manufacturing as data
 from foreman.demo.data import stock as stock_data
 from foreman.demo.records import ensure, require, update_single
 from foreman.demo.runner import Tally
+from foreman.demo.steps.heats import heat_plan, opening_heat
 
 
 def post_opening_stock(ctx: SeedContext, tally: Tally) -> None:
 	opening_account = require(
 		"Account", {"company": ctx.company, "account_name": company_data.OPENING_ACCOUNT}
 	)
+	# Checked here as well as by `ensure`, so a seeded site does not work out the heats for nothing.
+	if frappe.db.exists(
+		"Stock Reconciliation", {"company": ctx.company, "purpose": "Opening Stock", "docstatus": 1}
+	):
+		return
+	heats = heat_plan(ctx)
 	rows = []
 	for code, qty in stock_data.OPENING_STOCK.items():
 		item = item_data.ITEMS_BY_CODE[code]
@@ -22,6 +31,7 @@ def post_opening_stock(ctx: SeedContext, tally: Tally) -> None:
 				"warehouse": ctx.named(item.warehouse),
 				"qty": qty,
 				"valuation_rate": item.buying_rate,
+				**opening_heat(heats, code, item.warehouse),
 			}
 		)
 	for code, qty in stock_data.OPENING_STOCK_ON_FLOOR.items():
@@ -31,6 +41,7 @@ def post_opening_stock(ctx: SeedContext, tally: Tally) -> None:
 				"warehouse": ctx.named(stock_data.FLOOR_WAREHOUSE),
 				"qty": qty,
 				"valuation_rate": item_data.ITEMS_BY_CODE[code].buying_rate,
+				**opening_heat(heats, code, stock_data.FLOOR_WAREHOUSE),
 			}
 		)
 	ensure(
