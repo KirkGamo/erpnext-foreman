@@ -238,7 +238,13 @@ def plan(batch: Batch, mapping: Mapping) -> list[Outcome]:
 		label = entity.doctype.lower()
 		if not existing:
 			wanted = record.key if isinstance(record, ItemRecord) else record.name
-			if frappe.db.exists(entity.doctype, {name_field: wanted}):
+			clash = frappe.db.get_value(entity.doctype, {name_field: wanted}, key_field, as_dict=True)
+			if clash and clash.get(key_field):
+				problems.append(
+					f"{label} '{wanted}' already exists in ERPNext for D365 {entity.key_label} "
+					f"{clash[key_field]}; two accounts cannot share a name"
+				)
+			elif clash:
 				problems.append(
 					f"{label} '{wanted}' already exists in ERPNext and was not loaded from D365; set its "
 					f"D365 {entity.key_label} to {record.key} so this file updates it, or rename one of them"
