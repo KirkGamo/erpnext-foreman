@@ -575,7 +575,11 @@ def confirm_action(action: str | None = None, payload_hash: str | None = None) -
 	failure = None
 	code = "changed"
 	if payload_hash is not None and payload_hash != row.payload_hash:
-		failure = _("This proposal is not the one shown in the panel, so nothing was created.")
+		failure = (
+			_("This proposal is not the one shown in the panel, so nothing was changed.")
+			if row.kind == "Update"
+			else _("This proposal is not the one shown in the panel, so nothing was created.")
+		)
 	else:
 		try:
 			execute = changes.execute if row.kind == "Update" else writes.execute
