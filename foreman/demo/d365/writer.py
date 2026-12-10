@@ -12,11 +12,13 @@ file leaves the ERPNext value as it is.
 """
 
 import html
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import frappe
 from frappe.utils import cstr, strip_html_tags, validate_email_address, validate_phone_number
+from frappe.utils.global_search import update_global_search
 
 from foreman.demo.d365.entities import (
 	KEY_FIELDS,
@@ -487,9 +489,77 @@ def write(batch: Batch, outcomes: list[Outcome], mapping: Mapping) -> list[Outco
 				changes,
 				outcome.problems,
 				(*outcome.notes, *notes),
+				record=stored,
 			)
 		)
 	return written
+
+
+@contextmanager
+def _global_search_held():
+	"""Keep this process's saves out of Desk's search queue.
+
+	Every save pushes the record's text onto a Redis list at once, outside the transaction
+	(`frappe.utils.global_search.update_global_search`), and a scheduled job later writes it to
+	`__global_search`. Text from a dry run or a rolled-back row would then be searchable. The site
+	config key that function checks is set for this process only; `_index_committed` queues what
+	was committed instead."""
+	conf = frappe.local.conf
+	had, previous = "disable_global_search" in conf, conf.get("disable_global_search")
+	conf["disable_global_search"] = 1
+	try:
+		yield
+	finally:
+		if had:
+			conf["disable_global_search"] = previous
+		else:
+			conf.pop("disable_global_search", None)
+
+
+def _index_committed(doctype: str, outcomes: list[Outcome]) -> None:
+	"""Queue each created or updated record, and a party's address and contact, for Desk's search."""
+	for outcome in outcomes:
+		if outcome.action not in (CREATE, UPDATE) or not outcome.record:
+			continue
+		doc = frappe.get_doc(doctype, outcome.record)
+		related = [doc]
+		if doctype in PRIMARY_ADDRESS:
+			for linked, field in (
+				("Address", PRIMARY_ADDRESS[doctype]),
+				("Contact", PRIMARY_CONTACT[doctype]),
+			):
+				if doc.get(field):
+					related.append(frappe.get_doc(linked, doc.get(field)))
+		for each in related:
+			update_global_search(each)
+
+
+def _repair_item_index(item_codes: list[str]) -> None:
+	"""Put ERPNext's item search index back to what the database holds.
+
+	Every Item save re-indexes the item at once (`reindex_item`, an ERPNext on_update hook with no
+	switch to hold it), outside the transaction. After a rollback the index can hold a created item
+	that no longer exists, or an updated item's text that was undone. Only runs when the index is on.
+	"""
+	from erpnext.stock.doctype.item.item_search import ItemSearch, queue_item
+
+	search = ItemSearch()
+	if not (search.is_search_enabled() and search.index_exists()):
+		return
+	for code in item_codes:
+		if frappe.db.exists("Item", code):
+			# ERPNext's own path: it reads the stored item, and drops the index if writing fails.
+			queue_item(code)
+			continue
+		# `index_doc` would raise on a missing item and its handler would drop the whole index.
+		try:
+			search.remove_doc("Item", code)
+		except Exception:
+			frappe.log_error("Item search index update failed after a D365 load, dropping the index")
+			# The load's own transaction is already over; this keeps only the error log.
+			frappe.db.commit()
+			search.drop_index()
+			return
 
 
 def ensure_key_fields(doctype: str) -> None:
@@ -512,10 +582,18 @@ def run(
 	ensure_key_fields(entity.doctype)
 	batch = read_entity(entity, path.read_bytes(), mapping)
 	planned = plan(batch, mapping)
+	# Every item a write touches, so the item search index can be put right after a rollback.
+	touched = [
+		outcome.key if outcome.action == CREATE else outcome.name
+		for outcome in planned
+		if entity.doctype == "Item" and outcome.action in (CREATE, UPDATE)
+	]
 	try:
-		outcomes = write(batch, planned, mapping)
+		with _global_search_held():
+			outcomes = write(batch, planned, mapping)
 	except BaseException:
 		frappe.db.rollback()
+		_repair_item_index(touched)
 		raise
 	refused = [
 		outcome.label
@@ -533,8 +611,10 @@ def run(
 		)
 	if commit and not refused:
 		frappe.db.commit()
+		_index_committed(entity.doctype, outcomes)
 	else:
 		frappe.db.rollback()
+		_repair_item_index(touched)
 	return Report(
 		entity_label=entity.label,
 		aot_name=entity.aot_name,

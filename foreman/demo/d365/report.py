@@ -19,6 +19,8 @@ class Outcome:
 	changes: tuple[str, ...] = ()
 	problems: tuple[str, ...] = ()
 	notes: tuple[str, ...] = ()
+	# The ERPNext document name once written (for items the item code, where `name` is the item name).
+	record: str = ""
 
 	@property
 	def label(self) -> str:
