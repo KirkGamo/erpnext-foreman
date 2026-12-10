@@ -49,7 +49,7 @@ def stock(tool_input: StockInput, ctx: ToolContext) -> ToolResult:
 		content={
 			"key_facts": ["71.6 m of 310UB40 on hand."],
 			"display": {"columns": ["Warehouse", "On hand"], "rows": [["Raw Steel | Yard", "71.6 m"]]},
-			"left_out": "Left out: valuation (Bin: the user has no permission in ERPNext).",
+			"left_out": "Left out: valuation, because you don't have permission to read Bin in ERPNext.",
 		},
 		summary=f"Checked stock for {tool_input.item}",
 		trace=Trace("Bin", None, (), 1, 1, "/desk/bin?item_code=310UB40"),

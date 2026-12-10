@@ -423,7 +423,10 @@ def test_without_project_read_the_project_id_stays_and_the_name_is_left_out(fake
 	content = _trace(heat=HEAT).content
 	assert "for project PROJ-0003, finished 1 Oct" in content["key_facts"][3]
 	assert "Harbour Warehouse" not in str(content)
-	assert content["left_out"] == "Left out: project names (Project: the user has no permission in ERPNext)."
+	assert (
+		content["left_out"]
+		== "Left out: project names, because you don't have permission to read Project in ERPNext."
+	)
 
 
 def test_without_work_order_read_the_figures_stand_and_the_outputs_are_left_out(
@@ -436,7 +439,7 @@ def test_without_work_order_read_the_figures_stand_and_the_outputs_are_left_out(
 		== "240 m received = 120.8 m used in 2 work orders + 119.2 m in stock."
 	)
 	assert "PF-18" not in str(result.content["key_facts"])
-	assert "(Work Order: the user has no permission in ERPNext)" in result.content["left_out"]
+	assert "permission to read Work Order in ERPNext" in result.content["left_out"]
 	assert [ref.doctype for ref in result.refs] == ["Batch"]
 
 
@@ -499,7 +502,7 @@ def test_without_delivery_note_read_the_deliveries_are_left_out_and_said_so(fake
 	assert "Harbourview" not in str(content) and "Kowhai" not in str(content)
 	assert "deliveries_note" not in content
 	assert content["left_out"] == (
-		"Left out: where the finished items went (Delivery Note: the user has no permission in ERPNext)."
+		"Left out: where the finished items went, because you don't have permission to read Delivery Note in ERPNext."
 	)
 	assert content["key_facts"][-1] == "240 m received = 120.8 m used in 2 work orders + 119.2 m in stock."
 

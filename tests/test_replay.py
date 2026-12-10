@@ -434,6 +434,6 @@ def test_the_heat_recall_says_what_was_left_out_and_nothing_when_all_was_read() 
 	ending = "From the heat's batch and every stock movement that carried it."
 	full = fill(_heat_words(), ToolResultBlock("c", content))
 	assert f"Fact.\n\n{ending}" in full and "\n\n\n" not in full
-	note = "Left out: project names (Project: the user has no permission in ERPNext)."
+	note = "Left out: project names, because you don't have permission to read Project in ERPNext."
 	withheld = fill(_heat_words(), ToolResultBlock("c", {**content, "left_out": note}))
 	assert f"Fact.\n\n{note}\n\n{ending}" in withheld

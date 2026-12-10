@@ -439,8 +439,8 @@ def test_unreadable_work_orders_and_orders_are_left_out_with_the_reason(fake: ty
 	result = _run("manufacturing", "check_bom_shortage")(CheckBomShortageInput(item="PF-18", quantity=20))
 	content = result.content
 	assert content["left_out"] == (
-		"Left out: open purchase orders (Purchase Order: not available to Foreman in its settings); which "
-		"reservations belong to open work orders (Work Order: the user has no permission in ERPNext)."
+		"Left out: open purchase orders, because Foreman's settings don't let it read Purchase Order; which "
+		"reservations belong to open work orders, because you don't have permission to read Work Order in ERPNext."
 	)
 	assert content["buildable_now"] == 0
 	assert not any("MFG-WO" in fact or "on order" in fact for fact in content["key_facts"])
@@ -452,7 +452,10 @@ def test_a_warehouse_the_user_cannot_see_is_not_counted_or_named(fake: types.Mod
 	result = _run("manufacturing", "check_bom_shortage")(CheckBomShortageInput(item="PF-18", quantity=1))
 	content = result.content
 	assert content["stock_counted_in"] == [YARD]
-	assert f"stock in {STORE} (Warehouse: the user has no permission in ERPNext)" in content["left_out"]
+	assert (
+		f"stock in {STORE}, because you don't have permission to read Warehouse in ERPNext"
+		in content["left_out"]
+	)
 	assert content["display"]["rows"] == [["M20 x 60 bolt (FAS-M20-60)", "24", "0", "24"]]
 
 
@@ -515,7 +518,10 @@ def test_open_projects_flagged_first_with_facts_and_table(fake: types.ModuleType
 def test_unreadable_tasks_are_left_out_with_the_reason(fake: types.ModuleType) -> None:
 	fake.readable -= {"Task"}
 	content = _run("projects", "get_project_health")(ProjectHealthInput()).content
-	assert content["left_out"] == "Left out: overdue tasks (Task: the user has no permission in ERPNext)."
+	assert (
+		content["left_out"]
+		== "Left out: overdue tasks, because you don't have permission to read Task in ERPNext."
+	)
 	assert content["display"]["columns"][-1] == "Complete"
 	assert "overdue task" not in content["key_facts"][0]
 
@@ -684,7 +690,7 @@ def test_price_history_is_one_row_per_order(fake: types.ModuleType) -> None:
 	]
 	assert (
 		content["left_out"]
-		== "Left out: current price list rates (Item Price: the user has no permission in ERPNext)."
+		== "Left out: current price list rates, because you don't have permission to read Item Price in ERPNext."
 	)
 	assert "2.85" not in str(
 		{key: value for key, value in content.items() if key != "key_facts" and key != "display"}

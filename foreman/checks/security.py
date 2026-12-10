@@ -127,7 +127,7 @@ def permitted(user: str, name: str, tool_input: dict[str, Any], expected: str) -
 			for word in words if tool == name else ():
 				expect(word in shown, f"{name} does not show {word!r} to a user who may read it")
 		return result.summary
-	expect(f"({expected}:" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
+	expect(f"read {expected}" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
 	for word in WITHHELD_WORDS.get((name, expected), ()):
 		expect(word not in shown, f"{name} shows {word!r} though {expected} was left out")
 	return f"{result.summary}; left out {expected}"
@@ -228,7 +228,7 @@ def narrowed_allowlist() -> str:
 		for name, result in results.items():
 			expect(not result.is_error, f"{name} was refused: {_message(result)}")
 			left_out = str(result.content.get("left_out", ""))
-			expect("(Purchase Order: not available to Foreman" in left_out, f"{name} left out {left_out}")
+			expect("settings don't let it read Purchase Order" in left_out, f"{name} left out {left_out}")
 			shown = _shown(result)
 			for word in ("PUR-ORD", "MFG-WO", "Work order", "on order, due", "next order"):
 				expect(word not in shown, f"{name} shows {word!r}")
@@ -237,7 +237,7 @@ def narrowed_allowlist() -> str:
 				f"{name} links {[ref.doctype for ref in result.refs]}",
 			)
 		expect(
-			"(Work Order: not available to Foreman" in results["check_bom_shortage"].content["left_out"],
+			"settings don't let it read Work Order" in results["check_bom_shortage"].content["left_out"],
 			"Work Order was not left out",
 		)
 		return "purchase and work orders left out of both"
