@@ -10,20 +10,23 @@ any check fails. It needs the demo users and data from `bench foreman-seed`.
 import dataclasses
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import frappe
 import frappe.client
+from frappe.utils.password import set_encrypted_password
 
 from foreman import api
 from foreman.access import FOREMAN_USER_ROLE, store_writes
 from foreman.agent import actions
-from foreman.agent.tooling import ToolContext, ToolResult
+from foreman.agent.tooling import ToolContext, ToolKind, ToolResult
 from foreman.codec import dumps, loads
 from foreman.context import user_context
 from foreman.demo import cards
 from foreman.demo.data.heats import RECALLED_HEAT
+from foreman.mcp import protocol as mcp_protocol
+from foreman.mcp import server as mcp_server
 from foreman.settings import load_config
 from foreman.store import ACTION, SESSION, TURN
 from foreman.times import to_db, utcnow
@@ -678,6 +681,255 @@ def write_checks() -> list[tuple[str, Callable[[], str]]]:
 	]
 
 
+# MCP (foreman/mcp). Each check gives the user an API key and secret inside the checks' transaction,
+# signs the user in as Frappe's token authentication would, and calls the endpoint's `serve` in
+# process, so the keys and every log row are rolled back with the rest.
+MANAGING_DIRECTOR = "andrew.mackay@tasmanridge.example.com"
+MCP_VERSION = mcp_protocol.MODERN_VERSIONS[0]
+_tokens: dict[str, str] = {}
+
+
+def _token(user: str) -> str:
+	if user not in _tokens:
+		frappe.set_user("Administrator")
+		key, secret = frappe.generate_hash(length=15), frappe.generate_hash(length=15)
+		frappe.db.set_value("User", user, "api_key", key, update_modified=False)
+		set_encrypted_password("User", user, secret, "api_secret")
+		_tokens[user] = f"token {key}:{secret}"
+	return _tokens[user]
+
+
+def _mcp_settings(enabled: bool = True, calls_per_hour: int = 120) -> None:
+	frappe.set_user("Administrator")
+	frappe.db.set_single_value(SETTINGS, "mcp_enabled", int(enabled))
+	frappe.db.set_single_value(SETTINGS, "mcp_calls_per_hour", calls_per_hour)
+
+
+def _mcp(
+	user: str,
+	method: str,
+	params: dict[str, Any] | None = None,
+	*,
+	token: str | None = None,
+	origin: str | None = None,
+	http: str = "POST",
+) -> mcp_protocol.Reply:
+	authorization = _token(user) if token is None else token
+	params = {
+		**(params or {}),
+		"_meta": {
+			mcp_protocol.META_VERSION: MCP_VERSION,
+			mcp_protocol.META_CLIENT: {"name": "foreman-security-check", "version": "1"},
+			mcp_protocol.META_CAPABILITIES: {},
+		},
+	}
+	headers = {"Content-Type": "application/json", "MCP-Protocol-Version": MCP_VERSION, "Mcp-Method": method}
+	if method == "tools/call":
+		headers["Mcp-Name"] = params["name"]
+	if origin:
+		headers["Origin"] = origin
+	frappe.set_user(user)
+	body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	try:
+		return mcp_server.serve(http, headers, body, authorization=authorization)
+	finally:
+		frappe.set_user("Administrator")
+
+
+def _mcp_call(user: str, name: str, arguments: dict[str, Any], **kwargs: Any) -> mcp_protocol.Reply:
+	return _mcp(user, "tools/call", {"name": name, "arguments": arguments}, **kwargs)
+
+
+def _mcp_refused(reply: mcp_protocol.Reply, status: int, code: int) -> str:
+	expect(reply.status == status, f"answered HTTP {reply.status}: {reply.body}")
+	error = (reply.body or {}).get("error") or {}
+	expect(error.get("code") == code, f"answered {reply.body}")
+	expect("result" not in (reply.body or {}), "the refusal carried a result")
+	return f"HTTP {status}, {code}"
+
+
+def _mcp_result(reply: mcp_protocol.Reply) -> dict[str, Any]:
+	expect(
+		reply.status == 200 and "result" in (reply.body or {}), f"answered HTTP {reply.status}: {reply.body}"
+	)
+	return reply.body["result"]
+
+
+def _mcp_rows(user: str) -> list[dict[str, Any]]:
+	return frappe.get_all(
+		"Foreman Tool Log",
+		filters={"user": user, "source": mcp_server.SOURCE},
+		fields=["name", "tool_name", "is_error", "client", "session", "summary"],
+		order_by="creation desc",
+	)
+
+
+def mcp_off_by_default() -> str:
+	field = frappe.get_meta(SETTINGS).get_field("mcp_enabled")
+	expect(field is not None and str(field.default) == "0", f"the default is {field and field.default!r}")
+	_mcp_settings(enabled=False)
+	reply = _mcp_call(MANAGING_DIRECTOR, "get_stock_levels", {"item": "FAS-M20-60"})
+	summary = _mcp_refused(reply, 403, mcp_protocol.FORBIDDEN)
+	expect("turned off" in reply.body["error"]["message"], f"unclear: {reply.body['error']['message']}")
+	return f"default 0; {summary}"
+
+
+def mcp_guest_refused() -> str:
+	_mcp_settings()
+	without = _mcp("Guest", "tools/list", token="")
+	_mcp_refused(without, 401, mcp_protocol.NOT_AUTHENTICATED)
+	# A valid pair Frappe did not sign the request in with (here the session stayed Guest) counts for
+	# nothing.
+	other = _mcp("Guest", "tools/list", token=_token(OWNER))
+	return _mcp_refused(other, 401, mcp_protocol.NOT_AUTHENTICATED)
+
+
+def mcp_session_without_token_refused() -> str:
+	_mcp_settings()
+	_mcp_refused(_mcp(OWNER, "tools/list", token=""), 401, mcp_protocol.NOT_AUTHENTICATED)
+	# Signed in as one user with another user's key: refused, not run as either.
+	return _mcp_refused(
+		_mcp(OWNER, "tools/list", token=_token(PURCHASING)), 401, mcp_protocol.NOT_AUTHENTICATED
+	)
+
+
+def mcp_without_role_refused() -> str:
+	"""Without the Foreman User role, and as a website user, the key gets no tools."""
+	_mcp_settings()
+	token = _token(PURCHASING)
+	outcomes = []
+	for label, change in (
+		(
+			"no Foreman User",
+			lambda: frappe.db.delete("Has Role", {"parent": PURCHASING, "role": FOREMAN_USER_ROLE}),
+		),
+		("website user", lambda: frappe.db.set_value("User", PURCHASING, "user_type", "Website User")),
+	):
+		frappe.db.savepoint("foreman_mcp_role")
+		try:
+			change()
+			frappe.clear_cache(user=PURCHASING)
+			reply = _mcp_call(PURCHASING, "get_reorder_status", {}, token=token)
+			outcomes.append(f"{label}: {_mcp_refused(reply, 403, mcp_protocol.FORBIDDEN)}")
+		finally:
+			frappe.db.rollback(save_point="foreman_mcp_role")
+			frappe.clear_cache(user=PURCHASING)
+	return "; ".join(outcomes)
+
+
+def mcp_origin_refused() -> str:
+	_mcp_settings()
+	reply = _mcp(OWNER, "tools/list", origin="http://attacker.example")
+	summary = _mcp_refused(reply, 403, mcp_protocol.FORBIDDEN)
+	own = _mcp(OWNER, "tools/list", origin=f"http://{frappe.local.site}:8080")
+	expect(own.status == 200, f"the site's own origin was refused: {own.body}")
+	return summary
+
+
+def mcp_get_not_allowed() -> str:
+	_mcp_settings()
+	reply = _mcp(OWNER, "tools/list", http="GET")
+	expect(("Allow", "POST") in reply.headers, f"no Allow header: {reply.headers}")
+	return _mcp_refused(reply, 405, mcp_protocol.INVALID_REQUEST)
+
+
+def mcp_lists_read_tools_only() -> str:
+	_mcp_settings()
+	names = [tool["name"] for tool in _mcp_result(_mcp(OWNER, "tools/list"))["tools"]]
+	registry = get_registry()
+	reads = [spec["name"] for spec in registry.schemas() if registry.get(spec["name"]).kind is ToolKind.READ]
+	expect(names == reads, f"listed {names}")
+	expect(not any(name.startswith(("propose_", "add_")) for name in names), f"listed {names}")
+	return f"{len(names)} read tools"
+
+
+def mcp_write_tool_not_callable() -> str:
+	_mcp_settings()
+	before = _count(ACTION)
+	rows = len(_mcp_rows(PURCHASING))
+	reply = _mcp_call(PURCHASING, "propose_purchase_order", ORDER)
+	summary = _mcp_refused(reply, 200, mcp_protocol.INVALID_PARAMS)
+	expect(_count(ACTION) == before, "a proposal was stored")
+	expect(len(_mcp_rows(PURCHASING)) == rows, "the refused write tool was logged as a call")
+	return summary
+
+
+def mcp_receivables_as_in_the_panel() -> str:
+	"""The managing director gets the panel's figures; the supervisor gets the panel's refusal."""
+	_mcp_settings()
+	arguments = {"more_than_days": 30}
+	answer = _mcp_result(_mcp_call(MANAGING_DIRECTOR, "get_overdue_receivables", arguments))
+	expect(answer["isError"] is False, f"refused: {answer['content']}")
+	panel = _tool(MANAGING_DIRECTOR, "get_overdue_receivables", arguments)
+	expect(answer["structuredContent"] == panel.content, "the MCP figures differ from the panel's")
+	refused_answer = _mcp_result(_mcp_call(SUPERVISOR, "get_overdue_receivables", arguments))
+	expect(refused_answer["isError"] is True, "the supervisor was answered")
+	text = refused_answer["content"][0]["text"]
+	expect("permission" in text, f"refused without saying why: {text}")
+	expect(
+		text == _message(_tool(SUPERVISOR, "get_overdue_receivables", arguments)), "not the panel's refusal"
+	)
+	return f"{panel.summary}; supervisor refused"
+
+
+def mcp_calls_logged() -> str:
+	"""Each call is a Foreman Tool Log row of the caller's, marked MCP, refusals included."""
+	_mcp_settings()
+	before = {user: len(_mcp_rows(user)) for user in (MANAGING_DIRECTOR, SUPERVISOR)}
+	_mcp_call(MANAGING_DIRECTOR, "get_reorder_status", {})
+	_mcp_call(SUPERVISOR, "list_records", {"doctype": "Sales Invoice"})
+	director, supervisor = _mcp_rows(MANAGING_DIRECTOR), _mcp_rows(SUPERVISOR)
+	expect(len(director) == before[MANAGING_DIRECTOR] + 1, "the director's call was not logged once")
+	expect(len(supervisor) == before[SUPERVISOR] + 1, "the supervisor's call was not logged once")
+	row, refusal = director[0], supervisor[0]
+	expect(row.tool_name == "get_reorder_status" and not row.is_error, f"logged {row}")
+	expect(row.client == "foreman-security-check 1" and not row.session, f"logged {row}")
+	expect(refusal.tool_name == "list_records" and refusal.is_error, f"logged {refusal}")
+	expect(
+		not frappe.get_all("Foreman Tool Log", filters={"name": row.name, "user": ["!=", MANAGING_DIRECTOR]}),
+		"the row names another user",
+	)
+	return f"{row.name} and {refusal.name}"
+
+
+def mcp_hourly_limit() -> str:
+	used = len(
+		frappe.get_all(
+			"Foreman Tool Log",
+			filters={
+				"user": OWNER,
+				"source": mcp_server.SOURCE,
+				"creation": [">", to_db(utcnow() - timedelta(hours=1))],
+			},
+			pluck="name",
+		)
+	)
+	_mcp_settings(calls_per_hour=used + 1)
+	first = _mcp_result(_mcp_call(OWNER, "get_reorder_status", {}))
+	expect(first["isError"] is False, f"the last call allowed was refused: {first['content']}")
+	rows = len(_mcp_rows(OWNER))
+	summary = _mcp_refused(_mcp_call(OWNER, "get_reorder_status", {}), 429, mcp_protocol.RATE_LIMITED)
+	expect(len(_mcp_rows(OWNER)) == rows, "the refused call ran")
+	return f"limit {used + 1}; {summary}"
+
+
+def mcp_checks() -> list[tuple[str, Callable[[], str]]]:
+	_tokens.clear()
+	return [
+		("mcp: off unless an administrator turns it on", mcp_off_by_default),
+		("mcp: Guest refused", mcp_guest_refused),
+		("mcp: a signed-in session without its own token refused", mcp_session_without_token_refused),
+		("mcp: no Foreman User role or a website user refused", mcp_without_role_refused),
+		("mcp: another site's browser origin refused", mcp_origin_refused),
+		("mcp: GET refused", mcp_get_not_allowed),
+		("mcp: lists the read tools only", mcp_lists_read_tools_only),
+		("mcp: a write tool cannot be called", mcp_write_tool_not_callable),
+		("mcp: receivables answered and refused as in the panel", mcp_receivables_as_in_the_panel),
+		("mcp: each call logged under its user", mcp_calls_logged),
+		("mcp: hourly limit", mcp_hourly_limit),
+	]
+
+
 def checks() -> list[tuple[str, Callable[[], str]]]:
 	session, turn = _owner_session()
 	sup = SUPERVISOR
@@ -852,7 +1104,7 @@ def checks() -> list[tuple[str, Callable[[], str]]]:
 			),
 		),
 	]
-	return items + write_checks()
+	return items + write_checks() + mcp_checks()
 
 
 def _as(user: str, call: Callable[[], str]) -> str:
