@@ -303,8 +303,8 @@ class FrappeStore:
 				"output_tokens": usage.output_tokens,
 				"cache_read_tokens": usage.cache_read_tokens,
 				"cache_write_tokens": usage.cache_write_tokens,
-				# A turn accepted before `answered_by` existed was a model turn or a replay; only
-				# a model turn has tokens to price, so either way the estimate is right.
+				# A turn accepted before `answered_by` existed, and still running across the
+				# upgrade, is priced as the model's.
 				"estimated_cost": cost.estimate(usage, rates, row.answered_by or cost.MODEL),
 				"cost_currency": rates.currency,
 				"duration_ms": cost.duration_ms(from_db(row.started_at), result.ended_at),
