@@ -7,6 +7,7 @@ restores and a fresh seed creates it again. The wordmark ships with the app as a
 
 import json
 from pathlib import Path
+from typing import Any
 
 import frappe
 
@@ -302,7 +303,7 @@ def ensure_ask_block(tally: Tally) -> str:
 		tally.create("Custom HTML Block")
 		return doc.name
 	doc = frappe.get_doc("Custom HTML Block", ASK_BLOCK)
-	changed = any((doc.get(key) or "") != value for key, value in values.items() if key != "name")
+	changed = any(not same(doc.get(key), value) for key, value in values.items() if key != "name")
 	changed |= [row.role for row in doc.roles] != [FOREMAN_ROLE]
 	if changed:
 		doc.update({key: value for key, value in values.items() if key != "name"})
@@ -367,8 +368,21 @@ WORKSPACE_TABLES = {
 }
 
 
+def same(stored: Any, wanted: Any) -> bool:
+	"""Whether a stored field already holds a value, as the database gives it back: numbers as
+	floats or text, JSON re-encoded with its own escaping."""
+	if isinstance(wanted, int | float):
+		return float(stored or 0) == float(wanted)
+	if isinstance(wanted, str) and wanted.startswith("["):
+		try:
+			return json.loads(stored or "null") == json.loads(wanted)
+		except ValueError:
+			return False
+	return str(stored or "") == str(wanted or "")
+
+
 def workspace_differs(doc, values: dict) -> bool:
-	if any(str(doc.get(key) or "") != str(values[key]) for key in values if key not in WORKSPACE_TABLES):
+	if any(not same(doc.get(key), values[key]) for key in values if key not in WORKSPACE_TABLES):
 		return True
 	for table, keys in WORKSPACE_TABLES.items():
 		have = [tuple(row.get(key) or "" for key in keys) for row in doc.get(table)]
