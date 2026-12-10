@@ -1248,7 +1248,7 @@ def mcp_body_limit() -> str:
 
 def frappe_mcp_off() -> str:
 	"""Frappe's own MCP server would offer generic create, update, delete and method tools that bypass
-	Foreman's allowlists, sign-off and log. The demo seed turns it off."""
+	Foreman's allowlists, sign-off and log. Foreman switches it off at install, and the demo seed does too."""
 	enabled = frappe.db.get_single_value("System Settings", "enable_mcp")
 	expect(not enabled, "System Settings enable_mcp is on: /api/v2/mcp is open to every system user")
 	return "enable_mcp is 0"
