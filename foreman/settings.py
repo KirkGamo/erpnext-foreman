@@ -58,6 +58,9 @@ class Config:
 	# The provider Foreman Settings names, whose key and endpoint these are. It differs from
 	# `provider` only while replay is on.
 	settings_provider: str = ""
+	# Whether MCP clients may call the read tools (foreman/mcp), and how often per user an hour.
+	mcp_enabled: bool = False
+	mcp_calls_per_hour: int = 120
 
 	@property
 	def configured(self) -> bool:
@@ -141,6 +144,8 @@ def load_config() -> Config:
 		),
 		api_key=api_key,
 		settings_provider=settings_provider,
+		mcp_enabled=bool(doc.get("mcp_enabled")),
+		mcp_calls_per_hour=_int(doc.get("mcp_calls_per_hour"), 120),
 	)
 
 

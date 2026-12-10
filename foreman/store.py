@@ -337,6 +337,7 @@ class FrappeStore:
 			frappe.get_doc(
 				{
 					"doctype": TOOL_LOG,
+					"source": "Panel",
 					"session": entry.session_id,
 					"turn": entry.turn_id,
 					"call_id": entry.call_id,
