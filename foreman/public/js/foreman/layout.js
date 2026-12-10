@@ -53,7 +53,8 @@ export function width_for_key(key, current, { shift = false } = {}) {
 	}
 }
 
-// The width while dragging: the drawer runs from the pointer to the window's right edge.
+// The width while dragging: the drawer runs from the pointer to the right edge of the layout
+// viewport (document.documentElement.clientWidth, which leaves out a classic scroll bar).
 export function width_from_pointer(window_width, client_x) {
 	return clamp_width(window_width - client_x);
 }

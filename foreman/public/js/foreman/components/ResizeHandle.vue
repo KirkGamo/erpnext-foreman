@@ -55,21 +55,25 @@ export default {
 			this.$emit("dragging", true);
 			this.on_move = (move) => {
 				if (move.pointerId !== this.pointer) return;
-				this.latest = width_from_pointer(window.innerWidth, move.clientX);
+				// The layout width leaves out a classic scroll bar, which sits beside the fixed drawer.
+				this.latest = width_from_pointer(
+					document.documentElement.clientWidth,
+					move.clientX
+				);
 				this.$emit("resize", this.latest, false);
 			};
 			this.on_up = (up) => {
-				if (up.pointerId !== this.pointer) return;
-				// Remembered once, when the drag ends.
-				if (this.latest) this.$emit("resize", this.latest, true);
-				this.stop();
+				if (up.pointerId === this.pointer) this.stop();
 			};
 			this.$refs.handle.addEventListener("pointermove", this.on_move);
 			this.$refs.handle.addEventListener("pointerup", this.on_up);
 			this.$refs.handle.addEventListener("pointercancel", this.on_up);
 		},
+		// The end of a drag, however it ends: the pointer let go, or the drawer closed under it
+		// (Esc or Ctrl+J). The width is remembered once, here.
 		stop() {
 			if (!this.dragging) return;
+			if (this.latest) this.$emit("resize", this.latest, true);
 			this.$refs.handle.removeEventListener("pointermove", this.on_move);
 			this.$refs.handle.removeEventListener("pointerup", this.on_up);
 			this.$refs.handle.removeEventListener("pointercancel", this.on_up);

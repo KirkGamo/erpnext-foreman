@@ -190,15 +190,17 @@ html.fm-resizing body {
 	}
 }
 
-// The drawer's resize handle: a strip over its inner edge, drawn as a line when hovered, dragged
-// or focused.
+// The drawer's resize handle: an invisible strip as wide as the smallest target (PLAN 8a),
+// centred on the drawer's inner edge. Half of it lies over the drawer's own gutter, so it covers
+// none of the drawer's content; the other half over the page's edge, left of any scroll bar, which
+// sits beside the fixed drawer. It is drawn as a line on the edge when hovered, dragged or focused.
 .fm-resize {
 	position: absolute;
 	top: 0;
 	bottom: 0;
-	left: -4px;
+	left: calc(var(--fm-target) / -2);
 	z-index: 1;
-	width: 9px;
+	width: var(--fm-target);
 	cursor: col-resize;
 	touch-action: none;
 }
@@ -208,7 +210,7 @@ html.fm-resizing body {
 	position: absolute;
 	top: 0;
 	bottom: 0;
-	left: 3px;
+	left: calc(50% - 1px);
 	width: 3px;
 	border-radius: var(--radius-full);
 	background: transparent;
@@ -219,8 +221,8 @@ html.fm-resizing body {
 	background: var(--outline-gray-3);
 }
 
-// The usual 2px ring would be clipped by the window edge of a 9px strip; a full-height bar in the
-// focus colour, with a grip in the middle, shows where focus is instead.
+// The usual 2px ring round a full-height strip would be clipped by the window's edges; a bar in
+// the focus colour on the edge, with a grip in the middle, shows where focus is instead.
 .fm-root .fm-resize:focus-visible {
 	outline: none;
 	box-shadow: none;
@@ -234,7 +236,7 @@ html.fm-resizing body {
 	content: "";
 	position: absolute;
 	top: 50%;
-	left: -1px;
+	left: calc(50% - 5px);
 	width: 11px;
 	height: 32px;
 	margin-top: -16px;
@@ -383,10 +385,16 @@ html.fm-resizing body {
 	margin-top: 28px;
 }
 
+// "Jump to latest" has a row of its own under the log while the reader is scrolled up, rather than
+// floating over it, so it never covers a docket's buttons. The log's bottom edge moves up by the
+// row's height; what the reader is looking at does not move.
+.fm-jump-row {
+	flex: none;
+	display: flex;
+	padding: 8px var(--fm-gutter) 0;
+}
+
 .fm-jump {
-	position: absolute;
-	left: var(--fm-gutter);
-	bottom: 12px;
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
@@ -395,7 +403,6 @@ html.fm-resizing body {
 	border: 1px solid var(--outline-gray-2);
 	border-radius: var(--radius-full);
 	background: var(--surface-elevation-2);
-	box-shadow: var(--elevation-lg);
 	font-size: var(--text-sm);
 	font-weight: var(--font-weight-medium);
 	letter-spacing: 0.02em;
@@ -1634,7 +1641,7 @@ button.fm-activity__line:hover {
 	--fm-gutter: 24px;
 	--fm-column: 720px;
 	display: grid;
-	grid-template-columns: 280px minmax(0, 1fr);
+	grid-template-columns: 304px minmax(0, 1fr);
 	height: calc(100vh - var(--fm-page-top, 0px) - var(--fm-page-bottom, 0px));
 	height: calc(100dvh - var(--fm-page-top, 0px) - var(--fm-page-bottom, 0px));
 	border-top: 1px solid var(--outline-gray-1);
@@ -1659,7 +1666,11 @@ button.fm-activity__line:hover {
 }
 
 .fm-sessions__head h2 {
+	min-width: 0;
 	margin: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
 	font-size: var(--text-base);
 	font-weight: var(--font-weight-semibold);
 	letter-spacing: 0.015em;
@@ -1667,6 +1678,7 @@ button.fm-activity__line:hover {
 }
 
 .fm-sessions__head .fm-btn {
+	flex: none;
 	padding: 0 10px;
 	font-size: var(--text-sm);
 }
@@ -1774,13 +1786,10 @@ button.fm-activity__line:hover {
 .fm-page .fm-page__bar,
 .fm-page .fm-page__missing,
 .fm-page .fm-log,
+.fm-page .fm-jump-row,
 .fm-page .fm-composer {
 	padding-left: max(var(--fm-gutter), calc((100% - var(--fm-column)) / 2));
 	padding-right: max(var(--fm-gutter), calc((100% - var(--fm-column)) / 2));
-}
-
-.fm-page .fm-jump {
-	left: max(var(--fm-gutter), calc((100% - var(--fm-column)) / 2));
 }
 
 .fm-page__bar {
@@ -1814,9 +1823,27 @@ button.fm-activity__line:hover {
 	padding-top: 16px;
 }
 
-@media (max-width: 1023px) {
+// A narrower list between the sheet and 1024px: "New conversation" keeps its icon and its name,
+// read out but not shown, with the name as a tooltip.
+@media (min-width: $fm-sheet-max + 1) and (max-width: 1023px) {
 	.fm-page {
 		grid-template-columns: 240px minmax(0, 1fr);
+	}
+
+	.fm-sessions__new {
+		position: relative;
+		width: var(--fm-target);
+		padding: 0;
+		justify-content: center;
+	}
+
+	.fm-sessions__new-label {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
 	}
 }
 
