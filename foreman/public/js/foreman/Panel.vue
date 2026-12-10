@@ -3,17 +3,25 @@
 		id="fm-drawer"
 		ref="drawer"
 		class="fm-root fm-drawer"
-		:class="{ 'is-open': state.open }"
+		:class="{ 'is-open': state.open, 'is-resizing': dragging }"
 		aria-labelledby="fm-title"
 		:inert="!state.open || null"
 		@keydown.esc.stop.prevent="close"
 	>
-		<div class="fm-drawer__inner">
+		<!-- While the full page is on screen it shows the conversation, and the drawer stays closed
+		     and empty: one composer, one copy of each element id. -->
+		<div v-if="!ui.full_page" class="fm-drawer__inner">
+			<ResizeHandle
+				v-if="state.open"
+				:width="width"
+				@resize="resize"
+				@reset="reset_width"
+				@dragging="(on) => (dragging = on)"
+			/>
 			<PanelHeader
-				:wide="ui.wide"
 				:ruled="!show_chip"
 				@new="start_new"
-				@toggle-wide="toggle_wide"
+				@full-page="open_full_page"
 				@close="close"
 			/>
 			<ContextChip
@@ -54,6 +62,8 @@
 				:disabled="!configured"
 				:last_prompt="ui.last_prompt"
 				:restore="state.restore_draft"
+				:drafts="drafts"
+				:session="state.session"
 				@restored="state.restore_draft = null"
 				@send="send_text"
 				@stop="stop_turn"
@@ -71,11 +81,11 @@ import ContextChip from "./components/ContextChip.vue";
 import MessageList from "./components/MessageList.vue";
 import MessageComposer from "./components/Composer.vue";
 import ClosedNotice from "./components/ClosedNotice.vue";
+import ResizeHandle from "./components/ResizeHandle.vue";
+import { SHEET_MAX_WIDTH, drawer_width } from "./layout.js";
 
 const { state, ui } = store;
 
-// Below this the drawer is a full-screen sheet (matches the stylesheet).
-const SHEET_MAX_WIDTH = 767;
 // The page keeps at least this much room beside a docked drawer, as Frappe's Flow panel does;
 // narrower windows get the drawer over the page instead.
 const MIN_PAGE_WIDTH = 880;
@@ -84,13 +94,33 @@ const ANNOUNCE_DELAY_MS = 50;
 
 export default {
 	name: "ForemanPanel",
-	components: { PanelHeader, ContextChip, MessageList, MessageComposer, ClosedNotice },
+	components: {
+		PanelHeader,
+		ContextChip,
+		MessageList,
+		MessageComposer,
+		ClosedNotice,
+		ResizeHandle,
+	},
+	provide: { fm_surface: "drawer" },
 	data() {
-		return { state, ui, spoken: "", return_focus: null };
+		return {
+			state,
+			ui,
+			drafts: store.drafts,
+			spoken: "",
+			return_focus: null,
+			dragging: false,
+			window_width: 0,
+		};
 	},
 	computed: {
 		busy() {
 			return is_busy(state);
+		},
+		// The drawer's width on screen, which follows the window's breakpoints when not chosen.
+		width() {
+			return drawer_width(ui.width, this.window_width);
 		},
 		show_chip() {
 			return Boolean(ui.page && ui.page_label && !ui.page_removed);
@@ -101,8 +131,23 @@ export default {
 		},
 	},
 	watch: {
-		"ui.wide"() {
+		"ui.width"() {
 			this.place();
+		},
+		// The page follows the handle without easing, and text is not selected on the way.
+		dragging(on) {
+			document.documentElement.classList.toggle("fm-resizing", on);
+		},
+		// The full page and the drawer never both show the conversation: arriving on the page
+		// closes the drawer, and "Open in side panel" opens it again on the page the user left.
+		"ui.full_page"(on) {
+			if (on && state.open) {
+				state.open = false;
+				this.after_toggle();
+			} else if (!on && ui.reopen_drawer) {
+				ui.reopen_drawer = false;
+				this.open();
+			}
 		},
 		"state.announcements"() {
 			this.spoken = "";
@@ -113,7 +158,11 @@ export default {
 		},
 	},
 	mounted() {
-		this.on_resize = () => this.place();
+		this.window_width = window.innerWidth;
+		this.on_resize = () => {
+			this.window_width = window.innerWidth;
+			this.place();
+		};
 		window.addEventListener("resize", this.on_resize);
 		store.start();
 	},
@@ -124,6 +173,11 @@ export default {
 	},
 	methods: {
 		open() {
+			// On the full page the launchers and Ctrl+J go to its composer instead.
+			if (ui.full_page) {
+				if (foreman.page_focus) foreman.page_focus();
+				return;
+			}
 			if (state.open) return;
 			this.return_focus = document.activeElement;
 			close_flow();
@@ -166,7 +220,9 @@ export default {
 		// Dock beside the page only when the page keeps its room; otherwise cover it.
 		place() {
 			const root = document.documentElement;
-			root.classList.toggle("fm-wide", state.open && ui.wide);
+			// A width chosen with the handle; otherwise the stylesheet's default for the window.
+			if (ui.width) root.style.setProperty("--fm-drawer-w", `${ui.width}px`);
+			else root.style.removeProperty("--fm-drawer-w");
 			const width = parseFloat(getComputedStyle(root).getPropertyValue("--fm-drawer-w"));
 			const docked =
 				state.open &&
@@ -243,8 +299,16 @@ export default {
 			store.remove_page();
 			this.focus_input();
 		},
-		toggle_wide() {
-			store.set_wide(!ui.wide);
+		// The header's expand control: this conversation on the full page. Desk's page change
+		// closes the drawer (the ui.full_page watcher).
+		open_full_page() {
+			foreman.open_full_page(state.session);
+		},
+		resize(width, remember = true) {
+			store.set_width(width, { remember });
+		},
+		reset_width() {
+			store.set_width(null);
 		},
 	},
 };

@@ -40,19 +40,20 @@
 <script>
 import { render_markdown } from "../markdown.js";
 import { sanitise } from "../sanitise.js";
-import { ui, set_wide } from "../store.js";
+import { ui, set_width, drawer_width } from "../store.js";
+import { MAX_WIDTH, can_resize } from "../layout.js";
 import { last_route } from "../activity.js";
 import { doc_route, pill_colour, unique_refs } from "../routes.js";
 import DocChip from "./DocChip.vue";
 import Icon from "./Icon.vue";
 
 const CHIP_LIMIT = 6;
-// The drawer becomes a full-screen sheet below this width (matches the stylesheet).
-const SHEET_MIN_WIDTH = 768;
 
 export default {
 	name: "AnswerText",
 	components: { DocChip, Icon },
+	// "drawer" or "page": only the drawer has a wider width to offer.
+	inject: { surface: { from: "fm_surface", default: "drawer" } },
 	props: {
 		turn: { type: Object, required: true },
 		streaming: { type: Boolean, default: false },
@@ -118,7 +119,7 @@ export default {
 		html() {
 			this.$nextTick(() => this.measure_tables());
 		},
-		"ui.wide"() {
+		"ui.width"() {
 			this.$nextTick(() => this.measure_tables());
 		},
 	},
@@ -133,15 +134,18 @@ export default {
 	},
 	methods: {
 		// Each table box says which sides have more to scroll to (for its edge shadows), and a
-		// table wider than the standard drawer offers the wider one.
+		// table wider than the drawer offers the drawer's widest width.
 		measure_tables() {
 			if (!this.$refs.md) return;
 			this.$refs.md.querySelectorAll(".fm-table-wrap").forEach((wrap) => {
 				this.mark_edges(wrap);
 				const actions = wrap.parentElement.nextElementSibling;
 				const widen = actions && actions.querySelector('[data-action="widen"]');
-				// The full-screen sheet below 768px has no wider width to offer.
-				const can_widen = !ui.wide && window.innerWidth >= SHEET_MIN_WIDTH;
+				// The full page and the full-screen sheet below 768px have no wider width to offer.
+				const can_widen =
+					this.surface === "drawer" &&
+					can_resize(window.innerWidth) &&
+					drawer_width() < MAX_WIDTH;
 				if (widen) widen.hidden = !can_widen || wrap.scrollWidth <= wrap.clientWidth + 1;
 			});
 		},
@@ -161,7 +165,7 @@ export default {
 			const button = event.target.closest("[data-action]");
 			if (!button || !this.$el.contains(button)) return;
 			if (button.dataset.action === "widen") {
-				set_wide(true);
+				set_width(MAX_WIDTH);
 				return;
 			}
 			if (button.dataset.action !== "show-all") return;

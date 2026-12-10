@@ -11,7 +11,6 @@ export const ICONS = {
 		1.6
 	),
 	expand: stroke('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>', 1.6),
-	collapse: stroke('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>', 1.6),
 	chevron: stroke('<path d="m9 18 6-6-6-6"/>'),
 	"chevron-down": stroke('<path d="m6 9 6 6 6-6"/>'),
 	"arrow-up": stroke('<path d="M12 19V5M5 12l7-7 7 7"/>', 2),

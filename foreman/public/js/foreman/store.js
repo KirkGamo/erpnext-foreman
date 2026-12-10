@@ -5,13 +5,28 @@ import { reactive, watch } from "vue";
 import * as turns from "./turns.js";
 import { make_client } from "./client.js";
 import { lost_answer_text } from "./docket.js";
-import { page_context } from "./routes.js";
+import { return_key, return_path } from "./routes.js";
+import { route_state } from "./full_page.js";
+import { carry_draft } from "./drafts.js";
+import * as layout from "./layout.js";
 
 export const EVENT_NAME = "foreman_event";
 const API = "foreman.api.";
 const WATCHDOG_MS = 1000;
 
 export const state = reactive(turns.make_state());
+
+// Text typed but not sent, per conversation (drafts.js), shared by the drawer and the full page.
+export const drafts = reactive({});
+
+// Run as the id is set, before any component sees it: when the server names a new conversation
+// its first message is on screen, which tells it apart from opening another conversation (that
+// clears the screen first).
+watch(
+	() => state.session,
+	(to, from) => carry_draft(drafts, from, to, state.turns.length > 0),
+	{ flush: "sync" }
+);
 
 // What is not the conversation: the page the user is on, starter prompts and layout.
 export const ui = reactive({
@@ -21,7 +36,13 @@ export const ui = reactive({
 	prompts: null,
 	prompts_for: null,
 	last_prompt: "",
-	wide: false,
+	// The drawer width the user chose with its handle, or null for the default (layout.js).
+	width: null,
+	// The full-page view is on screen, and the conversation its URL names.
+	full_page: false,
+	route_session: null,
+	// Open the drawer once the user has gone back from the full page.
+	reopen_drawer: false,
 	// A clock for "still working", ticked by the watchdog.
 	now: Date.now(),
 });
@@ -95,9 +116,16 @@ export const confirm_action = client.confirm;
 export const discard_action = client.discard;
 export const discard_draft = client.discard_draft;
 
+// The drawer, opening with nothing loaded, takes up the conversation the user's other tab
+// remembered. The full page shows the conversation its URL names, or a new one, never another
+// tab's in its place.
+function joins_other_tabs() {
+	return !ui.full_page;
+}
+
 export function send(text) {
 	if (turns.is_busy(state) || state.closed || !(text || "").trim()) return false;
-	if (client.has_other_tab_conversation()) {
+	if (client.has_other_tab_conversation({ join: joins_other_tabs() })) {
 		ask(text);
 		return true;
 	}
@@ -113,7 +141,7 @@ export function send(text) {
 // instead, and the panel says so.
 export function ask(text) {
 	const page = ui.page_removed ? null : ui.page;
-	return client.ask(text, page).then((outcome) => {
+	return client.ask(text, page, { join: joins_other_tabs() }).then((outcome) => {
 		if (outcome === "sent") {
 			ui.last_prompt = text.trim();
 			ui.page_removed = false;
@@ -131,6 +159,15 @@ export function ask(text) {
 export function new_conversation() {
 	client.new_conversation();
 	load_prompts();
+}
+
+// Show one of the user's conversations (the full page). Resolves "not_found" when it is gone or
+// is not theirs; the conversation shown before stays.
+export function open_session(session) {
+	return client.open_session(session).then((result) => {
+		if (!state.turns.length) load_prompts();
+		return result;
+	});
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -153,10 +190,13 @@ function page_title(page, route) {
 
 export function update_page() {
 	const route = typeof frappe.get_route === "function" ? frappe.get_route() : [];
-	const page = page_context(route, window.location.pathname);
+	const now = route_state(route, window.location.pathname);
+	ui.full_page = now.full_page;
+	ui.route_session = now.route_session;
+	const page = now.page;
 	const changed = JSON.stringify(page) !== JSON.stringify(ui.page);
 	ui.page = page;
-	ui.page_label = page.view === "other" ? null : page_title(page, route || []);
+	ui.page_label = !page || page.view === "other" ? null : page_title(page, route || []);
 	if (changed) {
 		ui.page_removed = false;
 		if (!state.turns.length) load_prompts();
@@ -188,9 +228,21 @@ export function load_prompts() {
 // ---------------------------------------------------------------------------------------------
 // Start-up
 
-export function set_wide(wide) {
-	ui.wide = wide;
-	storage.set("wide", wide ? "1" : null);
+// The drawer's width, remembered per user in this browser: the width suits the screen it was
+// chosen on, so another computer keeps its own. null goes back to the default.
+// While the handle is dragged the width is only stored when the drag ends.
+export function set_width(width, { remember = true } = {}) {
+	ui.width = layout.clamp_width(width);
+	if (remember) storage.set("width", ui.width);
+}
+
+export function drawer_width() {
+	return layout.drawer_width(ui.width, window.innerWidth);
+}
+
+// The conversation is on screen in the drawer or on the full page.
+export function is_visible() {
+	return state.open || ui.full_page;
 }
 
 // Called each time the panel opens: pick up the remembered conversation and bring it up to date.
@@ -200,10 +252,34 @@ export function on_open() {
 	if (!state.turns.length) load_prompts();
 }
 
+// Called each time the full page is shown: the conversation its URL names, or else the one the
+// drawer had. Resolves "not_found" for a link to a conversation that is gone or not the user's.
+export function on_page_show() {
+	update_page();
+	const shown = ui.route_session
+		? open_session(ui.route_session)
+		: client.recover({ join: false });
+	if (!state.turns.length) load_prompts();
+	return shown;
+}
+
+// Back from the full page to where the user was (foreman.bundle.js keeps the path), with this
+// conversation in the drawer.
+export function leave_page() {
+	let path = null;
+	try {
+		path = return_path(sessionStorage.getItem(return_key(frappe.session.user)));
+	} catch {
+		// Without storage the user goes to the Desk home.
+	}
+	ui.reopen_drawer = true;
+	return frappe.set_route(path || "/desk");
+}
+
 let watchdog = null;
 let stop_watching = null;
 
-// The clock runs only while the panel is open and a turn is waiting on the server.
+// The clock runs only while the conversation is on screen and a turn is waiting on the server.
 function set_watchdog(running) {
 	if (running && !watchdog) {
 		ui.now = Date.now();
@@ -217,21 +293,31 @@ function set_watchdog(running) {
 	}
 }
 
+let started = false;
+
 export function start() {
-	ui.wide = storage.get("wide") === "1";
+	if (started) return;
+	started = true;
+	ui.width = layout.migrate_wide(storage.get("wide"), storage.get("width"));
+	if (storage.get("wide")) {
+		// The header's old "Wider panel" toggle, now the widest the handle allows.
+		storage.set("wide", null);
+		storage.set("width", ui.width);
+	}
 	frappe.realtime.on(EVENT_NAME, client.on_event);
 	// After a dropped connection the panel may have missed events.
 	const socket = frappe.realtime.socket;
 	if (socket && typeof socket.on === "function") {
 		let connected_once = socket.connected;
 		socket.on("connect", () => {
-			if (connected_once && state.open) client.recover();
+			if (connected_once && is_visible()) client.recover({ join: joins_other_tabs() });
 			connected_once = true;
 		});
 	}
 	if (window.$) $(document).on("page-change", () => setTimeout(update_page, 0));
+	update_page();
 	stop_watching = watch(
-		() => state.open && turns.is_busy(state),
+		() => is_visible() && turns.is_busy(state),
 		(running) => set_watchdog(running),
 		{ immediate: true }
 	);

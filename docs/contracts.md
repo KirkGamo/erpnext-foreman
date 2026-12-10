@@ -409,7 +409,7 @@ Whitelisted methods in `foreman/api.py`, called as `/api/method/foreman.api.<nam
 | `discard_action` | POST | `action` | `{ action }` |
 | `discard_draft` | POST | `action` | `{ action }` |
 | `get_session` | GET | `session` | see 5.2 |
-| `list_sessions` | GET | `start`, `page_length` | `{ sessions: [ { session, title, last_message_at } ] }` |
+| `list_sessions` | GET | `start`, `page_length` | see 5.3 |
 | `get_starter_prompts` | GET | `page` (optional) | `{ prompts: [ { text, kind } ] }`; `kind` is `role` or `page` |
 
 `page` is a `PageContext` as JSON. The argument `action` is an action id; the returned `action` is the object in 4.1.
@@ -504,6 +504,34 @@ Everything the panel needs to draw a conversation, including one that is still r
 - `server_now` is the server's clock, for correcting expiry times.
 - `closed_reason` is set when the session can no longer take messages (`session_full` or `session_closed`).
 - The stored model messages are not returned. The panel never needs them.
+
+### 5.3 `list_sessions`
+
+The signed-in user's own conversations for the full page's list, most recently active first.
+
+```json
+{
+  "ok": true,
+  "sessions": [
+    {
+      "session": "ses_…",
+      "title": "Can we build 20 PF-18 portal frames this week? What are we short of?",
+      "last_message_at": "2026-12-10T07:41:09Z",
+      "closed_reason": null,
+      "pending_actions": 1
+    }
+  ],
+  "more": false
+}
+```
+
+- Only sessions whose `user` is the caller are listed, whatever their roles; a System Manager reads other people's in Desk, not here.
+- Ordered by `last_message_at`, newest first, then by name, so paging is stable when two sessions share a time.
+- `page_length` defaults to 20 and is held between 1 and 50; `start` below 0 counts as 0. `more` says whether another page follows (the query asks for one row more than it returns).
+- `last_message_at` is UTC in ISO 8601, or null for a session with no message yet.
+- `closed_reason` is the same as in 5.2.
+- `pending_actions` counts the caller's proposals in the session that are `pending` and not yet expired: the list marks the conversation "Waiting for sign-off". It is 0 for a `session_closed` session, whose proposals can no longer be signed off.
+- A session id that is not the caller's is never listed. Opening one by its URL on the full page calls `get_session`, which answers `not_found` (5.1).
 
 ## 6. Doctypes
 

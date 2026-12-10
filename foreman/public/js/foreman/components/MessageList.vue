@@ -35,9 +35,11 @@
 				/>
 			</div>
 		</div>
-		<button v-if="!pinned" type="button" class="fm-jump" @click="jump">
-			<Icon name="arrow-down" />{{ __("Jump to latest") }}
-		</button>
+		<div v-if="!pinned" class="fm-jump-row">
+			<button type="button" class="fm-jump" @click="jump">
+				<Icon name="arrow-down" />{{ __("Jump to latest") }}
+			</button>
+		</div>
 	</div>
 </template>
 
