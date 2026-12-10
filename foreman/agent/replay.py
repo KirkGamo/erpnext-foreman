@@ -95,7 +95,7 @@ class ReplayEntry:
 	@classmethod
 	def from_data(cls, data: Mapping[str, Any]) -> ReplayEntry:
 		return cls(
-			key=data["key"],
+			key=data["name"],
 			prompts=tuple(data["prompts"]),
 			steps=tuple(ReplayStep.from_data(step) for step in data["steps"]),
 		)

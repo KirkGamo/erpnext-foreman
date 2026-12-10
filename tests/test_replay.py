@@ -123,7 +123,7 @@ def test_placeholders_are_ones_the_filler_knows() -> None:
 def test_the_script_never_names_replay_to_the_audience() -> None:
 	text = json.dumps(DATA).casefold()
 	for word in ("replay", "scripted", "recorded", "rehears"):
-		assert word not in text.replace('"key"', "").replace("pause_ms", ""), word
+		assert word not in text.replace('"name"', "").replace("pause_ms", ""), word
 
 
 RESULT = ToolResultBlock(

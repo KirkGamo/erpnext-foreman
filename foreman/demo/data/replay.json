@@ -3,7 +3,7 @@
 	"fallback": "I can't answer that one just now. Try asking how much 310UB40 we have and where, which projects are over budget or running late, who owes us money more than 30 days overdue, or whether we can build 20 PF-18 portal frames this week.",
 	"entries": [
 		{
-			"key": "stock-310UB40",
+			"name": "stock-310UB40",
 			"prompts": [
 				"How much 310UB40 do we have and where?",
 				"Where is our 310UB40 and how much is there?",
@@ -19,7 +19,7 @@
 			]
 		},
 		{
-			"key": "project-health",
+			"name": "project-health",
 			"prompts": [
 				"Which projects are over budget or running late?",
 				"Which projects are late or over budget?",
@@ -35,7 +35,7 @@
 			]
 		},
 		{
-			"key": "overdue-receivables",
+			"name": "overdue-receivables",
 			"prompts": [
 				"Who owes us money more than 30 days overdue? Draft reminders.",
 				"Who owes us money more than 30 days overdue?",
@@ -55,7 +55,7 @@
 			]
 		},
 		{
-			"key": "bom-shortage-PF-18",
+			"name": "bom-shortage-PF-18",
 			"prompts": [
 				"Can we build 20 PF-18 portal frames this week? What are we short of?",
 				"Can we build 20 PF-18 frames this week?",
@@ -78,7 +78,7 @@
 			]
 		},
 		{
-			"key": "material-request-harbour",
+			"name": "material-request-harbour",
 			"prompts": [
 				"Raise a material request for those shortages against the Harbour project.",
 				"Raise a material request for the shortages against the Harbour project",
@@ -109,7 +109,7 @@
 			]
 		},
 		{
-			"key": "purchase-order-M20",
+			"name": "purchase-order-M20",
 			"prompts": [
 				"Order 2,000 M20 bolts from our usual supplier at the last price.",
 				"Order 2,000 M20 x 60 bolts from our usual supplier at the last price.",
@@ -133,7 +133,7 @@
 			]
 		},
 		{
-			"key": "quotation-coastal",
+			"name": "quotation-coastal",
 			"prompts": [
 				"Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.",
 				"Quote Coastal Developments for 12 PF-18 portal frames plus delivery, valid for 30 days",
