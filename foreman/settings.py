@@ -17,6 +17,8 @@ from foreman.defaults import (
 	NEVER_ALLOWED,
 	OPENAI_COMPATIBLE,
 	PROVIDERS,
+	REPLAY_KEY,
+	REPLAY_MODEL,
 	SCRIPTED,
 	resolve_model,
 )
@@ -75,17 +77,26 @@ def _float(value: object, default: float) -> float:
 	return number if number > 0 else default
 
 
+def replay_on() -> bool:
+	"""Whether site config turns replay mode on (`bench foreman-replay on`)."""
+	return bool(frappe.conf.get(REPLAY_KEY))
+
+
 def load_config() -> Config:
 	doc = frappe.get_single(SETTINGS)
 	provider = doc.provider if doc.provider in PROVIDERS else DEFAULT_PROVIDER
 	api_key = doc.get_password("api_key", raise_exception=False) or ""
 	if not api_key and provider in KEY_ENVIRONMENT:
 		api_key = os.environ.get(KEY_ENVIRONMENT[provider], "")
+	model = resolve_model(provider, doc.model)
+	if replay_on():
+		# Replay overrides the provider without changing Foreman Settings: see foreman-replay.
+		provider, model, api_key = SCRIPTED, REPLAY_MODEL, ""
 	defaults = Limits()
 	return Config(
 		enabled=bool(doc.enabled),
 		provider=provider,
-		model=resolve_model(provider, doc.model),
+		model=model,
 		effort=doc.effort if doc.effort in EFFORTS else DEFAULT_EFFORT,
 		base_url=(doc.base_url or "").strip(),
 		anthropic_fallbacks=bool(doc.anthropic_fallbacks),

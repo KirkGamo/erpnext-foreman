@@ -17,12 +17,14 @@ app_include_css = "foreman.bundle.css"
 extend_bootinfo = "foreman.boot.extend_bootinfo"
 
 # Frappe 16 opens /desk on the apps screen and has no setting to skip it, so the demo's home
-# workspace gets a tile there. It shows only on a site the demo seed has set up.
+# workspace gets a tile there. It shows only on a site the demo seed has set up. The hook's title is
+# also the app's name everywhere in Desk (the sidebar header shows it even where the tile is hidden),
+# so it stays "Foreman"; the apps screen reads only this hook and offers no site-data tile.
 add_to_apps_screen = [
 	{
 		"name": "foreman",
-		"logo": "/assets/foreman/images/tasman-ridge-mark.svg",
-		"title": "Tasman Ridge",
+		"logo": "/assets/foreman/images/foreman-mark.svg",
+		"title": "Foreman",
 		"route": "/desk/tasman-ridge",
 		"has_permission": "foreman.demo.steps.site.has_home_workspace",
 	}

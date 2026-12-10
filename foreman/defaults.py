@@ -21,6 +21,11 @@ DEFAULT_MODELS: Final = {
 	SCRIPTED: "scripted",
 }
 
+# The site config key that turns replay mode on, and the model a replay conversation pins. Replay
+# lives only in site config, so restoring or snapshotting the database never turns it on or off.
+REPLAY_KEY: Final = "foreman_replay"
+REPLAY_MODEL: Final = "replay"
+
 # Where the key comes from when the setting is blank.
 KEY_ENVIRONMENT: Final = {GEMINI: "GEMINI_API_KEY", ANTHROPIC: "ANTHROPIC_API_KEY"}
 

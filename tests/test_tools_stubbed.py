@@ -20,7 +20,13 @@ from foreman.tools.report_filters import (
 	split_result,
 )
 
-MODULES = ("foreman.tools.base", "foreman.tools.records", "foreman.tools.reports", "foreman.settings")
+MODULES = (
+	"foreman.tools.base",
+	"foreman.tools.records",
+	"foreman.tools.reports",
+	"foreman.tools.stock",
+	"foreman.settings",
+)
 
 
 def df(fieldname: str, label: str, fieldtype: str = "Data", **extra: object) -> SimpleNamespace:
@@ -354,3 +360,19 @@ def test_today_is_the_site_date_not_utc(stub: types.ModuleType) -> None:
 	base = importlib.import_module("foreman.tools.base")
 	# 11:30 UTC on 9 December is 00:30 on 10 December in Auckland.
 	assert base.site_today(datetime(2026, 12, 9, 11, 30, tzinfo=UTC)).isoformat() == "2026-12-10"
+
+
+def test_stock_levels_show_quantities_with_their_short_unit(stub: types.ModuleType) -> None:
+	stock = importlib.import_module("foreman.tools.stock")
+	rows = [
+		{"warehouse": "Raw Steel Yard - TRS", "actual_qty": 56.4, "projected_qty": 56.4},
+		{"warehouse": "Fabrication WIP - TRS", "actual_qty": 0, "ordered_qty": 24, "projected_qty": 24},
+	]
+	assert stock._display(rows, "Metre") == {
+		"columns": ["Warehouse", "On hand", "On order", "Projected"],
+		"rows": [
+			["Raw Steel Yard - TRS", "56.4 m", "0 m", "56.4 m"],
+			["Fabrication WIP - TRS", "0 m", "24 m", "24 m"],
+		],
+	}
+	assert stock._display(rows[:1], "Nos")["columns"] == ["Warehouse", "On hand", "Projected"]

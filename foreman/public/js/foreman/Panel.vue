@@ -145,6 +145,18 @@ export default {
 		toggle() {
 			state.open ? this.close() : this.open();
 		},
+		// Open and send a prompt from outside the panel (the workspace's "Ask Foreman" block), as a
+		// starter prompt in the empty state does, once the remembered conversation has loaded.
+		ask(text) {
+			this.open();
+			return store.ask(text).then((outcome) => {
+				nextTick(() => {
+					if (outcome === "sent" && this.$refs.list) this.$refs.list.to_bottom();
+					this.focus_input();
+				});
+				return outcome;
+			});
+		},
 		after_toggle() {
 			this.place();
 			foreman.set_launcher_state(state.open);

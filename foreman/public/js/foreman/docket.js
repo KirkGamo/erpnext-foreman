@@ -88,19 +88,40 @@ export function cell_view(column, row, formats) {
 }
 
 // A decision's answer did not arrive. The request may have reached ERPNext before the connection
-// dropped, so this says what is not known rather than that nothing changed.
-export function lost_answer_text(kind) {
-	if (kind === "confirm")
+// dropped, so this says what is not known rather than that nothing changed. It names what the
+// action makes: "the draft purchase order", "the task", "the comment".
+export function lost_answer_text(kind, action) {
+	const comment = Boolean(action && action.doctype === "Comment");
+	const noun = (action && action.noun) || __("document");
+	const draft = !action || is_draft_action(action);
+	const thing = comment ? __("comment") : draft ? __("draft {0}", [noun]) : noun;
+	if (kind === "confirm") {
+		if (comment)
+			return __(
+				"Couldn't reach ERPNext, so it's not certain the comment was added. Try again: signing off twice adds only one comment."
+			);
 		return __(
-			"Couldn't reach ERPNext, so it's not certain the draft was created. Try again: signing off twice creates only one draft."
+			"Couldn't reach ERPNext, so it's not certain the {0} was created. Try again: signing off twice creates only one {0}.",
+			[thing]
 		);
-	if (kind === "discard_draft")
-		return __(
-			"Couldn't reach ERPNext, so it's not certain the draft was discarded. Try again."
-		);
+	}
+	if (kind === "discard_draft") {
+		const verb = draft && !comment ? __("discarded") : __("deleted");
+		return __("Couldn't reach ERPNext, so it's not certain the {0} was {1}. Try again.", [
+			thing,
+			verb,
+		]);
+	}
 	return __(
 		"Couldn't reach ERPNext, so it's not certain the proposal was discarded. Try again."
 	);
+}
+
+// A draft document still needs submitting in ERPNext; a task or comment is written as it is. The
+// server says which on the action, and the document's status says so once it exists.
+function is_draft_action(action) {
+	if (typeof action.draft === "boolean") return action.draft;
+	return Boolean(action.doc && action.doc.status === "Draft");
 }
 
 // Everything the docket body shows, as text, from the server's action: fields, the lines table,

@@ -62,7 +62,8 @@ On the first start, `create-site` runs the seed for the fictional company Tasman
 - five projects with tasks, estimates and site stores: Te Rapa Cold Store (complete), Coastal Distribution Centre (late and over budget), Harbour Warehouse (late, on budget), Whakatane Library Mezzanine and Petone Trade Showroom (just started)
 - about six months of trading dated back from the day of the seed: quotations (some lost, some open), 25 sales orders, work orders with job cards and stock entries, delivery notes, sales invoices, 40 purchase orders with receipts and invoices, payments in and out, and weekly timesheets, all with GST and the project and cost centre set
 - an opening bank balance, monthly wages and overheads paid by journal, and two-monthly GST returns paid to Inland Revenue, so the profit and loss and the bank read like a small fabricator's
-- the Tasman Ridge wordmark in the navbar and on the login page, a default letter head, and a "Tasman Ridge" home workspace with number cards and two charts. Every demo user lands on it after signing in. `/desk` opens Frappe's apps screen, which Frappe 16 cannot skip, so it has a Tasman Ridge tile that opens the workspace. The sidebar lists the workspace and the documents the business uses daily, and only System Managers see the assistant's own records
+- universal beams and columns bought in 12 m lengths (purchase unit `Length`), so a material request asks for whole lengths
+- the Tasman Ridge wordmark in the navbar and on the login page, a default letter head, and a "Tasman Ridge" home workspace. Every demo user lands on it after signing in, and each sees the number cards and charts their roles can read: work orders to finish, items below reorder level and purchase orders awaiting goods for everyone; overdue purchase orders for the supervisor and buyer too; projects at risk and overdue tasks for the project manager; overdue receivables for the managing director. An "Ask Foreman" block shows the user's starter prompts and opens the panel, and the shortcuts match the sidebar. `/desk` opens Frappe's apps screen, which Frappe 16 cannot skip; its Foreman tile opens the workspace. The sidebar lists the workspace and the documents the business uses daily, and only System Managers see the assistant's own records
 
 The last seed step checks the story the demo prompts rely on and fails the seed if any part is missing: three invoices more than 30 days overdue, `FAS-M20-60` at about 300 against its reorder level of 500, the Harbour order for 20 `PF-18` frames waiting on `410UB54`, `360UB45` and `FAS-M20-60`, Pacific Fasteners' latest bolt price above the standard one, and three or four purchase orders due this week. The history takes about two and a half minutes of the seed.
 
@@ -106,6 +107,37 @@ docker compose -f docker/compose.yaml exec backend bench --site foreman.localhos
 It shows how old the snapshot is (and warns when it is more than seven days old, because the story dates such as overdue invoices drift), then asks for confirmation; add `--yes` to skip the question, which non-interactive runs (`exec -T`, scripts) need. It restores the snapshot, empties any table created after it, then migrates in case the code changed since the snapshot was taken. This takes about 30 seconds; if the code has not changed, `foreman-reset --skip-migrate` takes about 15 seconds. Everyone is signed out; sign in again afterwards.
 
 The reset replaces the whole database, so it only runs on a site that `create-site` marked as the demo site (`foreman_demo_site` in its site config) and that has the Tasman Ridge company. If a reset is interrupted, run it again: it starts from the snapshot each time.
+
+### Replay mode
+
+Replay answers the eight demo prompts without a model, for a demo with no network or no quota left. The tools still run against the site, so every figure is today's; only the model's words come from a committed script, `foreman/demo/data/replay.json`.
+
+```powershell
+docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay on
+docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay status
+docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost foreman-replay off
+```
+
+`on` sets the site config key `foreman_replay`; `off` removes it, and says so without changing anything if replay was not on. Replay never changes Foreman Settings: while the key is set, new conversations use the script whatever provider the settings name, so restoring the snapshot with `foreman-reset` or taking a new one with `foreman-seed --snapshot` leaves replay as it was. `status` reports the key and the provider in Foreman Settings, and warns when the settings name the `scripted` provider, which would leave Foreman on the built-in scripted replies after replay is off. Workers pick up a change within a minute. A conversation already open when replay is turned on or off ends at its next message with a prompt to start a new one.
+
+Questions are matched loosely: case, punctuation and small wording changes do not matter. Every number and code must be the one in the script, so "Order 500 M20 bolts" or "Order 2,000 M24 bolts" is not answered as the 2,000 M20 bolt order. Each prompt also needs its own words: the customer for the quotation, the Harbour project for the material request, and "owes us" with "more than" for the receivables. A question that says not to do something or to undo it ("don't", "cancel", "delete", "instead of") is never matched. Anything else gets a short answer suggesting questions to ask.
+
+The material request (prompt 5) takes its lines from the shortage check (prompt 4) earlier in the same conversation. Asked without one, it answers that it needs the shortages first and suggests prompt 4.
+
+Nothing in the panel says an answer was replayed, because the audience can see the panel. The operator can: `foreman-replay status` says whether it is on, and each replayed question is logged with the script entry it matched, the user who asked and the first 120 characters of the question:
+
+```powershell
+docker compose -f docker/compose.yaml exec backend tail -f logs/foreman.log
+```
+
+### Rehearsing the demo
+
+`tests/live/rehearse.py` asks the eight prompts over HTTP as the right users, signs off each proposal and discards the draft, and writes a Markdown transcript with each answer, its tool calls, the model requests it used, its latency and a pass or fail against simple expectations. It is never run in CI. With replay off it spends model quota (about 17 requests); with replay on it spends none.
+
+```powershell
+Get-Content tests/live/rehearse.py | docker compose -f docker/compose.yaml exec -T backend env/bin/python - --out /tmp/rehearsal.md --mode live
+docker compose -f docker/compose.yaml cp backend:/tmp/rehearsal.md rehearsal.md
+```
 
 ## After changing the code
 

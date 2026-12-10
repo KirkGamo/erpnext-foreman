@@ -4,8 +4,9 @@ Handlers run as the user of the turn (docs/contracts.md section 1.2). Reads go t
 `frappe.get_list` and permission-checked documents; nothing here sets `ignore_permissions`.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -14,9 +15,10 @@ import frappe
 from frappe import _
 from frappe.model import default_fields, display_fieldtypes, no_value_fields, table_fields
 
-from foreman.agent.tooling import DocRef, ToolError
+from foreman.agent.tooling import DocRef, PageContext, ToolError
 from foreman.defaults import WRITE_ONLY
 from foreman.settings import Config, load_config
+from foreman.tools.matching import Choice, TieBreaker, choose
 from foreman.tools.shaping import choices_text, like_pattern, match_choice, status_and_indicator
 
 # Standard columns a tool may return or filter on besides the doctype's own fields.
@@ -311,50 +313,187 @@ def site_today(now: datetime) -> date:
 	return now.astimezone(ZoneInfo(frappe.utils.get_system_timezone())).date()
 
 
-def match_items(text: str) -> list[dict[str, Any]]:
-	"""Items the model meant by `text`: the exact code, else items whose code or name contains it,
-	else items whose name contains every word of it ("M20 bolts" finds "M20 x 60 bolt")."""
-	columns = ["name", "item_name", "stock_uom"]
-	exact = frappe.get_list("Item", filters={"name": text}, fields=columns, limit=1)
+# Items read to rank for one lookup; far more than any demo text matches.
+ITEM_POOL = 50
+ITEM_COLUMNS = ["name", "item_name", "stock_uom"]
+
+
+@dataclass(frozen=True)
+class ItemHints:
+	"""What else the request says, for telling close items apart (foreman.tools.matching)."""
+
+	page: PageContext | None = None
+	supplier: str | None = None
+	# A purchase order or purchase request: an item at or below its reorder level is the likelier one.
+	buying: bool = False
+
+
+def item_pool(text: str) -> list[dict[str, Any]]:
+	"""Enabled items that could answer `text`: the exact code, items whose code or name contains it,
+	and items whose name contains every word of it. The ranking decides between them."""
+	exact = frappe.get_list("Item", filters={"name": text}, fields=ITEM_COLUMNS, limit=1)
 	if exact:
 		return exact
-	pattern = like_pattern(text)
 	rows = frappe.get_list(
 		"Item",
-		fields=columns,
+		fields=ITEM_COLUMNS,
 		filters={"disabled": 0},
-		or_filters=[["name", "like", pattern], ["item_name", "like", pattern]],
+		or_filters=[["name", "like", like_pattern(text)], ["item_name", "like", like_pattern(text)]],
 		order_by="name asc",
-		limit=CANDIDATES + 1,
+		limit=ITEM_POOL,
 	)
-	if rows:
-		return rows
 	words = [word.casefold().removesuffix("s") for word in text.replace(",", " ").split()]
-	if not words:
-		return []
-	return frappe.get_list(
+	if words:
+		rows += frappe.get_list(
+			"Item",
+			fields=ITEM_COLUMNS,
+			filters=[["disabled", "=", 0], *[["item_name", "like", f"%{word}%"] for word in words]],
+			order_by="name asc",
+			limit=ITEM_POOL,
+		)
+	return list({row["name"]: row for row in rows}.values())
+
+
+def page_items(page: PageContext | None) -> Callable[[list[str]], set[str]]:
+	def pick(codes: list[str]) -> set[str]:
+		if not page or not page.docname or page.view != "form":
+			return set()
+		if page.doctype == "Item":
+			return {page.docname} & set(codes)
+		# Readability first: the page's record type comes from the browser, and one Foreman may not
+		# read (or that does not exist) is passed over without a lookup.
+		if not page.doctype or unreadable(page.doctype):
+			return set()
+		try:
+			meta = frappe.get_meta(page.doctype)
+		except frappe.DoesNotExistError:
+			frappe.clear_messages()
+			return set()
+		if not meta.has_field("items"):
+			return set()
+		rows = frappe.get_list(
+			page.doctype,
+			filters={"name": page.docname},
+			fields=["items.item_code as item_code"],
+			limit=200,
+		)
+		return {row["item_code"] for row in rows} & set(codes)
+
+	return pick
+
+
+def supplier_items(supplier: str) -> Callable[[list[str]], set[str]]:
+	"""Items that name the supplier: as a supplier of the item, or as its default supplier."""
+
+	def pick(codes: list[str]) -> set[str]:
+		rows = frappe.get_list(
+			"Item",
+			filters={"name": ["in", codes]},
+			fields=[
+				"name",
+				"supplier_items.supplier as listed",
+				"item_defaults.default_supplier as default_supplier",
+			],
+			limit=len(codes) * 20,
+		)
+		return {row["name"] for row in rows if supplier in (row.get("listed"), row.get("default_supplier"))}
+
+	return pick
+
+
+def bought_from(supplier: str) -> Callable[[list[str]], set[str]]:
+	def pick(codes: list[str]) -> set[str]:
+		if unreadable("Purchase Order"):
+			return set()
+		rows = frappe.get_list(
+			"Purchase Order",
+			filters=[
+				["docstatus", "=", 1],
+				["supplier", "=", supplier],
+				["Purchase Order Item", "item_code", "in", codes],
+			],
+			fields=["items.item_code as item_code"],
+			limit=500,
+		)
+		return {row["item_code"] for row in rows} & set(codes)
+
+	return pick
+
+
+def low_on_stock(codes: list[str]) -> set[str]:
+	"""Items whose projected quantity in a reorder warehouse is at or below that rule's level."""
+	if unreadable("Bin"):
+		return set()
+	rules = frappe.get_list(
 		"Item",
-		fields=columns,
-		filters=[["disabled", "=", 0], *[["item_name", "like", f"%{word}%"] for word in words]],
-		order_by="name asc",
-		limit=CANDIDATES + 1,
+		filters=[["name", "in", codes], ["Item Reorder", "warehouse", "is", "set"]],
+		fields=[
+			"name",
+			"reorder_levels.warehouse as warehouse",
+			"reorder_levels.warehouse_reorder_level as level",
+		],
+		limit=len(codes) * 10,
 	)
+	bins = frappe.get_list(
+		"Bin",
+		filters={"item_code": ["in", codes]},
+		fields=["item_code", "warehouse", "projected_qty"],
+		limit=len(codes) * 50,
+	)
+	projected = {(row["item_code"], row["warehouse"]): float(row["projected_qty"] or 0) for row in bins}
+	return {
+		rule["name"]
+		for rule in rules
+		if rule.get("warehouse")
+		and projected.get((rule["name"], rule["warehouse"]), 0.0) <= float(rule["level"] or 0)
+	}
 
 
-def one_item(text: str) -> dict[str, Any]:
-	"""Exactly one item for `text`, or an error that lists the candidates."""
-	rows = match_items(text)
-	if len(rows) == 1:
-		return rows[0]
-	if not rows:
+def tie_breakers(hints: ItemHints | None) -> list[TieBreaker]:
+	hints = hints or ItemHints()
+	breakers = [TieBreaker(page_items(hints.page), "the item on this page")]
+	if hints.supplier:
+		breakers.append(TieBreaker(supplier_items(hints.supplier), f"an item {hints.supplier} supplies"))
+		breakers.append(TieBreaker(bought_from(hints.supplier), f"bought from {hints.supplier} before"))
+	if hints.buying:
+		breakers.append(TieBreaker(low_on_stock, "the one at or below its reorder level"))
+	return breakers
+
+
+def choose_item(text: str, hints: ItemHints | None = None) -> Choice:
+	return choose(text, item_pool(text), tie_breakers(hints))
+
+
+def match_items(text: str, hints: ItemHints | None = None) -> list[dict[str, Any]]:
+	"""Items the model meant by `text`, best first. When one stands out it is the only one;
+	otherwise every item that answers the text, so a question about several can cover them all."""
+	choice = choose_item(text, hints)
+	return [choice.best] if choice.best else choice.ranked
+
+
+def one_item(text: str, hints: ItemHints | None = None) -> dict[str, Any]:
+	"""Exactly one item for `text`, or an error that names the closest few to ask about."""
+	return resolve_item(text, hints)[0]
+
+
+def resolve_item(text: str, hints: ItemHints | None = None) -> tuple[dict[str, Any], str | None]:
+	"""One item for `text` and, when it was taken from loose words, the sentence that says which."""
+	choice = choose_item(text, hints)
+	if choice.best:
+		return choice.best, choice.assumption()
+	if not choice.ranked:
 		raise ToolError(
 			f"No item has a code or name containing {text!r}. Check it with the user, or use "
 			"search_records on Item.",
 			summary=_("Could not find item {0}").format(text),
 		)
-	options = "; ".join(f"{row['name']} ({row['item_name']})" for row in rows[:CANDIDATES])
+	offered = choice.offered()
+	options = "; ".join(f"{row['item_name']} ({row['name']})" for row in offered)
+	more = len(choice.close) - len(offered)
 	raise ToolError(
-		f"Several items match {text!r}: {options}. Ask the user which one they mean, or call again with "
-		"one item code.",
+		f"{len(choice.close)} items fit {text!r} equally well: {options}"
+		+ (f", and {more} more" if more > 0 else "")
+		+ ". Ask the user which one they mean, naming these by their names, or call again with one "
+		"item code.",
 		summary=_("Found several items matching {0}").format(text),
 	)

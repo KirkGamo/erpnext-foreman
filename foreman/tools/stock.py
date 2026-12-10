@@ -6,6 +6,7 @@ import frappe
 from frappe import _
 
 from foreman.agent.tooling import ToolContext, ToolResult, Trace
+from foreman.tools import domain
 from foreman.tools.base import (
 	doc_ref,
 	expected_failures,
@@ -16,7 +17,7 @@ from foreman.tools.base import (
 	resolve_doctype,
 )
 from foreman.tools.inputs import GetStockLevelsInput
-from foreman.tools.shaping import display_value, list_route, render_condition
+from foreman.tools.shaping import list_route, render_condition
 
 QUANTITIES = (
 	"actual_qty",
@@ -75,10 +76,15 @@ def get_stock_levels(tool_input: GetStockLevelsInput, ctx: ToolContext) -> ToolR
 	content: dict[str, Any] = {
 		"item_code": item["name"],
 		"item_name": item["item_name"],
-		"unit": item["stock_uom"],
+		# The short unit an answer writes after a number ("56.4 m"); empty for a count.
+		"unit": domain.unit_word(item["stock_uom"]),
+		"stock_uom": item["stock_uom"],
+		"on_hand": domain.show_qty(totals.get("actual_qty", 0), item["stock_uom"]),
 		"warehouses": rows,
 		"totals": totals,
 	}
+	if rows:
+		content["display"] = _display(rows, item["stock_uom"])
 	if "stock_value" in fields:
 		content["currency"] = ctx.user.currency
 	if item.get("disabled"):
@@ -88,8 +94,8 @@ def get_stock_levels(tool_input: GetStockLevelsInput, ctx: ToolContext) -> ToolR
 	ref = doc_ref("Item", item)
 	return ToolResult(
 		content=content,
-		summary=_("Checked stock for {0}: {1} {2} on hand").format(
-			item["name"], display_value(totals.get("actual_qty", 0)), item["stock_uom"]
+		summary=_("Checked stock for {0}: {1} on hand").format(
+			item["name"], domain.show_qty(totals.get("actual_qty", 0), item["stock_uom"])
 		),
 		trace=Trace(
 			doctype="Bin",
@@ -100,6 +106,23 @@ def get_stock_levels(tool_input: GetStockLevelsInput, ctx: ToolContext) -> ToolR
 			list_route=list_route("Bin", [(key, "=", value) for key, value in filters.items()]),
 		),
 		refs=(ref,),
+	)
+
+
+# The display table's columns: (heading, Bin field).
+DISPLAY_COLUMNS = (("On hand", "actual_qty"), ("On order", "ordered_qty"), ("Projected", "projected_qty"))
+
+
+def _display(rows: list[dict[str, Any]], unit: str) -> dict[str, Any]:
+	"""The table to show, quantities with their short unit ("56.4 m"), so the answer never writes the
+	unit's full name after a number."""
+	columns = [(heading, name) for heading, name in DISPLAY_COLUMNS if any(name in row for row in rows)]
+	return domain.display(
+		["Warehouse", *[heading for heading, _name in columns]],
+		[
+			[row["warehouse"], *[domain.show_qty(row.get(name) or 0, unit) for _heading, name in columns]]
+			for row in rows
+		],
 	)
 
 

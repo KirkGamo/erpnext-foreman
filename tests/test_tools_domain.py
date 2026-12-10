@@ -450,6 +450,20 @@ def test_reorder_fact_when_on_hand_is_already_low() -> None:
 	assert fact.endswith("Suggested order 2,000.")
 
 
+def test_the_table_row_says_why_an_item_with_stock_on_hand_needs_ordering() -> None:
+	quantities = domain.sum_bins([_bin(actual_qty=1380, reserved_qty_for_production=560)])
+	state = domain.reorder_state(1000, 5000, 1380, quantities["projected_qty"])
+	why = domain.reorder_why(unit="Nos", quantities=quantities, level=1000, state=state)
+	assert why == "Projected 820 after 560 reserved for work orders; level 1,000"
+
+
+def test_the_table_row_says_when_on_hand_alone_is_low() -> None:
+	quantities = domain.sum_bins([_bin(actual_qty=306, reserved_qty_for_production=480)])
+	state = domain.reorder_state(500, 2000, 306, quantities["projected_qty"])
+	why = domain.reorder_why(unit="Nos", quantities=quantities, level=500, state=state)
+	assert why == "On hand at or below the level of 500"
+
+
 def test_warehouse_group_sums_its_bins() -> None:
 	totals = domain.sum_bins([_bin("A", actual_qty=10, ordered_qty=5), _bin("B", actual_qty=7)])
 	assert (totals["actual_qty"], totals["ordered_qty"], totals["projected_qty"]) == (17, 5, 22)

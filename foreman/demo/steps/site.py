@@ -6,9 +6,13 @@ restores and a fresh seed creates it again. The wordmark ships with the app as a
 """
 
 import json
+from pathlib import Path
+from typing import Any
 
 import frappe
 
+from foreman.access import FOREMAN_USER_ROLE as FOREMAN_ROLE
+from foreman.access import can_use_foreman
 from foreman.agent.actions import CREATABLE
 from foreman.demo.context import SeedContext
 from foreman.demo.data import company as company_data
@@ -82,7 +86,21 @@ def set_branding(ctx: SeedContext, tally: Tally) -> None:
 	update_doc(tally, "Company", ctx.company, {"default_letter_head": LETTER_HEAD})
 
 
+# Number card colours: Espresso's ink tokens, which follow the theme. Step 9 reads at 7:1 or more
+# on the card in light and dark; the CSS colour names the widget would otherwise get ("Yellow" is
+# #ffff00) are unreadable on white.
+INK = {
+	"blue": "var(--ink-blue-9)",
+	"amber": "var(--ink-amber-9)",
+	"orange": "var(--ink-orange-9)",
+	"red": "var(--ink-red-9)",
+}
+
+
 # Number cards: (label, values). Document counts where a filter can say it, a method where not.
+# Desk shows a card only to a user who can read its record type, so each role sees its own set:
+# the supervisor work orders, purchase orders and reorder levels; the purchasing officer the same;
+# the project manager also projects and tasks; the managing director everything.
 def number_cards(ctx: SeedContext) -> list[tuple[str, dict]]:
 	company = ["company", "=", ctx.company]
 	return [
@@ -95,7 +113,20 @@ def number_cards(ctx: SeedContext) -> list[tuple[str, dict]]:
 				"filters_json": json.dumps(
 					[["Work Order", "status", "in", ["Not Started", "In Process"]], ["Work Order", *company]]
 				),
-				"color": "Blue",
+				"color": INK["blue"],
+			},
+		),
+		(
+			"Items below reorder level",
+			# Frappe shows a custom card to a user who is not a System Manager only if they can
+			# read its document type. The currency is cleared because a new card takes the
+			# user's default currency, and the widget then shows a count as money.
+			{
+				"type": "Custom",
+				"method": f"{CARDS_MODULE}.items_below_reorder",
+				"document_type": "Bin",
+				"currency": "",
+				"color": INK["amber"],
 			},
 		),
 		(
@@ -110,7 +141,37 @@ def number_cards(ctx: SeedContext) -> list[tuple[str, dict]]:
 						["Purchase Order", *company],
 					]
 				),
-				"color": "Orange",
+				"color": INK["orange"],
+			},
+		),
+		(
+			"Overdue purchase orders",
+			{
+				"type": "Custom",
+				"method": f"{CARDS_MODULE}.overdue_purchase_orders",
+				"document_type": "Purchase Order",
+				"currency": "",
+				"color": INK["red"],
+			},
+		),
+		(
+			"Projects at risk",
+			{
+				"type": "Custom",
+				"method": f"{CARDS_MODULE}.projects_at_risk",
+				"document_type": "Project",
+				"currency": "",
+				"color": INK["red"],
+			},
+		),
+		(
+			"Open tasks overdue",
+			{
+				"type": "Custom",
+				"method": f"{CARDS_MODULE}.overdue_tasks",
+				"document_type": "Task",
+				"currency": "",
+				"color": INK["orange"],
 			},
 		),
 		(
@@ -124,37 +185,62 @@ def number_cards(ctx: SeedContext) -> list[tuple[str, dict]]:
 					[["Sales Invoice", "status", "=", "Overdue"], ["Sales Invoice", *company]]
 				),
 				"currency": company_data.CURRENCY,
-				"color": "Red",
-			},
-		),
-		(
-			"Items below reorder level",
-			# Frappe shows a custom card to a user who is not a System Manager only if they can
-			# read its document type. The currency is cleared because a new card takes the
-			# user's default currency, and the widget then shows a count as money.
-			{
-				"type": "Custom",
-				"method": f"{CARDS_MODULE}.items_below_reorder",
-				"document_type": "Bin",
-				"currency": "",
-				"color": "Yellow",
-			},
-		),
-		(
-			"Projects at risk",
-			{
-				"type": "Custom",
-				"method": f"{CARDS_MODULE}.projects_at_risk",
-				"document_type": "Project",
-				"currency": "",
-				"color": "Red",
+				"color": INK["red"],
 			},
 		),
 	]
 
 
+# Charts, each from one record type, so every role has at least the first two to read.
 def charts(ctx: SeedContext) -> list[tuple[str, dict]]:
 	return [
+		(
+			"Work orders by status",
+			{
+				"chart_type": "Group By",
+				"document_type": "Work Order",
+				"group_by_type": "Count",
+				"group_by_based_on": "status",
+				"filters_json": json.dumps(
+					[["Work Order", "docstatus", "=", 1], ["Work Order", "company", "=", ctx.company]]
+				),
+				"type": "Bar",
+				"currency": "",
+			},
+		),
+		(
+			"Purchase orders by week",
+			{
+				"chart_type": "Count",
+				"document_type": "Purchase Order",
+				"based_on": "transaction_date",
+				"timeseries": 1,
+				"timespan": "Last Quarter",
+				"time_interval": "Weekly",
+				"filters_json": json.dumps(
+					[["Purchase Order", "docstatus", "=", 1], ["Purchase Order", "company", "=", ctx.company]]
+				),
+				"type": "Bar",
+				"currency": "",
+			},
+		),
+		(
+			"Open tasks by project",
+			{
+				"chart_type": "Group By",
+				"document_type": "Task",
+				"group_by_type": "Count",
+				"group_by_based_on": "project",
+				"filters_json": json.dumps(
+					[
+						["Task", "status", "in", ["Open", "Working", "Pending Review", "Overdue"]],
+						["Task", "company", "=", ctx.company],
+					]
+				),
+				"type": "Bar",
+				"currency": "",
+			},
+		),
 		(
 			"Overdue receivables by customer",
 			{
@@ -193,68 +279,154 @@ def charts(ctx: SeedContext) -> list[tuple[str, dict]]:
 	]
 
 
-SHORTCUTS = [
-	("Projects", "DocType", "Project", "List"),
-	("Work orders", "DocType", "Work Order", "List"),
-	("Purchase orders", "DocType", "Purchase Order", "List"),
-	("Sales invoices", "DocType", "Sales Invoice", "List"),
-	("Stock balance", "Report", "Stock Balance", None),
-	("Accounts receivable", "Report", "Accounts Receivable", None),
-]
+ASK_BLOCK = "Ask Foreman"
+BLOCKS = Path(__file__).resolve().parent.parent / "blocks"
 
 
-def create_home_workspace(ctx: SeedContext, tally: Tally) -> None:
-	cards = []
-	for label, values in number_cards(ctx):
-		values = {"label": label, "is_public": 1, "module": MODULE, **values}
-		card = ensure(tally, "Number Card", {"label": label}, values)
-		# A card from an earlier seed takes the current definition.
-		update_doc(tally, "Number Card", card, values)
-		cards.append(card)
-	chart_names = []
-	for name, values in charts(ctx):
-		chart_names.append(
-			ensure(
-				tally,
-				"Dashboard Chart",
-				name,
-				{"chart_name": name, "is_public": 1, "module": MODULE, **values},
-			)
-		)
+def ask_block_values() -> dict:
+	"""The "Ask Foreman" block: the user's starter prompts and a button that opens the panel. A
+	Custom HTML Block is a workspace feature of Frappe 16; it runs in its own shadow root and shows
+	only to the roles listed, here Foreman User."""
+	return {
+		"name": ASK_BLOCK,
+		"html": (BLOCKS / "ask_foreman.html").read_text(encoding="utf-8"),
+		"style": (BLOCKS / "ask_foreman.css").read_text(encoding="utf-8"),
+		"script": (BLOCKS / "ask_foreman.js").read_text(encoding="utf-8"),
+		"private": 0,
+	}
+
+
+def ensure_ask_block(tally: Tally) -> str:
+	values = ask_block_values()
+	if not frappe.db.exists("Custom HTML Block", ASK_BLOCK):
+		doc = frappe.get_doc({"doctype": "Custom HTML Block", **values, "roles": [{"role": FOREMAN_ROLE}]})
+		doc.insert()
+		tally.create("Custom HTML Block")
+		return doc.name
+	doc = frappe.get_doc("Custom HTML Block", ASK_BLOCK)
+	changed = any(not same(doc.get(key), value) for key, value in values.items() if key != "name")
+	changed |= [row.role for row in doc.roles] != [FOREMAN_ROLE]
+	if changed:
+		doc.update({key: value for key, value in values.items() if key != "name"})
+		doc.set("roles", [{"role": FOREMAN_ROLE}])
+		doc.save()
+		tally.update("Custom HTML Block")
+	return doc.name
+
+
+def shortcuts() -> list[tuple[str, str, str, str | None]]:
+	"""The workspace's shortcuts: the sidebar's daily links, so both lead to the same places."""
+	return [
+		(label, kind, target, "List" if kind == "DocType" else None) for label, kind, target in DAILY_LINKS
+	]
+
+
+def workspace_content(cards: list[str], chart_names: list[str], block: str) -> list[dict]:
 	content = [{"id": "head", "type": "header", "data": {"text": f"<b>{APP_NAME}</b>", "col": 12}}]
 	content += [
-		{"id": f"card{index}", "type": "number_card", "data": {"number_card_name": card, "col": 4}}
+		{"id": f"card{index}", "type": "number_card", "data": {"number_card_name": card, "col": 3}}
 		for index, card in enumerate(cards)
 	]
+	content.append({"id": "ask", "type": "custom_block", "data": {"custom_block_name": block, "col": 12}})
 	content += [
 		{"id": f"chart{index}", "type": "chart", "data": {"chart_name": chart, "col": 6}}
 		for index, chart in enumerate(chart_names)
 	]
+	content.append({"id": "shorthead", "type": "header", "data": {"text": "<b>Go to</b>", "col": 12}})
 	content += [
-		{"id": f"short{index}", "type": "shortcut", "data": {"shortcut_name": label, "col": 4}}
-		for index, (label, *_rest) in enumerate(SHORTCUTS)
+		{"id": f"short{index}", "type": "shortcut", "data": {"shortcut_name": label, "col": 3}}
+		for index, (label, *_rest) in enumerate(shortcuts())
 	]
-	ensure(
-		tally,
-		"Workspace",
-		WORKSPACE,
-		{
-			"label": WORKSPACE,
-			"title": WORKSPACE,
-			"module": MODULE,
-			"type": "Workspace",
-			"public": 1,
-			"icon": "home",
-			"sequence_id": 0,
-			"content": json.dumps(content),
-			"number_cards": [{"number_card_name": card, "label": card} for card in cards],
-			"charts": [{"chart_name": chart, "label": chart} for chart in chart_names],
-			"shortcuts": [
-				{"label": label, "type": kind, "link_to": target, **({"doc_view": view} if view else {})}
-				for label, kind, target, view in SHORTCUTS
-			],
-		},
-	)
+	return content
+
+
+def workspace_values(cards: list[str], chart_names: list[str], block: str) -> dict:
+	return {
+		"label": WORKSPACE,
+		"title": WORKSPACE,
+		"module": MODULE,
+		"type": "Workspace",
+		"public": 1,
+		"icon": "home",
+		"sequence_id": 0,
+		"content": json.dumps(workspace_content(cards, chart_names, block)),
+		"number_cards": [{"number_card_name": card, "label": card} for card in cards],
+		"charts": [{"chart_name": chart, "label": chart} for chart in chart_names],
+		"custom_blocks": [{"custom_block_name": block, "label": block}],
+		"shortcuts": [
+			{"label": label, "type": kind, "link_to": target, **({"doc_view": view} if view else {})}
+			for label, kind, target, view in shortcuts()
+		],
+	}
+
+
+# The child rows a workspace keeps, and the fields that say what each row is.
+WORKSPACE_TABLES = {
+	"number_cards": ("number_card_name", "label"),
+	"charts": ("chart_name", "label"),
+	"custom_blocks": ("custom_block_name", "label"),
+	"shortcuts": ("label", "type", "link_to", "doc_view"),
+}
+
+
+def same(stored: Any, wanted: Any) -> bool:
+	"""Whether a stored field already holds a value, as the database gives it back: numbers as
+	floats or text, JSON re-encoded with its own escaping."""
+	if isinstance(wanted, int | float):
+		return float(stored or 0) == float(wanted)
+	if isinstance(wanted, str) and wanted.startswith("["):
+		try:
+			return json.loads(stored or "null") == json.loads(wanted)
+		except ValueError:
+			return False
+	return str(stored or "") == str(wanted or "")
+
+
+def workspace_differs(doc, values: dict) -> bool:
+	if any(not same(doc.get(key), values[key]) for key in values if key not in WORKSPACE_TABLES):
+		return True
+	for table, keys in WORKSPACE_TABLES.items():
+		have = [tuple(row.get(key) or "" for key in keys) for row in doc.get(table)]
+		want = [tuple(row.get(key) or "" for key in keys) for row in values[table]]
+		if have != want:
+			return True
+	return False
+
+
+def ensure_definition(tally: Tally, doctype: str, match: str | dict, values: dict) -> str:
+	"""Create a card or chart, or bring one from an earlier seed up to the current definition."""
+	name = ensure(tally, doctype, match, values)
+	update_doc(tally, doctype, name, {key: value for key, value in values.items() if key != "chart_name"})
+	return name
+
+
+def create_home_workspace(ctx: SeedContext, tally: Tally) -> None:
+	cards = [
+		ensure_definition(
+			tally,
+			"Number Card",
+			{"label": label},
+			{"label": label, "is_public": 1, "module": MODULE, **values},
+		)
+		for label, values in number_cards(ctx)
+	]
+	chart_names = [
+		ensure_definition(
+			tally, "Dashboard Chart", name, {"chart_name": name, "is_public": 1, "module": MODULE, **values}
+		)
+		for name, values in charts(ctx)
+	]
+	block = ensure_ask_block(tally)
+	values = workspace_values(cards, chart_names, block)
+	if not frappe.db.exists("Workspace", WORKSPACE):
+		frappe.get_doc({"doctype": "Workspace", **values}).insert()
+		tally.create("Workspace")
+	else:
+		doc = frappe.get_doc("Workspace", WORKSPACE)
+		if workspace_differs(doc, values):
+			doc.update(values)
+			doc.save()
+			tally.update("Workspace")
 	for user in ["Administrator", *(user.email for user in USERS)]:
 		if frappe.db.exists("User", user):
 			update_doc(tally, "User", user, {"default_workspace": WORKSPACE})
@@ -263,9 +435,12 @@ def create_home_workspace(ctx: SeedContext, tally: Tally) -> None:
 
 
 def has_home_workspace() -> bool:
-	"""Whether the apps screen offers the Tasman Ridge tile: only on a seeded demo site."""
-	return bool(frappe.db.exists("Workspace", WORKSPACE)) and frappe.has_permission(
-		"Workspace", doc=WORKSPACE
+	"""Whether the apps screen offers the Foreman tile: to users who may use Foreman, on a seeded
+	demo site whose home workspace they can open."""
+	return (
+		can_use_foreman()
+		and bool(frappe.db.exists("Workspace", WORKSPACE))
+		and frappe.has_permission("Workspace", doc=WORKSPACE)
 	)
 
 

@@ -449,3 +449,155 @@ def test_a_matching_sign_off_writes_once_and_keeps_the_insert(
 	assert doc.name == "PUR-ORD-2026-00041"
 	assert written == [False]
 	assert stub.db.calls == [("savepoint", "foreman_write"), ("release", "foreman_write")]
+
+
+YARD, STORE, SITE = "Raw Steel Yard - TRS", "Consumables Store - TRS", "Harbour Site Store - TRS"
+
+
+def stock_item(code: str, unit: str, warehouse: str) -> dict[str, Any]:
+	return {
+		"name": code,
+		"item_name": code,
+		"description": code,
+		"stock_uom": unit,
+		"is_stock_item": 1,
+		"default_warehouse": warehouse,
+		"reorder_warehouse": None,
+		"lead_time_days": 3,
+	}
+
+
+ITEMS = {
+	"410UB54": stock_item("410UB54", "Metre", YARD),
+	"360UB45": stock_item("360UB45", "Metre", YARD),
+	"FAS-M20-60": stock_item("FAS-M20-60", "Nos", STORE),
+	"PNT-ZP-PRIMER": stock_item("PNT-ZP-PRIMER", "Litre", STORE),
+}
+
+
+@pytest.fixture
+def request_tool(stub: types.ModuleType, monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+	"""`build_material_request` with the reads it makes replaced: what each returns is set per test
+	through `module.reads`."""
+	module = writes()
+	module.reads = {"orders": {}, "components": {}, "packs": {}, "store": SITE}
+	stub.permitted = {"Material Request"}
+	monkeypatch.setattr(module, "require", lambda *doctypes: None)
+	monkeypatch.setattr(module, "unreadable", lambda doctype: None)
+	monkeypatch.setattr(module, "site_today", lambda now: datetime(2026, 12, 10).date())
+	monkeypatch.setattr(
+		module,
+		"find_record",
+		lambda doctype, text, fields=None: {"name": "PROJ-0002", "project_name": "Harbour Warehouse"},
+	)
+	monkeypatch.setattr(module, "project_site_store", lambda project: module.reads["store"])
+	monkeypatch.setattr(
+		module, "resolve_items", lambda texts, company, hints, assumptions: [ITEMS[text] for text in texts]
+	)
+	monkeypatch.setattr(module, "work_order_sources", lambda codes, company, project: module.reads["orders"])
+	monkeypatch.setattr(module, "bom_components", lambda codes: module.reads["components"])
+	monkeypatch.setattr(module, "purchase_packs", lambda codes: module.reads["packs"])
+	monkeypatch.setattr(module, "reorder_check", lambda item, quantity, this: (None, None))
+	return module
+
+
+def request_input(*lines: tuple[str, float]) -> Any:
+	from foreman.tools.inputs import ProposeMaterialRequestInput
+
+	return ProposeMaterialRequestInput.model_validate(
+		{
+			"project": "Harbour Warehouse",
+			"lines": [{"item": item, "quantity": quantity} for item, quantity in lines],
+		}
+	)
+
+
+def placed(result: Any) -> dict[str, tuple[str, float]]:
+	return {row["item_code"]: (row["warehouse"], row["qty"]) for row in result.values["items"]}
+
+
+def test_a_material_request_sends_each_line_where_its_work_or_bill_takes_it(
+	request_tool: types.ModuleType,
+) -> None:
+	request_tool.reads["orders"] = {"410UB54": ("MFG-WO-2026-00018", YARD)}
+	request_tool.reads["components"] = {"360UB45": YARD, "FAS-M20-60": None}
+	result = request_tool.build_material_request(
+		request_input(("410UB54", 72), ("360UB45", 264), ("FAS-M20-60", 200), ("PNT-ZP-PRIMER", 40)),
+		ctx(),
+	)
+	assert placed(result) == {
+		"410UB54": (YARD, 72),
+		"360UB45": (YARD, 264),
+		"FAS-M20-60": (STORE, 200),
+		"PNT-ZP-PRIMER": (SITE, 40),
+	}
+	assert result.assumptions[1:] == [
+		f"For {YARD}, the source warehouse of work order MFG-WO-2026-00018: 410UB54.",
+		f"For {YARD}, the source warehouse in its bill of materials: 360UB45.",
+		f"For {STORE}, the item's default warehouse, as its bill of materials names no source warehouse: "
+		"FAS-M20-60.",
+		f"For {SITE}, the site store of Harbour Warehouse, where its stock transfers go: PNT-ZP-PRIMER.",
+	]
+
+
+def test_a_purchase_request_rounds_up_to_whole_lengths_and_the_minimum(
+	request_tool: types.ModuleType,
+) -> None:
+	request_tool.reads["components"] = {"410UB54": YARD, "FAS-M20-60": STORE}
+	request_tool.reads["packs"] = {"410UB54": (12.0, "Length", 0.0), "FAS-M20-60": (None, None, 200.0)}
+	result = request_tool.build_material_request(request_input(("410UB54", 71.6), ("FAS-M20-60", 174)), ctx())
+	assert placed(result) == {"410UB54": (YARD, 72), "FAS-M20-60": (STORE, 200)}
+	assert "410UB54 rounded up from 71.6 m to 72 m: 6 lengths of 12 m." in result.assumptions
+	assert "FAS-M20-60 rounded up from 174 to 200, the minimum order quantity." in result.assumptions
+
+
+def test_a_pack_that_is_not_a_whole_number_of_stock_units(request_tool: types.ModuleType) -> None:
+	request_tool.reads["components"] = {"360UB45": YARD}
+	request_tool.reads["packs"] = {"360UB45": (6.1, "Length", 0.0)}
+	result = request_tool.build_material_request(request_input(("360UB45", 20)), ctx())
+	assert placed(result) == {"360UB45": (YARD, 24.4)}
+	assert "360UB45 rounded up from 20 m to 24.4 m: 4 lengths of 6.1 m." in result.assumptions
+
+
+def item_uom(name: str, stock: str, buy: str, minimum: float, uom: str, factor: float) -> dict[str, Any]:
+	return {
+		"name": name,
+		"stock_uom": stock,
+		"purchase_uom": buy,
+		"min_order_qty": minimum,
+		"uom": uom,
+		"factor": factor,
+	}
+
+
+def test_the_reads_turn_frappe_rows_into_sources_and_packs(
+	stub: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	module = writes()
+	monkeypatch.setattr(module, "unreadable", lambda doctype: None)
+	answers = {
+		"Work Order": [
+			{"name": "WO-1", "source_warehouse": YARD, "item_code": "410UB54", "item_warehouse": None},
+			{"name": "WO-2", "source_warehouse": STORE, "item_code": "410UB54", "item_warehouse": STORE},
+		],
+		"BOM": [
+			{"item_code": "FAS-M20-60", "warehouse": None},
+			{"item_code": "FAS-M20-60", "warehouse": STORE},
+			{"item_code": "360UB45", "warehouse": None},
+		],
+		"Item": [
+			item_uom("360UB45", "Metre", "Length", 0, "Metre", 1),
+			item_uom("360UB45", "Metre", "Length", 0, "Length", 6.1),
+			item_uom("FAS-M20-60", "Nos", "Nos", 200, "Nos", 1),
+		],
+	}
+	monkeypatch.setattr(module.frappe, "get_list", lambda doctype, **kwargs: answers[doctype])
+	assert module.work_order_sources(["410UB54"], "TRS", None) == {"410UB54": ("WO-1", YARD)}
+	assert module.bom_components(["FAS-M20-60", "360UB45"]) == {"FAS-M20-60": STORE, "360UB45": None}
+	assert module.purchase_packs(["360UB45", "FAS-M20-60"]) == {
+		"360UB45": (6.1, "Length", 0.0),
+		"FAS-M20-60": (None, None, 200.0),
+	}
+	monkeypatch.setattr(module, "unreadable", lambda doctype: "no permission")
+	assert module.work_order_sources(["410UB54"], "TRS", None) == {}
+	assert module.bom_components(["FAS-M20-60"]) == {}

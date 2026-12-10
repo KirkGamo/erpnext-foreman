@@ -105,6 +105,25 @@ export function send(text) {
 	return true;
 }
 
+// A prompt from outside the panel. While a turn is still running it waits in the composer
+// instead, and the panel says so.
+export function ask(text) {
+	const page = ui.page_removed ? null : ui.page;
+	return client.ask(text, page).then((outcome) => {
+		if (outcome === "sent") {
+			ui.last_prompt = text.trim();
+			ui.page_removed = false;
+		} else {
+			state.restore_draft = text;
+			turns.announce(
+				state,
+				__("Foreman is still answering. Your question is in the message box to send next.")
+			);
+		}
+		return outcome;
+	});
+}
+
 export function new_conversation() {
 	client.new_conversation();
 	load_prompts();

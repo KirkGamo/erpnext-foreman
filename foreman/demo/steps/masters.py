@@ -226,6 +226,23 @@ def _ensure_price(
 	)
 
 
+def set_purchase_lengths(ctx: SeedContext, tally: Tally) -> None:
+	"""Make each section's purchase unit a 12 m stock length. Updates items on an existing site too."""
+	ensure(tally, "UOM", item_data.LENGTH_UOM, {"uom_name": item_data.LENGTH_UOM, "must_be_whole_number": 1})
+	for code, metres in item_data.PURCHASE_LENGTHS.items():
+		doc = frappe.get_doc("Item", code)
+		rows = [row for row in doc.uoms if row.uom == item_data.LENGTH_UOM]
+		if doc.purchase_uom == item_data.LENGTH_UOM and rows and float(rows[0].conversion_factor) == metres:
+			continue
+		if rows:
+			rows[0].conversion_factor = metres
+		else:
+			doc.append("uoms", {"uom": item_data.LENGTH_UOM, "conversion_factor": metres})
+		doc.purchase_uom = item_data.LENGTH_UOM
+		doc.save()
+		tally.update("Item")
+
+
 def create_prices(ctx: SeedContext, tally: Tally) -> None:
 	require("Price List", BUYING_PRICE_LIST)
 	require("Price List", SELLING_PRICE_LIST)
