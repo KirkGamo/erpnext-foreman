@@ -58,7 +58,15 @@ PROMPTS = [
 		3,
 		DIRECTOR,
 		"Who owes us money more than 30 days overdue? Draft reminders.",
-		["$185,795", "Coastal Developments", "Pukeko Construction", "payment"],
+		[
+			"$185,795",
+			"Coastal Developments",
+			"Pukeko Construction",
+			"payment",
+			"nothing has been saved or sent",
+		],
+		# One reminder per customer with the real figures, never a placeholder to fill in.
+		refuse=["Customer Name", "Invoice Number", "[Customer", "<Customer"],
 	),
 	Prompt(
 		4,
