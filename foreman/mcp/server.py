@@ -32,7 +32,7 @@ from foreman.codec import dumps
 from foreman.context import user_context
 from foreman.mcp import protocol
 from foreman.settings import Config, load_config
-from foreman.store import TOOL_LOG
+from foreman.store import REFUSALS, TOOL_LOG
 from foreman.times import from_db, to_db, utcnow
 from foreman.tools.registry import get_registry
 
@@ -279,6 +279,7 @@ def log_call(user: str, call: protocol.Call, result: ToolResult, duration_ms: in
 				"outcome": _error_text(result),
 				"row_count": result.trace.row_count if result.trace else None,
 				"is_error": int(result.is_error),
+				"refusal": REFUSALS.get(result.refusal or ""),
 				"duration_ms": duration_ms,
 			}
 		).insert(ignore_permissions=True)

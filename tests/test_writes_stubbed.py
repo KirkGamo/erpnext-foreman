@@ -163,14 +163,16 @@ def order_input() -> Any:
 
 def test_without_create_permission_the_tool_refuses_before_reading_anything(stub: types.ModuleType) -> None:
 	# get_list raises if called: the refusal must come first.
-	with pytest.raises(ToolError, match="permission to create purchase orders"):
+	with pytest.raises(ToolError, match="permission to create purchase orders") as raised:
 		writes().build_purchase_order(order_input(), ctx())
+	assert raised.value.refusal == "permission"
 
 
 def test_a_doctype_off_the_hard_list_is_refused_whatever_the_settings_say(stub: types.ModuleType) -> None:
 	stub.permitted = {"Sales Invoice"}
-	with pytest.raises(ToolError, match="not allowed to create"):
+	with pytest.raises(ToolError, match="not allowed to create") as raised:
 		writes().require_create("Sales Invoice", "sales invoices")
+	assert raised.value.refusal == "allowlist"
 
 
 def test_a_doctype_the_settings_do_not_let_foreman_create_is_refused(stub: types.ModuleType) -> None:

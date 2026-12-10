@@ -33,6 +33,7 @@ from foreman.agent.prompts import build_system_prompt
 from foreman.agent.tooling import (
 	DocRef,
 	ToolContext,
+	ToolError,
 	ToolKind,
 	ToolRegistry,
 	ToolResult,
@@ -328,6 +329,29 @@ def test_invalid_tool_input_is_returned_to_the_model(h: Harness, make_llm: Calla
 	assert done["state"] == "error"
 	assert h.store.tool_log[0].is_error
 	assert "schema" in h.store.tool_log[0].outcome
+
+
+@pytest.mark.parametrize("refusal", ["permission", "allowlist"])
+def test_a_refusal_is_logged_with_its_kind_and_the_model_sees_only_the_message(
+	h: Harness, make_llm: Callable[..., Any], refusal: str
+) -> None:
+	message = "The user does not have permission to read Bin in ERPNext."
+
+	def refuse(tool_input: StockInput, ctx: ToolContext) -> ToolResult:
+		raise ToolError(message, summary="Could not read Bin", refusal=refusal)
+
+	h.registry.register(ToolSpec("refused_tool", "Refuses.", StockInput, ToolKind.READ, "Refusing", refuse))
+	llm = make_llm([use(call("c1", "refused_tool")), say("You can't see stock.")])
+	h.run(llm)
+	entry = h.store.tool_log[0]
+	assert (entry.is_error, entry.refusal, entry.outcome) == (True, refusal, message)
+	assert llm.requests[1].messages[-1].blocks[0].content == {"error": "failed", "message": message}
+
+
+def test_an_error_that_is_not_a_refusal_has_no_refusal_kind(h: Harness, make_llm: Callable[..., Any]) -> None:
+	h.run(make_llm([use(call("c1", "get_stock", sku="M20")), say("Let me fix that.")]))
+	entry = h.store.tool_log[0]
+	assert (entry.is_error, entry.refusal) == (True, None)
 
 
 def test_handler_exception_is_logged_and_returned_as_an_error(

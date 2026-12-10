@@ -82,6 +82,9 @@ class ToolResult:
 	refs: tuple[DocRef, ...] = ()
 	action_id: str | None = None
 	is_error: bool = False
+	# Why an error result is a refusal, for counting: "permission" (the user's ERPNext permission) or
+	# "allowlist" (Foreman's settings). None for every other result. The model never sees it.
+	refusal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,13 +106,15 @@ class ToolSchema(TypedDict):
 class ToolError(Exception):
 	"""An expected failure a handler can raise instead of building the error result itself.
 
-	`message` goes to the model; `summary` is the line the user sees in the trace.
+	`message` goes to the model; `summary` is the line the user sees in the trace; `refusal` says
+	when the failure is a refusal ("permission" or "allowlist", see `ToolResult.refusal`).
 	"""
 
-	def __init__(self, message: str, *, summary: str | None = None) -> None:
+	def __init__(self, message: str, *, summary: str | None = None, refusal: str | None = None) -> None:
 		super().__init__(message)
 		self.message = message
 		self.summary = summary
+		self.refusal = refusal
 
 
 class ToolContractError(RuntimeError):
@@ -242,6 +247,7 @@ class ToolRegistry:
 				content={"error": "failed", "message": error.message},
 				summary=error.summary or self.translate("Could not run {0}").format(name),
 				is_error=True,
+				refusal=error.refusal,
 			)
 		return self._checked(spec, result)
 

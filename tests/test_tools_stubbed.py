@@ -327,14 +327,16 @@ def test_a_core_record_type_the_user_cannot_read_refuses_the_call(allowlist: typ
 	base = importlib.import_module("foreman.tools.base")
 	base.require("Project")
 	allowlist.readable = {"Project"}
-	with pytest.raises(ToolError, match="does not have permission to read Sales Invoice"):
+	with pytest.raises(ToolError, match="does not have permission to read Sales Invoice") as raised:
 		base.require("Project", "Sales Invoice")
+	assert raised.value.refusal == "permission"
 
 
 def test_a_core_record_type_off_the_allowlist_refuses_the_call(allowlist: types.ModuleType) -> None:
 	base = importlib.import_module("foreman.tools.base")
-	with pytest.raises(ToolError, match="not a record type Foreman can read"):
+	with pytest.raises(ToolError, match="not a record type Foreman can read") as raised:
 		base.require("Purchase Order")
+	assert raised.value.refusal == "allowlist"
 
 
 def test_a_supplementary_record_type_is_left_out_when_unreadable(allowlist: types.ModuleType) -> None:

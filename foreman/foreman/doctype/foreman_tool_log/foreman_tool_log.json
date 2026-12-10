@@ -7,6 +7,7 @@
   "tool_name",
   "user",
   "is_error",
+  "refusal",
   "summary",
   "row_count",
   "duration_ms",
@@ -44,6 +45,14 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Error"
+  },
+  {
+   "description": "Permission: the user's ERPNext roles do not allow it. Allowlist: Foreman Settings do not allow it. Empty for any other result.",
+   "fieldname": "refusal",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Refused by",
+   "options": "\nPermission\nAllowlist"
   },
   {
    "fieldname": "summary",
@@ -125,7 +134,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-15 09:00:00.000000",
+ "modified": "2026-12-17 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Tool Log",
