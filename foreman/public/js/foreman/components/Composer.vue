@@ -39,6 +39,7 @@
 <script>
 import { nextTick } from "vue";
 import Icon from "./Icon.vue";
+import { get_draft, set_draft } from "../drafts.js";
 
 // Six lines of the composer's 20px line height.
 const MAX_HEIGHT = 120;
@@ -54,12 +55,25 @@ export default {
 		restore: { type: String, default: null },
 		// Foreman is not set up: nothing can be sent.
 		disabled: { type: Boolean, default: false },
+		// The store's unsent text per conversation (drafts.js), shared by the drawer and the full
+		// page, and the conversation this composer writes to.
+		drafts: { type: Object, default: null },
+		session: { type: String, default: null },
 	},
 	emits: ["send", "stop", "restored"],
 	data() {
-		return { draft: "" };
+		return { draft: this.drafts ? get_draft(this.drafts, this.session) : "" };
 	},
 	watch: {
+		draft(text) {
+			if (this.drafts) set_draft(this.drafts, this.session, text);
+		},
+		// Each conversation shows its own draft (the store carries a new conversation's to its id).
+		session(to) {
+			if (!this.drafts) return;
+			this.draft = get_draft(this.drafts, to);
+			nextTick(() => this.autosize());
+		},
 		restore: {
 			immediate: true,
 			handler(text) {
@@ -70,6 +84,10 @@ export default {
 				nextTick(() => this.autosize());
 			},
 		},
+	},
+	mounted() {
+		// A draft carried over from the other surface.
+		if (this.draft) this.autosize();
 	},
 	methods: {
 		focus() {

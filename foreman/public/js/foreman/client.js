@@ -23,6 +23,9 @@ export function make_client(deps) {
 	let syncing = null;
 	// Bumped when the panel switches conversation, so an answer for the one it left changes nothing.
 	let generation = 0;
+	// The user started a new conversation here, so another tab's conversation is not joined in its
+	// place: only a panel that opens with nothing loaded picks up the remembered one.
+	let started_here = false;
 
 	function remember_session() {
 		if (storage.get("session") !== (state.session || null)) {
@@ -131,8 +134,9 @@ export function make_client(deps) {
 	// A prompt from outside the panel (the workspace's "Ask Foreman" block). It waits for the
 	// remembered conversation to load, so the new turn follows the older ones; a finished
 	// conversation gives way to a new one. "busy" when a turn is still running, and nothing is sent.
-	function ask(text, page = null) {
-		return recover().then(() => {
+	// `join: false` (the full page) never takes up another tab's conversation.
+	function ask(text, page = null, { join = true } = {}) {
+		return recover({ join }).then(() => {
 			if (turns.is_busy(state)) return "busy";
 			if (state.closed) new_conversation();
 			return send(text, page) ? "sent" : "busy";
@@ -140,9 +144,10 @@ export function make_client(deps) {
 	}
 
 	// Another tab of this user's has a conversation this one has not loaded: a message typed here
-	// joins it (through ask) rather than starting a second one.
-	function has_other_tab_conversation() {
-		return !state.session && Boolean(storage.get("session"));
+	// joins it (through ask) rather than starting a second one. Not after the user started a new
+	// conversation here, and not with `join: false`.
+	function has_other_tab_conversation({ join = true } = {}) {
+		return join && !started_here && !state.session && Boolean(storage.get("session"));
 	}
 
 	function retry(turn) {
@@ -168,6 +173,7 @@ export function make_client(deps) {
 		const active = turns.active_turn(state);
 		if (active && turns.request_stop(state, active)) flush_stops();
 		turns.new_conversation(state);
+		started_here = true;
 		remember_session();
 		turns.announce(state, messages.new_conversation());
 	}
@@ -198,9 +204,11 @@ export function make_client(deps) {
 		return null;
 	}
 
-	// Called when the panel opens and after a dropped connection comes back.
-	function recover() {
-		if (!state.session) {
+	// Called when the panel opens and after a dropped connection comes back. With nothing loaded it
+	// takes up the remembered conversation, unless the user started a new one here or `join` is
+	// false.
+	function recover({ join = true } = {}) {
+		if (!state.session && join && !started_here) {
 			const remembered = storage.get("session");
 			if (remembered) state.session = remembered;
 		}

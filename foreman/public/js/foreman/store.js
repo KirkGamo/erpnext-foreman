@@ -5,13 +5,9 @@ import { reactive, watch } from "vue";
 import * as turns from "./turns.js";
 import { make_client } from "./client.js";
 import { lost_answer_text } from "./docket.js";
-import {
-	full_page_session,
-	is_full_page,
-	page_context,
-	return_key,
-	return_path,
-} from "./routes.js";
+import { return_key, return_path } from "./routes.js";
+import { route_state } from "./full_page.js";
+import { carry_draft } from "./drafts.js";
 import * as layout from "./layout.js";
 
 export const EVENT_NAME = "foreman_event";
@@ -19,6 +15,18 @@ const API = "foreman.api.";
 const WATCHDOG_MS = 1000;
 
 export const state = reactive(turns.make_state());
+
+// Text typed but not sent, per conversation (drafts.js), shared by the drawer and the full page.
+export const drafts = reactive({});
+
+// Run as the id is set, before any component sees it: when the server names a new conversation
+// its first message is on screen, which tells it apart from opening another conversation (that
+// clears the screen first).
+watch(
+	() => state.session,
+	(to, from) => carry_draft(drafts, from, to, state.turns.length > 0),
+	{ flush: "sync" }
+);
 
 // What is not the conversation: the page the user is on, starter prompts and layout.
 export const ui = reactive({
@@ -108,9 +116,16 @@ export const confirm_action = client.confirm;
 export const discard_action = client.discard;
 export const discard_draft = client.discard_draft;
 
+// The drawer, opening with nothing loaded, takes up the conversation the user's other tab
+// remembered. The full page shows the conversation its URL names, or a new one, never another
+// tab's in its place.
+function joins_other_tabs() {
+	return !ui.full_page;
+}
+
 export function send(text) {
 	if (turns.is_busy(state) || state.closed || !(text || "").trim()) return false;
-	if (client.has_other_tab_conversation()) {
+	if (client.has_other_tab_conversation({ join: joins_other_tabs() })) {
 		ask(text);
 		return true;
 	}
@@ -126,7 +141,7 @@ export function send(text) {
 // instead, and the panel says so.
 export function ask(text) {
 	const page = ui.page_removed ? null : ui.page;
-	return client.ask(text, page).then((outcome) => {
+	return client.ask(text, page, { join: joins_other_tabs() }).then((outcome) => {
 		if (outcome === "sent") {
 			ui.last_prompt = text.trim();
 			ui.page_removed = false;
@@ -175,10 +190,10 @@ function page_title(page, route) {
 
 export function update_page() {
 	const route = typeof frappe.get_route === "function" ? frappe.get_route() : [];
-	ui.full_page = is_full_page(route);
-	ui.route_session = full_page_session(route);
-	// The full page is about no document: no chip, and no page goes with a message.
-	const page = ui.full_page ? null : page_context(route, window.location.pathname);
+	const now = route_state(route, window.location.pathname);
+	ui.full_page = now.full_page;
+	ui.route_session = now.route_session;
+	const page = now.page;
 	const changed = JSON.stringify(page) !== JSON.stringify(ui.page);
 	ui.page = page;
 	ui.page_label = !page || page.view === "other" ? null : page_title(page, route || []);
@@ -241,7 +256,9 @@ export function on_open() {
 // drawer had. Resolves "not_found" for a link to a conversation that is gone or not the user's.
 export function on_page_show() {
 	update_page();
-	const shown = ui.route_session ? open_session(ui.route_session) : client.recover();
+	const shown = ui.route_session
+		? open_session(ui.route_session)
+		: client.recover({ join: false });
 	if (!state.turns.length) load_prompts();
 	return shown;
 }
@@ -293,7 +310,7 @@ export function start() {
 	if (socket && typeof socket.on === "function") {
 		let connected_once = socket.connected;
 		socket.on("connect", () => {
-			if (connected_once && is_visible()) client.recover();
+			if (connected_once && is_visible()) client.recover({ join: joins_other_tabs() });
 			connected_once = true;
 		});
 	}

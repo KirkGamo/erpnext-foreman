@@ -301,6 +301,45 @@ test("a tab opened before another tab's first message joins that conversation", 
 	assert.equal(t.client.has_other_tab_conversation(), false);
 });
 
+test("after New conversation, another tab's conversation is not joined", async () => {
+	const t = setup({ remembered: S });
+	t.client.recover();
+	t.last("get_session").resolve(session_payload(4, "completed"));
+	await t.settle();
+	t.client.new_conversation();
+	assert.equal(t.stored.has("session"), false);
+	// Another tab opens conversation S2 (a row Ctrl-clicked on the full page) and remembers it.
+	t.stored.set("session", "ses_cccccccccccccccc");
+	assert.equal(t.client.has_other_tab_conversation(), false);
+	// The question typed here starts this tab's own conversation, through ask and recover alike.
+	t.client.recover();
+	assert.equal(t.state.session, null);
+	const asked = t.client.ask("Which projects are over budget?");
+	await t.settle();
+	assert.equal(await asked, "sent");
+	assert.equal(t.state.session, null);
+	assert.equal(t.last("send_message").args.session, undefined);
+	assert.deepEqual(
+		t.state.turns.map((turn) => turn.user_text),
+		["Which projects are over budget?"]
+	);
+	assert.equal(t.calls.filter((c) => c.method === "get_session").length, 1);
+});
+
+test("the full page never joins another tab's conversation", async () => {
+	const t = setup({ remembered: S });
+	// Nothing loaded, as on a fresh /desk/foreman or after expanding an empty drawer.
+	assert.equal(t.client.has_other_tab_conversation({ join: false }), false);
+	await t.client.recover({ join: false });
+	assert.equal(t.state.session, null);
+	assert.equal(t.last("get_session"), undefined);
+	const asked = t.client.ask("Which projects are over budget?", null, { join: false });
+	assert.equal(await asked, "sent");
+	assert.equal(t.last("send_message").args.session, undefined);
+	// The drawer, opening with nothing loaded, still does.
+	assert.equal(setup({ remembered: S }).client.has_other_tab_conversation(), true);
+});
+
 // The full page's list: switching between the user's conversations.
 
 const S2 = "ses_cccccccccccccccc";

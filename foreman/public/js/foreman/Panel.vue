@@ -62,6 +62,8 @@
 				:disabled="!configured"
 				:last_prompt="ui.last_prompt"
 				:restore="state.restore_draft"
+				:drafts="drafts"
+				:session="state.session"
 				@restored="state.restore_draft = null"
 				@send="send_text"
 				@stop="stop_turn"
@@ -102,7 +104,15 @@ export default {
 	},
 	provide: { fm_surface: "drawer" },
 	data() {
-		return { state, ui, spoken: "", return_focus: null, dragging: false, window_width: 0 };
+		return {
+			state,
+			ui,
+			drafts: store.drafts,
+			spoken: "",
+			return_focus: null,
+			dragging: false,
+			window_width: 0,
+		};
 	},
 	computed: {
 		busy() {
