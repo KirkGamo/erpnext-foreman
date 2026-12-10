@@ -437,16 +437,18 @@ def test_with_drafting_or_changing_off_the_tool_refuses(stub: types.ModuleType) 
 	for flags in ({"allow_create": False}, {"allow_update": False}):
 		allowed = {name: allowed_row(**flags) for name in stub.local.foreman_config.allowed_doctypes}
 		stub.local.foreman_config = replace_config(stub, allowed)
-		with pytest.raises(ToolError, match="not allowed to change"):
+		with pytest.raises(ToolError, match="not allowed to change") as refused:
 			build()
+		assert refused.value.refusal == "allowlist"
 
 
 def test_a_type_off_in_settings_is_refused_while_others_stay_on(stub: types.ModuleType) -> None:
 	allowed = dict(stub.local.foreman_config.allowed_doctypes)
 	allowed["Purchase Order"] = allowed_row(allow_update=False)
 	stub.local.foreman_config = replace_config(stub, allowed)
-	with pytest.raises(ToolError, match="not allowed to change purchase orders"):
+	with pytest.raises(ToolError, match="not allowed to change purchase orders") as refused:
 		build()
+	assert refused.value.refusal == "allowlist"
 
 
 def test_no_draft_in_the_conversation_asks_which(stub: types.ModuleType) -> None:
@@ -491,8 +493,9 @@ def test_submitted_and_cancelled_documents_are_refused(
 
 def test_without_write_permission_the_change_is_refused(stub: types.ModuleType) -> None:
 	stub.writable = set()
-	with pytest.raises(ToolError, match="does not have permission to change"):
+	with pytest.raises(ToolError, match="does not have permission to change") as refused:
 		build()
+	assert refused.value.refusal == "permission"
 
 
 def test_a_change_to_what_the_draft_already_has_is_refused(stub: types.ModuleType) -> None:
