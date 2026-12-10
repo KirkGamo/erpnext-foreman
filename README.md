@@ -27,7 +27,7 @@ An exchange as the project manager. The table and figures are what the shortage 
 
 ## Screenshots
 
-Taken on the seeded site in replay mode, at 1440 x 900.
+Taken on the seeded site at 1440 x 900, in replay mode except the usage workspace, which follows a session of live answers.
 
 ![The Tasman Ridge home workspace as the managing director: seven number cards, an Ask Foreman block and charts, with the Foreman panel open on the right showing three starter questions](docs/images/home-panel.png)
 
@@ -36,6 +36,14 @@ Taken on the seeded site in replay mode, at 1440 x 900.
 ![The purchasing officer's purchase order proposal in the wide panel: Pacific Fasteners Ltd, 2,000 M20 x 60 bolts at $3.12, subtotal $6,240.00, GST $936.00, total $7,176.00, the list of assumptions, a reorder-level note and the sign-off buttons](docs/images/docket.png)
 
 ![The Foreman Action list as the managing director: a signed-off purchase order marked Executed and two proposals still pending, each with the user it was proposed to](docs/images/audit-log.png)
+
+![The purchasing officer has signed off the order and asked for 2,500 bolts. The change docket for draft PUR-ORD-2026-00041 shows 2,500 ea against the earlier 2,000 ea, the totals before and after ($7,176.00 and $8,970.00), a note that the purchase order stays a draft, a warning that 2,500 is more than three times the largest of the last 2 orders, and the Update draft purchase order button](docs/images/change-docket.png)
+
+![The shop floor supervisor on the Batch form for heat HR24117 asks where the recalled steel went. Foreman's answer says 240 m was received, 120.8 m was used in two work orders and 119.2 m is in stock, with a table of the receipt, the stock and both work orders, and a line saying project names were left out because he has no permission to read Project](docs/images/heat-trace.png)
+
+![The full page at /desk/foreman as the project manager: her conversations listed on the left, one marked Waiting for sign-off, and the heat recall open beside them with its trace, the answer naming the mill, the certificate and both projects, and a table of where the 240 m went](docs/images/full-page.png)
+
+![The Foreman usage workspace as a System Manager: number cards for questions asked, people using Foreman, answer times, tool calls from the panel and over MCP, refusals, proposals by outcome, tokens and the cost estimate, above charts of questions and tool calls per day](docs/images/usage-workspace.png)
 
 More: [the receipt beside the draft purchase order](docs/images/receipt-draft.png), [the supervisor refused on overdue invoices](docs/images/permission-refused.png), and [the panel in the dark theme](docs/images/dark-theme.png).
 
