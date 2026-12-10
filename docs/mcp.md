@@ -12,6 +12,8 @@ http://foreman.localhost:8080/api/method/foreman.mcp.server.endpoint
 
 In Desk, open **Foreman Settings**, tick **Allow MCP clients** under **MCP clients** and save. It is off after `bench migrate`; the demo seed turns it on. **MCP tool calls per user per hour** (120 by default) is a separate budget from the panel's messages an hour.
 
+Keep Frappe's own MCP server off. Frappe 16 has one at `/api/v2/mcp`, switched by **System Settings**, **Enable MCP**, which is on by default. It offers every system user generic tools to create, update and delete documents and to call any whitelisted method, outside Foreman's allowlists, sign-off and log ([ADR 0011](adr/0011-read-tools-as-an-mcp-server.md)). The demo seed turns it off and the site security check fails while it is on.
+
 ## 2. Give the user an API key
 
 The user needs the **Foreman User** role and must be a desk (System) user. A System Manager generates the key:
@@ -53,7 +55,10 @@ Or, shared with a team in `.mcp.json` (the variable is expanded when the client 
 }
 ```
 
-A browser-based client that sends an `Origin` header from another host name is refused unless that exact origin is listed in site config `foreman_mcp_allowed_origins` (a JSON list, for example `["https://assistant.example.com"]`).
+Desktop and command-line clients are what this endpoint is for. A browser-based client on another origin needs two things Foreman does not set up:
+
+- Foreman refuses a request whose `Origin` is another host name unless that exact origin is listed in site config `foreman_mcp_allowed_origins` (a JSON list, for example `["https://assistant.example.com"]`). Listing it is not enough on its own: the browser's CORS preflight is answered by Frappe, and CORS response headers come only from Frappe's `allow_cors` site config.
+- A browser that is also signed in to the site sends its session cookie, and Frappe refuses a POST carrying a session but no CSRF token before Foreman runs. Such a client must not send cookies (`credentials: "omit"`).
 
 ## 4. Try it with curl
 
@@ -100,8 +105,10 @@ The result has a readable text block (summary, key facts, a table and a link int
 ## What a client cannot do
 
 - Call a write tool. `propose_*` and `add_*` are not listed, and calling one by name is an unknown tool.
-- Use a browser session. Without the `token` header the endpoint answers 401, even for a signed-in user.
-- Exceed the hourly budget. Over it the answer is HTTP 429 and the call does not run.
+- Use a browser session. Without the `token` header the endpoint answers 401, even for a signed-in user, and a POST with a session cookie but no CSRF token is refused by Frappe first.
+- Send more than 64 KB in one request. The answer is HTTP 413 and nothing runs. The log keeps at most 4,000 characters of a call's arguments.
+- Exceed the hourly budget. Over it the answer is HTTP 429 with `Retry-After`, and the call does not run.
+- Get live links or markup from record text. Values from records are escaped in the readable block; the only link is "Open in ERPNext", built from the site's configured address.
 
 ## Records are data
 
@@ -109,14 +116,17 @@ Results quote what people typed into ERPNext: item descriptions, notes, customer
 
 ## Errors
 
-| HTTP | JSON-RPC code                          | When                                                                                                     |
-| ---- | -------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| 401  | -31001                                 | No `token` header, a wrong pair, or a pair for another user than the session                             |
-| 403  | -31003                                 | MCP is turned off, the user lacks Foreman User or is a website user, or the `Origin` is not allowed      |
-| 429  | -31029                                 | The user's MCP calls in the last hour reached the limit                                                  |
-| 400  | -32700, -32600, -32602, -32020, -32022 | Malformed JSON-RPC, a batch, missing `_meta`, headers that do not match the body, an unsupported version |
-| 404  | -32601                                 | A method Foreman does not offer                                                                          |
-| 405  | -32600                                 | GET or DELETE                                                                                            |
-| 200  | -32602                                 | An unknown or write tool, or malformed `tools/call` parameters                                           |
+| HTTP | JSON-RPC code                          | When                                                                                                                     |
+| ---- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| 401  | -31001                                 | No `token` header, or a pair for another user than the session                                                           |
+| 403  | -31003                                 | MCP is turned off, the user lacks Foreman User or is a website user, or the `Origin` is not allowed                      |
+| 413  | -32600                                 | The body is over 64 KB                                                                                                   |
+| 429  | -31029                                 | The user's MCP calls in the last hour reached the limit; `Retry-After` says when to try again                            |
+| 400  | -32700, -32600, -32602, -32020, -32022 | Malformed JSON-RPC, a batch, missing `_meta` or `clientInfo`, headers that do not match the body, an unsupported version |
+| 404  | -32601                                 | A method Foreman does not offer                                                                                          |
+| 405  | -32600                                 | GET or DELETE                                                                                                            |
+| 200  | -32602                                 | An unknown or write tool, or malformed `tools/call` parameters                                                           |
 
-A body that is not valid JSON, or a wrong secret, can also get Frappe's own error page instead of a JSON-RPC error; it is still a refusal.
+Every 401 and 403 from the endpoint carries `WWW-Authenticate: Token realm="Foreman"`: Foreman takes no OAuth token, so a client should not start an OAuth flow.
+
+Some refusals come from Frappe before Foreman runs, with Frappe's body rather than a JSON-RPC error: a wrong secret (401), a body that is not valid JSON, and a session cookie without a CSRF token. When OAuth Settings publishes protected-resource metadata, Frappe's 401 carries a `Bearer` challenge, and an MCP client may then try to sign in with OAuth; the token it gets is refused here too. The fix is a correct key pair.

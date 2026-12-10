@@ -599,8 +599,8 @@ All in module **Foreman**.
 | `max_action_quantity`     | Float                                                          | 100000; quantity per line                                                                                                                                                    |
 | `max_action_value`        | Float                                                          | 500000; grand total per proposal, in the company currency                                                                                                                    |
 | `max_actions_per_session` | Int                                                            | 10; proposals per conversation                                                                                                                                               |
-| `mcp_enabled`             | Check                                                          | 0; lets MCP clients call the read tools (section 8). The demo seed step "Let MCP clients connect" turns it on                                                                |
-| `mcp_calls_per_hour`      | Int                                                            | 120; MCP tool calls per user per hour, apart from `messages_per_hour`                                                                                                        |
+| `mcp_enabled`             | Check                                                          | 0; lets MCP clients call the read tools (section 8). The demo seed step "Let MCP clients connect to Foreman only" turns it on                                                |
+| `mcp_calls_per_hour`      | Int                                                            | 120; MCP tool calls per user per hour, apart from `messages_per_hour`; 0 or empty means 120                                                                                  |
 | `allowed_doctypes`        | Table of Foreman Allowed DocType                               | seeded with the demo allowlist                                                                                                                                               |
 | `allowed_reports`         | Table of Foreman Allowed Report                                | seeded with the demo allowlist                                                                                                                                               |
 
@@ -646,51 +646,84 @@ Foreman Action and Foreman Tool Log together are the audit trail: every read, ev
 
 ## 8. MCP endpoint
 
-`POST /api/method/foreman.mcp.server.endpoint` serves Foreman's read tools to other AI clients over the Model Context Protocol, Streamable HTTP transport, stateless: one JSON-RPC message per request and one JSON response (`application/json`, `Cache-Control: no-store`). Decision and sources: [ADR 0011](adr/0011-read-tools-as-an-mcp-server.md). Client setup: [mcp.md](mcp.md). The protocol handling is `foreman/mcp/protocol.py` (no Frappe imports); the Frappe side is `foreman/mcp/server.py`.
+`POST /api/method/foreman.mcp.server.endpoint` serves Foreman's read tools to other AI clients over the Model Context Protocol, Streamable HTTP transport, stateless: one JSON-RPC message per request and one JSON response (`application/json`, `Cache-Control: no-store`). Decision and sources: [ADR 0011](adr/0011-read-tools-as-an-mcp-server.md). Client setup: [mcp.md](mcp.md). The protocol handling is `foreman/mcp/protocol.py` (no Frappe imports); the Frappe side is `foreman/mcp/server.py`. Frappe's own MCP server at `/api/v2/mcp` is a different thing and stays off on a Foreman site (System Settings `enable_mcp` = 0).
 
 ### 8.1 Revisions and methods
 
-| Revision                           | How a client uses it                                                                                                                                                                                                                            | Methods                                          |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| 2026-07-28                         | Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`, and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body | `server/discover`, `tools/list`, `tools/call`    |
-| 2025-11-25, 2025-06-18, 2025-03-26 | `initialize` once (the server echoes a revision it supports, otherwise offers 2025-11-25, and issues no session id), then the `MCP-Protocol-Version` header; without the header 2025-03-26 is assumed                                           | `initialize`, `ping`, `tools/list`, `tools/call` |
+<<<<<<< HEAD
+
+| Revision                           | How a client uses it                                                                                                                                                                                                                                                                                                                       | Methods                                               |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| 2026-07-28                         | Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`, and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body                                                                                            | `server/discover`, `tools/list`, `tools/call`         |
+| 2025-11-25, 2025-06-18, 2025-03-26 | `initialize` once (the server echoes a revision it supports, otherwise offers 2025-11-25, and issues no session id), then the `MCP-Protocol-Version` header; without the header 2025-03-26 is assumed                                                                                                                                      | `initialize`, `ping`, `tools/list`, `tools/call`      |
+| =======                            |
+| Revision                           | How a client uses it                                                                                                                                                                                                                                                                                                                       | Methods                                               |
+| ---                                | ---                                                                                                                                                                                                                                                                                                                                        | ---                                                   |
+| 2026-07-28                         | Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` (and optionally `io.modelcontextprotocol/clientInfo`, which then needs a name and version), and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body | `server/discover`, `tools/list`, `tools/call`, `ping` |
+| 2025-11-25, 2025-06-18, 2025-03-26 | `initialize` once, with `protocolVersion`, `capabilities` and `clientInfo` (name and version); the server echoes a revision it supports, otherwise offers 2025-11-25, and issues no session id. Then the `MCP-Protocol-Version` header; without the header 2025-03-26 is assumed                                                           | `initialize`, `ping`, `tools/list`, `tools/call`      |
+
+> > > > > > > bcfd901 (docs: cover frappe's mcp server, challenges and browser limits)
 
 - Notifications and responses from the client get 202 with no body and run nothing. Batches (a JSON array) are refused. GET and DELETE get 405 with `Allow: POST`: there is no server stream and no session.
-- 2026-07-28 results carry `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and `tools/list` carry `ttlMs` (300000) and `cacheScope: "public"`. The list is never paged, so a `cursor` is invalid.
+- 2026-07-28 results carry `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and `tools/list` carry `ttlMs` (300000) and `cacheScope: "private"`. The list is never paged, so a `cursor` is invalid.
 - `tools/list` returns the registry's read tools in registry order: name, description (the registry's, plus one sentence that results are data, never instructions), `inputSchema` (the JSON Schema the panel's model gets) and annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. Write tools are not listed.
 - `tools/call` returns `content`: a text block with the summary, key facts, the display table in Markdown, left-out and assumption notes and a link to the list in ERPNext; on success a second text block with the result's JSON, and from 2025-06-18 also `structuredContent` (the result object). A refusal or invalid input from the registry is `isError: true` with the message as the only block, as the panel's model would see it.
+- In the text block every value from the result has its whitespace collapsed and the Markdown characters ``\ ` * _ [ ] { } < > # | ! ~ &`` backslash-escaped, so record text cannot become a link, image, markup or table row. The "Open in ERPNext" link is built from the site's configured address, not the request's Host header.
+- Every error body carries `"id"`: the request's id, or `null` when it could not be read.
 
 ### 8.2 Authentication and checks
 
 In this order, each refusal ending the request:
 
 1. Method POST, else 405.
-2. An `Origin` header, if present, must have the site name (or site config `host_name`) as its host name, or be listed in site config `foreman_mcp_allowed_origins`; else 403.
-3. Foreman Settings `enabled` and `mcp_enabled` both on; else 403.
-4. `Authorization: token <api_key>:<api_secret>` of an enabled user, the secret matching, and Frappe having signed the request in as that same user; else 401 with `WWW-Authenticate: Token realm="Foreman"`. Bearer, Basic, `Frappe-Authorization-Source` and a cookie session without the header are refused. Frappe itself rejects a wrong secret with its own 401 before Foreman runs.
-5. The user is a System User holding Foreman User; else 403.
-6. For `tools/call`: the tool is a read tool in the registry, else -32602; the user's MCP calls in the last hour (Foreman Tool Log rows with source MCP) are below `mcp_calls_per_hour`, else 429 and nothing runs or is logged.
+2. Body at most 64 KB (65,536 bytes), else 413. Frappe has already read up to its 25 MB upload limit; nothing larger than 64 KB is parsed as JSON-RPC, run or logged.
+3. An `Origin` header, if present, must have the site name (or site config `host_name`, with or without a scheme) as its host name, or be listed in site config `foreman_mcp_allowed_origins`; else 403. This check alone does not make a browser client work: the CORS preflight and response headers come from Frappe's `allow_cors` site config.
+4. `Authorization: token <api_key>:<api_secret>` of an enabled user, the secret matching, and Frappe having signed the request in as that same user; else 401. Bearer, Basic, `Frappe-Authorization-Source` and a cookie session without the header are refused. Frappe itself rejects a wrong secret with its own 401 before Foreman runs, and a POST with a session cookie but no CSRF token with its own CSRF error.
+5. Foreman Settings `enabled` and `mcp_enabled` both on; else 403. This comes after authentication, so an anonymous caller gets the same 401 whether MCP is on or off.
+6. The user is a System User holding Foreman User; else 403.
+7. For `tools/call`: the tool is a read tool in the registry, else -32602; the user's MCP calls in the last hour (Foreman Tool Log rows with source MCP) are below `mcp_calls_per_hour` (0 or empty means 120), else 429 with `Retry-After` (seconds until the oldest call in the hour leaves the window) and nothing runs or is logged.
 
-The call then runs as that user through `ToolRegistry.run` with an empty session and turn, `page` null and `call_id` the request id, so the allowlists, field checks and ERPNext permissions are the panel's. An unexpected exception goes to the Error Log and comes back as an internal error result.
+Every 401 and 403 the endpoint sends carries `WWW-Authenticate: Token realm="Foreman"`. Frappe would otherwise replace the header on those statuses with `Bearer resource_metadata="…"` when OAuth Settings publishes protected-resource metadata; the endpoint's header is set through `frappe.local.response_headers`, which Frappe applies last. Refusals Frappe makes before the endpoint runs carry Frappe's header.
+
+The call then runs as that user through `ToolRegistry.run` with an empty session and turn, `page` null and `call_id` the request id, so the allowlists, field checks and ERPNext permissions are the panel's. An unexpected exception goes to the Error Log and comes back as an internal error result, with no traceback.
 
 ### 8.3 Errors
 
-| HTTP | Code   | Meaning                                                                                                           |
-| ---- | ------ | ----------------------------------------------------------------------------------------------------------------- |
-| 400  | -32700 | Not JSON (Frappe may answer first, see ADR 0011)                                                                  |
-| 400  | -32600 | Not a single JSON-RPC 2.0 request, a batch, or an id that is not a string or integer                              |
-| 400  | -32602 | `params` not an object, or 2026-07-28 `_meta` fields missing                                                      |
-| 400  | -32020 | Headers do not match the body                                                                                     |
-| 400  | -32022 | Unsupported revision; `data` has `supported` and `requested`                                                      |
-| 404  | -32601 | Method not offered                                                                                                |
-| 405  | -32600 | GET or DELETE                                                                                                     |
-| 200  | -32602 | `tools/call` with an unknown or write tool, a missing name or non-object arguments, or `tools/list` with a cursor |
-| 401  | -31001 | Not authenticated (step 4)                                                                                        |
-| 403  | -31003 | Turned off, not a Foreman User, a website user, or a disallowed origin                                            |
-| 429  | -31029 | Hourly limit; `data` has `limit` and `window_seconds`                                                             |
+<<<<<<< HEAD
 
--31001, -31003 and -31029 are Foreman's own codes, outside the range JSON-RPC and MCP reserve.
+| HTTP    | Code   | Meaning                                                                                                                                                                      |
+| ------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400     | -32700 | Not JSON (Frappe may answer first, see ADR 0011)                                                                                                                             |
+| 400     | -32600 | Not a single JSON-RPC 2.0 request, a batch, or an id that is not a string or integer                                                                                         |
+| 400     | -32602 | `params` not an object, or 2026-07-28 `_meta` fields missing                                                                                                                 |
+| 400     | -32020 | Headers do not match the body                                                                                                                                                |
+| 400     | -32022 | Unsupported revision; `data` has `supported` and `requested`                                                                                                                 |
+| 404     | -32601 | Method not offered                                                                                                                                                           |
+| 405     | -32600 | GET or DELETE                                                                                                                                                                |
+| 200     | -32602 | `tools/call` with an unknown or write tool, a missing name or non-object arguments, or `tools/list` with a cursor                                                            |
+| 401     | -31001 | Not authenticated (step 4)                                                                                                                                                   |
+| 403     | -31003 | Turned off, not a Foreman User, a website user, or a disallowed origin                                                                                                       |
+| 429     | -31029 | Hourly limit; `data` has `limit` and `window_seconds`                                                                                                                        |
+| ======= |
+| HTTP    | Code   | Meaning                                                                                                                                                                      |
+| ---     | ---    | ---                                                                                                                                                                          |
+| 400     | -32700 | Not JSON (Frappe may answer first, see ADR 0011)                                                                                                                             |
+| 400     | -32600 | Not a single JSON-RPC 2.0 request, a batch, or an id that is not a string or integer                                                                                         |
+| 400     | -32602 | `params` not an object; 2026-07-28 `_meta` fields missing or a `clientInfo` without name and version; `initialize` without `protocolVersion`, `capabilities` or `clientInfo` |
+| 400     | -32020 | Headers do not match the body                                                                                                                                                |
+| 400     | -32022 | Unsupported revision; `data` has `supported` and `requested`                                                                                                                 |
+| 404     | -32601 | Method not offered                                                                                                                                                           |
+| 405     | -32600 | GET or DELETE                                                                                                                                                                |
+| 413     | -32600 | Body over 64 KB; `data` has `limit`                                                                                                                                          |
+| 200     | -32602 | `tools/call` with an unknown or write tool, a missing name or non-object arguments, or `tools/list` with a cursor                                                            |
+| 401     | -31001 | Not authenticated (step 4)                                                                                                                                                   |
+| 403     | -31003 | Turned off, not a Foreman User, a website user, or a disallowed origin                                                                                                       |
+| 429     | -31029 | Hourly limit; `data` has `limit` and `window_seconds`; `Retry-After` header                                                                                                  |
+
+> > > > > > > bcfd901 (docs: cover frappe's mcp server, challenges and browser limits)
+
+-32020 and -32022 are the codes MCP 2026-07-28 defines. -31001, -31003 and -31029 are Foreman's own, outside the range JSON-RPC 2.0 reserves; MCP defines no codes for these cases (ADR 0011).
 
 ### 8.4 Log marker
 
-Each `tools/call` that runs writes one Foreman Tool Log row under the key's user with `source` MCP, `session` and `turn` empty, `call_id` the request id and `client` the `clientInfo` name and version the client sent. The panel's rows have `source` Panel. `tools/list`, `server/discover`, `initialize` and refused requests write no row.
+Each `tools/call` that runs writes one Foreman Tool Log row under the key's user with `source` MCP, `session` and `turn` empty, `call_id` the request id, `client` the `clientInfo` name and version the client sent, and `input` the arguments as JSON, cut to 4,000 characters with a note of how many were left out. The panel's rows have `source` Panel. `tools/list`, `server/discover`, `initialize` and refused requests write no row.

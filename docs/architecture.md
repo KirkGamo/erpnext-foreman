@@ -195,6 +195,8 @@ The read tools are also served to other AI clients over the Model Context Protoc
 - **The same tools, minus writes.** `tools/list` is the registry's read tools with the panel's descriptions and schemas; each call goes through `ToolRegistry.run` with the user's allowlists and ERPNext permissions. Proposals need the panel's docket and a person's click, so `propose_*` and `add_*` are neither listed nor callable.
 - **Logged and limited.** Each call is a Foreman Tool Log row under the user with source MCP and the client's name. MCP calls have their own hourly budget per user (`mcp_calls_per_hour`, 120), because a call is one tool and no model.
 - **Off by default.** Foreman Settings, **Allow MCP clients**. The demo seed turns it on and creates no keys.
+- **Small and inert.** Bodies over 64 KB are refused with 413, the log keeps at most 4,000 characters of arguments, and record text in the readable block is escaped so it cannot become a link or markup.
+- **Frappe's own MCP server stays off.** Frappe 16 serves generic create, update, delete and method tools at `/api/v2/mcp`, on by default, outside Foreman's allowlists and log. The demo seed turns System Settings **Enable MCP** off and the site security check fails while it is on.
 
 ## Permission model
 
