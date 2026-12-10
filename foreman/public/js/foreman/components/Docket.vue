@@ -61,14 +61,17 @@
 						</tbody>
 					</table>
 					<p v-if="view.unchanged" class="fm-docket__source">{{ view.unchanged }}</p>
-					<table
-						v-if="view.compare"
-						class="fm-totals fm-totals--compare fm-num"
-						:aria-label="__('Totals before and after')"
-					>
+					<table v-if="view.compare" class="fm-totals fm-totals--compare fm-num">
+						<caption class="sr-only">
+							{{
+								__("Totals before and after")
+							}}
+						</caption>
 						<thead>
 							<tr>
-								<td></td>
+								<th scope="col">
+									<span class="sr-only">{{ __("Total") }}</span>
+								</th>
 								<th scope="col">{{ __("Before") }}</th>
 								<th scope="col">{{ __("After") }}</th>
 							</tr>
