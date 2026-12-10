@@ -726,6 +726,11 @@ def checks() -> list[tuple[str, Callable[[], str]]]:
 			"report outside the allowlist refused: General Ledger",
 			lambda: refused("Administrator", "run_report", {"report": "General Ledger"}, "not a report"),
 		),
+		("owner: list_sessions lists the session", lambda: _as(OWNER, lambda: _listed(session, True))),
+		(
+			"other user: list_sessions leaves the owner's session out",
+			lambda: _as(sup, lambda: _listed(session, False)),
+		),
 		("other user: get_session not_found", lambda: _as(sup, lambda: not_found(api.get_session(session)))),
 		("other user: stop_turn not_found", lambda: _as(sup, lambda: not_found(api.stop_turn(turn)))),
 		(
@@ -810,6 +815,27 @@ def _any_name(doctype: str) -> str:
 	"""A real record when there is one; the refusal must not depend on it, so any ID does otherwise."""
 	names = frappe.get_all(doctype, pluck="name", limit=1)
 	return names[0] if names else "ACC-SINV-2026-00001"
+
+
+def _listed(session: str, expected: bool) -> str:
+	"""Every page of the signed-in user's conversation list: only their own rows, and `session` in it
+	exactly when they own it."""
+	user = frappe.session.user
+	own = set(frappe.get_all(SESSION, filters={"user": user}, pluck="name"))
+	seen: list[str] = []
+	start = 0
+	while True:
+		answer = api.list_sessions(start=start, page_length=api.MAX_PAGE_LENGTH)
+		expect(answer.get("ok") is True, f"refused: {answer}")
+		seen += [row["session"] for row in answer["sessions"]]
+		if not answer["more"]:
+			break
+		start += len(answer["sessions"])
+	strangers = set(seen) - own
+	expect(not strangers, f"listed {len(strangers)} conversations of other users")
+	expect(len(seen) == len(own), f"listed {len(seen)} of the user's {len(own)} conversations")
+	expect((session in seen) == expected, f"the owner's session {'missing' if expected else 'listed'}")
+	return f"{len(seen)} own rows"
 
 
 def _sees_none(doctype: str, session: str, turn: str) -> str:

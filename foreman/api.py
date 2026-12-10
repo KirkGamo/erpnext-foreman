@@ -402,24 +402,59 @@ def get_session(session: str | None = None) -> dict[str, Any]:
 	}
 
 
+def _waiting_actions(user: str, sessions: list[str]) -> dict[str, int]:
+	"""Per session, the proposals still waiting for the user's sign-off: pending and not expired."""
+	if not sessions:
+		return {}
+	rows = frappe.get_all(
+		ACTION,
+		filters={"user": user, "session": ["in", sessions], "status": "Pending"},
+		fields=["session", "expires_at"],
+	)
+	now = utcnow()
+	waiting: dict[str, int] = {}
+	for row in rows:
+		expires = from_db(row.expires_at)
+		if expires is None or expires > now:
+			waiting[row.session] = waiting.get(row.session, 0) + 1
+	return waiting
+
+
 @frappe.whitelist(methods=["GET"])
 def list_sessions(start: int = 0, page_length: int = 20) -> dict[str, Any]:
+	"""The signed-in user's own conversations, most recently active first (contracts section 5.3)."""
 	_require_foreman_user()
+	user = frappe.session.user
+	length = min(max(1, page_length), MAX_PAGE_LENGTH)
+	# One row more than asked for says whether there is another page.
 	rows = frappe.get_all(
 		SESSION,
-		filters={"user": frappe.session.user},
-		fields=["name", "title", "last_message_at"],
-		order_by="last_message_at desc",
+		filters={"user": user},
+		fields=["name", "title", "last_message_at", "provider", "model", "tools_fingerprint", "turn_count"],
+		order_by="last_message_at desc, name desc",
 		limit_start=max(0, start),
-		limit_page_length=min(max(1, page_length), MAX_PAGE_LENGTH),
+		limit_page_length=length + 1,
 	)
+	more = len(rows) > length
+	rows = rows[:length]
+	config = load_config()
+	fingerprint = get_registry().fingerprint()
+	waiting = _waiting_actions(user, [row.name for row in rows])
 	sessions = []
 	for row in rows:
 		last = from_db(row.last_message_at)
+		reason = closed_reason(row, config, fingerprint)
 		sessions.append(
-			{"session": row.name, "title": row.title, "last_message_at": iso_utc(last) if last else None}
+			{
+				"session": row.name,
+				"title": row.title,
+				"last_message_at": iso_utc(last) if last else None,
+				"closed_reason": reason,
+				# A closed conversation's proposals can no longer be signed off (confirm_action).
+				"pending_actions": 0 if reason == "session_closed" else waiting.get(row.name, 0),
+			}
 		)
-	return {"ok": True, "sessions": sessions}
+	return {"ok": True, "sessions": sessions, "more": more}
 
 
 @frappe.whitelist(methods=["GET"])
