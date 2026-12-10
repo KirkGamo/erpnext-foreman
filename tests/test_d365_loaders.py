@@ -106,14 +106,19 @@ def test_byte_order_mark_and_windows_line_endings_are_handled() -> None:
 	assert read_export(export([CUSTOMER], bom=False, newline="\n")) == parsed
 
 
-@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-32"])
-def test_unicode_exports_with_a_byte_order_mark_are_decoded(encoding: str) -> None:
-	# Data management offers UTF-16 and UTF-32 code pages as well as UTF-8.
+@pytest.mark.parametrize(
+	("encoding", "mark"),
+	[
+		("utf-16-le", b"\xff\xfe"),
+		("utf-16-be", b"\xfe\xff"),
+		("utf-32-le", b"\xff\xfe\x00\x00"),
+		("utf-32-be", b"\x00\x00\xfe\xff"),
+	],
+)
+def test_unicode_exports_with_a_byte_order_mark_are_decoded(encoding: str, mark: bytes) -> None:
+	# Data management offers UTF-16 and UTF-32 code pages, in both byte orders, as well as UTF-8.
 	text = export([with_values(CUSTOMER, OrganizationName="Tōtara Frames Ltd")], bom=False).decode("utf-8")
-	data = text.encode(encoding)
-	if encoding == "utf-16-be":
-		data = b"\xfe\xff" + data
-	assert data[:2] in (b"\xff\xfe", b"\xfe\xff")
+	data = mark + text.encode(encoding)
 	[result] = read_entity(CUSTOMERS, data, MAPPING).results
 	assert result.record.name == "Tōtara Frames Ltd"
 
@@ -643,6 +648,18 @@ def test_the_pure_loader_modules_never_import_frappe() -> None:
 	]
 	assert offenders == []
 	assert "frappe" in imported_top_level_names((package / "writer.py").read_text(encoding="utf-8"))
+
+
+def test_python_sources_spell_the_byte_order_mark_as_an_escape() -> None:
+	# A literal U+FEFF is invisible in an editor and in review; the escape is not.
+	literal = chr(0xFEFF)
+	offenders = [
+		str(path.relative_to(REPO_ROOT))
+		for root in (PACKAGE_ROOT, REPO_ROOT / "tests")
+		for path in sorted(root.rglob("*.py"))
+		if literal in path.read_text(encoding="utf-8")
+	]
+	assert offenders == []
 
 
 def test_the_samples_are_found_from_the_package() -> None:

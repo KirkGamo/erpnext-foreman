@@ -37,7 +37,7 @@ class Export:
 
 def column_key(name: str) -> str:
 	"""How a header is matched: case and every space ignored, so "Customer Account" is CUSTOMERACCOUNT."""
-	return "".join(name.replace("﻿", "").split()).casefold()
+	return "".join(name.replace("\ufeff", "").split()).casefold()
 
 
 # UTF-32 first: its little-endian mark begins with the UTF-16 one.
@@ -82,7 +82,7 @@ def read_export(data: bytes) -> Export:
 		raise ExportError(
 			f"The header must be the first line; the first line with text is line {header_number}."
 		)
-	columns = tuple(name.replace("﻿", "").strip() for name in header)
+	columns = tuple(name.replace("\ufeff", "").strip() for name in header)
 	keys = [column_key(name) for name in columns]
 	if "" in keys:
 		raise ExportError(f"Column {keys.index('') + 1} of the header has no name.")
