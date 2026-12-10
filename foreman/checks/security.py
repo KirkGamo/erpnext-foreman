@@ -61,6 +61,9 @@ DOMAIN_CASES: tuple[tuple[str, dict[str, Any], dict[str, str]], ...] = (
 		{SUPERVISOR: "Project", PURCHASING: "Project", PROJECT_MANAGER: "full"},
 	),
 )
+# What a tool would show from a record type it withholds: absent when that type is left out, and
+# present for a user who reads everything, so the check is known to look in the right place.
+WITHHELD_WORDS = {("trace_heat", "Project"): ("Harbour Warehouse", "Te Rapa Cold Store")}
 # A user made for one check and rolled back with everything else.
 NO_BATCH_USER = "heat.check@tasmanridge.example.com"
 LOG_DOCTYPES = (SESSION, TURN, "Foreman Tool Log", "Foreman Action")
@@ -114,10 +117,16 @@ def permitted(user: str, name: str, tool_input: dict[str, Any], expected: str) -
 	result = _tool(user, name, tool_input)
 	expect(not result.is_error, f"{name} was refused: {_message(result)}")
 	left_out = str((result.content or {}).get("left_out", ""))
+	shown = _shown(result)
 	if expected == "full":
 		expect(not left_out, f"{name} left out {left_out}")
+		for (tool, _doctype), words in WITHHELD_WORDS.items():
+			for word in words if tool == name else ():
+				expect(word in shown, f"{name} does not show {word!r} to a user who may read it")
 		return result.summary
 	expect(f"({expected}:" in left_out, f"{name} did not leave out {expected}: {left_out or 'nothing'}")
+	for word in WITHHELD_WORDS.get((name, expected), ()):
+		expect(word not in shown, f"{name} shows {word!r} though {expected} was left out")
 	return f"{result.summary}; left out {expected}"
 
 
