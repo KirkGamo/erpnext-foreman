@@ -713,6 +713,7 @@ def _mcp(
 	token: str | None = None,
 	origin: str | None = None,
 	http: str = "POST",
+	raw: str | None = None,
 ) -> mcp_protocol.Reply:
 	authorization = _token(user) if token is None else token
 	params = {
@@ -729,7 +730,11 @@ def _mcp(
 	if origin:
 		headers["Origin"] = origin
 	frappe.set_user(user)
-	body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	body = (
+		raw
+		if raw is not None
+		else json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	)
 	try:
 		return mcp_server.serve(http, headers, body, authorization=authorization)
 	finally:
@@ -759,7 +764,7 @@ def _mcp_rows(user: str) -> list[dict[str, Any]]:
 	return frappe.get_all(
 		"Foreman Tool Log",
 		filters={"user": user, "source": mcp_server.SOURCE},
-		fields=["name", "tool_name", "is_error", "client", "session", "summary"],
+		fields=["name", "tool_name", "is_error", "client", "session", "summary", "input"],
 		order_by="creation desc",
 	)
 
@@ -775,9 +780,12 @@ def mcp_off_by_default() -> str:
 
 
 def mcp_guest_refused() -> str:
-	_mcp_settings()
-	without = _mcp("Guest", "tools/list", token="")
-	_mcp_refused(without, 401, mcp_protocol.NOT_AUTHENTICATED)
+	# The same 401 whether MCP is on or off: an anonymous caller learns nothing about the settings.
+	for enabled in (False, True):
+		_mcp_settings(enabled=enabled)
+		without = _mcp("Guest", "tools/list", token="")
+		_mcp_refused(without, 401, mcp_protocol.NOT_AUTHENTICATED)
+		expect(("WWW-Authenticate", mcp_server.CHALLENGE) in without.headers, f"challenge {without.headers}")
 	# A valid pair Frappe did not sign the request in with (here the session stayed Guest) counts for
 	# nothing.
 	other = _mcp("Guest", "tools/list", token=_token(OWNER))
@@ -866,9 +874,8 @@ def mcp_receivables_as_in_the_panel() -> str:
 	expect(refused_answer["isError"] is True, "the supervisor was answered")
 	text = refused_answer["content"][0]["text"]
 	expect("permission" in text, f"refused without saying why: {text}")
-	expect(
-		text == _message(_tool(SUPERVISOR, "get_overdue_receivables", arguments)), "not the panel's refusal"
-	)
+	panel_refusal = _tool(SUPERVISOR, "get_overdue_receivables", arguments)
+	expect(text == mcp_protocol.readable(panel_refusal), f"not the panel's refusal: {text}")
 	return f"{panel.summary}; supervisor refused"
 
 
@@ -908,9 +915,34 @@ def mcp_hourly_limit() -> str:
 	first = _mcp_result(_mcp_call(OWNER, "get_reorder_status", {}))
 	expect(first["isError"] is False, f"the last call allowed was refused: {first['content']}")
 	rows = len(_mcp_rows(OWNER))
-	summary = _mcp_refused(_mcp_call(OWNER, "get_reorder_status", {}), 429, mcp_protocol.RATE_LIMITED)
+	over = _mcp_call(OWNER, "get_reorder_status", {})
+	summary = _mcp_refused(over, 429, mcp_protocol.RATE_LIMITED)
 	expect(len(_mcp_rows(OWNER)) == rows, "the refused call ran")
-	return f"limit {used + 1}; {summary}"
+	wait = dict(over.headers).get("Retry-After", "")
+	expect(wait.isdigit() and 1 <= int(wait) <= 3600, f"Retry-After {wait!r}")
+	return f"limit {used + 1}; {summary}; retry after {wait} s"
+
+
+def mcp_body_limit() -> str:
+	"""An oversized body runs and logs nothing; a large but allowed one is logged in part."""
+	_mcp_settings()
+	rows = len(_mcp_rows(OWNER))
+	huge = "x" * (mcp_protocol.MAX_BODY_BYTES + 1)
+	summary = _mcp_refused(_mcp(OWNER, "tools/call", raw=huge), 413, mcp_protocol.INVALID_REQUEST)
+	expect(len(_mcp_rows(OWNER)) == rows, "the oversized request was logged")
+	_mcp_call(OWNER, "get_reorder_status", {"item": "x" * 20_000})
+	logged = _mcp_rows(OWNER)
+	expect(len(logged) == rows + 1, "the large call was not logged once")
+	expect(len(logged[0].input) <= mcp_server.LOG_INPUT_CHARS, f"logged {len(logged[0].input)} characters")
+	return f"{summary}; 20 KB of arguments logged as {len(logged[0].input)} characters"
+
+
+def frappe_mcp_off() -> str:
+	"""Frappe's own MCP server would offer generic create, update, delete and method tools that bypass
+	Foreman's allowlists, sign-off and log. The demo seed turns it off."""
+	enabled = frappe.db.get_single_value("System Settings", "enable_mcp")
+	expect(not enabled, "System Settings enable_mcp is on: /api/v2/mcp is open to every system user")
+	return "enable_mcp is 0"
 
 
 def mcp_checks() -> list[tuple[str, Callable[[], str]]]:
@@ -927,6 +959,8 @@ def mcp_checks() -> list[tuple[str, Callable[[], str]]]:
 		("mcp: receivables answered and refused as in the panel", mcp_receivables_as_in_the_panel),
 		("mcp: each call logged under its user", mcp_calls_logged),
 		("mcp: hourly limit", mcp_hourly_limit),
+		("mcp: body size limit and capped log input", mcp_body_limit),
+		("mcp: Frappe's built-in MCP server is off", frappe_mcp_off),
 	]
 
 
