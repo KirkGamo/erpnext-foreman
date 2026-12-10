@@ -13,6 +13,7 @@ The loop talks to an `LLMClient` protocol with neutral messages, tool calls and 
 ## Consequences
 
 - The build and the demo run at no cost, within 15 requests a minute and 500 a day.
+- On Gemini's unpaid tier Google may use prompts and responses to improve its products, so the demo uses only fictional data; production would need a paid tier or another provider under a data processing agreement.
 - Switching to Claude is a settings change; that client is unit-tested but has not run live in this project.
 - Raw replies must round-trip byte for byte (Gemini's thought signatures), which constrains storage (ADR 0006).
 - Changing provider closes open sessions, because a stored history may not be valid for another provider.

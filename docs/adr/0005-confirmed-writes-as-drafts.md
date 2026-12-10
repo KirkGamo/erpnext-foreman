@@ -14,5 +14,5 @@ Write tools never write. They check the user's create permission, the allowlist 
 
 - No document exists without a person's click, and what is saved is what was shown or nothing at all.
 - A sign-off is idempotent; replays and other users' attempts are refused.
-- Every kind of document needs its own builder and checks, so adding one is real work.
+- Every kind of document needs its own builder and checks, so adding a document type takes a new builder, digest and tests.
 - Users still submit drafts themselves in ERPNext, which keeps posting to the ledger a human act.

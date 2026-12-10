@@ -5,11 +5,11 @@ Foreman is an assistant inside ERPNext Desk that answers questions from the ERP'
 ## What Foreman does
 
 - **Answers from the records, with the trace.** Stock, projects, overdue invoices, purchase orders, reorder levels, prices and what a build is short of, each read live as the signed-in user. Every answer can show what was read: the record type, the filters and the row count, with a link to the same list in Desk.
-- **Prepares documents, never saves them on its own.** Purchase orders, quotations, material requests, tasks and comments arrive as a docket that ERPNext has already priced and validated. Nothing is written until the user signs it off, and then only as a draft.
+- **Prepares documents, never saves them on its own.** Purchase orders, quotations, material requests, tasks and comments arrive as a docket that ERPNext has already validated, with prices and GST worked out by ERPNext where the document has them. Nothing is written until the user signs it off: orders, quotations and requests are then saved as drafts, tasks and comments as ordinary records.
 - **Stays inside the user's permissions.** It runs as the user through the Frappe ORM, so a shop floor supervisor who cannot open a sales invoice cannot ask Foreman about one either.
 - **Keeps an audit trail.** Every tool call, proposal, sign-off and draft is recorded against the user and the time.
 
-An illustrative exchange, as the project manager. The table and figures are what the shortage tool returned on the seeded site on 10 December 2026; the sentences around them are written the way the system prompt asks the model to write, and the model's own wording varies from run to run.
+An exchange as the project manager. The table and figures are what the shortage tool returned on the seeded site on 10 December 2026. The wording around the table is illustrative; the model's phrasing varies between runs.
 
 > **You:** Can we build 20 PF-18 portal frames this week? What are we short of?
 >
@@ -25,17 +25,7 @@ An illustrative exchange, as the project manager. The table and figures are what
 
 ## Screenshots
 
-Screenshots are taken from the seeded site and kept in `docs/images/`:
-
-| Screen                                                    | File                                 |
-| --------------------------------------------------------- | ------------------------------------ |
-| The Tasman Ridge home workspace with the panel open       | `docs/images/home-panel.png`         |
-| A table answer with its trace expanded                    | `docs/images/answer-trace.png`       |
-| A purchase order docket waiting for sign-off              | `docs/images/docket.png`             |
-| The receipt after sign-off, and the draft open in ERPNext | `docs/images/receipt-draft.png`      |
-| The shop floor supervisor refused overdue invoices        | `docs/images/permission-refused.png` |
-| The Foreman Action log as the managing director           | `docs/images/audit-log.png`          |
-| The panel in the dark theme                               | `docs/images/dark-theme.png`         |
+Screenshots of the panel on the seeded site are to be added.
 
 ## Quick start
 
@@ -100,7 +90,7 @@ The agent core is plain Python that the unit tests drive without Frappe. Tools r
 ## Safety
 
 - **No write without a person.** Write tools only store a proposal. A person signs it off in the panel; the server then rebuilds the document from current data and refuses if any price, default or line has moved since the docket was shown.
-- **Drafts only.** Purchase orders, quotations and material requests are saved as drafts. No tool submits, cancels, deletes, pays or sends email.
+- **Drafts only.** Purchase orders, quotations and material requests are saved as drafts; tasks and comments, which ERPNext does not submit, as ordinary records. No tool submits, cancels, deletes, pays or sends email.
 - **The user's permissions, nothing more.** Reads and writes run as the signed-in user with ERPNext's own permission checks, further narrowed by allowlists of record types and reports in Foreman Settings.
 - **Records are data, not instructions.** The system prompt says so, and because writes need sign-off, text planted in a record cannot act on its own. Answers are escaped and then sanitised before they reach the page.
 - **Everything is logged.** Tool calls, proposals, decisions and drafts are kept in doctypes that no one, including Administrator, can edit or delete through Desk or the API.
@@ -122,8 +112,10 @@ Limits worth knowing before a demo:
 
 - **Free-tier model.** Foreman runs on `gemini-3.5-flash-lite` on Google's free tier: 15 requests a minute and 500 a day. A demo question takes about two requests. Anthropic's Claude is wired in as a settings switch but has not been run live in this project.
 - **Small-model behaviour.** The demo questions are answered by purpose-built tools that do the arithmetic in code. Questions outside them fall back to generic record queries, where a small model is less reliable.
-- **Open work** ([issues](https://github.com/KirkGamo/erpnext-foreman/issues)): "M20 bolts" matches two items, so prompt 6 is worded "M20 x 60" until item matching prefers the closer match; a scripted replay of the whole demo for when the model is unavailable (#33). A full-page view with the conversation list and a resizable drawer (#29). PDF downloads fail on the Compose stack (#27).
-- **Not built:** submitting or updating documents through Foreman, steel traceability by heat number, loaders for D365 data-entity exports, cost tracking in currency (tokens are recorded), and anything a production deployment needs (TLS, SSO, backups, monitoring). See [docs/architecture.md](docs/architecture.md#deployment-and-what-production-would-need).
+- **Data on the free tier.** On Gemini's unpaid tier Google may use prompts and responses to improve its products. The demo data is fictional for that reason; a real deployment would use a paid tier or another provider under a data processing agreement.
+- **Open work** ([issues](https://github.com/KirkGamo/erpnext-foreman/issues)): "M20 bolts" matches two items, so prompt 6 is worded "M20 x 60" for now; the scripted provider replays only a 310UB40 stock question, not the whole demo (#33). There is no full-page view with the conversation list, and the drawer cannot be resized (#29). PDF downloads fail on the Compose stack (#27).
+- **Behaviour to expect:** no tool updates or submits documents; demo dates are counted from the day of the seed, so "overdue" and "late" figures grow by a day each day after it; a conversation holds at most 40 answers and is never summarised, so a long one has to be restarted.
+- **Not built:** steel traceability by heat number, loaders for D365 data-entity exports, cost tracking in currency (tokens are recorded), and anything a production deployment needs (TLS, SSO, backups, monitoring). See [docs/architecture.md](docs/architecture.md#deployment-and-what-production-would-need).
 
 ## Repository layout
 
