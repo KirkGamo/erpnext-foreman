@@ -154,6 +154,7 @@ Say:
 
 - The assistant took the correction instead of raising a second order, and the change waits for a sign-off like the order did. It can never get more authority than the person signing it off: it changes only drafts it prepared, only quantities, rates, lines and dates, and only for someone ERPNext lets edit the order. Asked to change the supplier or the tax, it says to do that in ERPNext.
 - If someone edits the draft in ERPNext between the docket and the sign-off, the sign-off is refused and nothing changes; ask again for a fresh docket.
+- The docket carries a warning: "2,500 of FAS-M20-60 is more than three times the largest of the last 2 orders (700)." The two earlier orders were for 700 and 370 bolts. This is the check the create tool applies to a new order, run again on the changed quantity. Say that it is the assistant pushing back, and the person still decides: the button is there, and Priya signs off or discards.
 - Open the draft: the timeline shows the change, made by Priya. Nothing was submitted.
 - Back in the panel, press Discard draft on the first receipt: it is deleted, because it is still Foreman's draft, changed only by Priya's own sign-off, and Priya may delete it. The change's receipt has no Discard draft.
 
