@@ -26,7 +26,21 @@ def test_role_fixture_ships_the_foreman_user_role() -> None:
 	assert [(role["doctype"], role["name"], role["desk_access"]) for role in roles] == [
 		("Role", "Foreman User", 1)
 	]
-	assert hooks.fixtures == [{"dt": "Role", "filters": [["name", "=", "Foreman User"]]}]
+	assert hooks.fixtures[0] == {"dt": "Role", "filters": [["name", "=", "Foreman User"]]}
+
+
+def test_custom_field_fixture_is_exactly_the_d365_key_fields() -> None:
+	from foreman.demo.d365.entities import KEY_FIELDS
+
+	fields = json.loads((PACKAGE_ROOT / "fixtures" / "custom_field.json").read_text(encoding="utf-8"))
+	expected = {f"{doctype}-{fieldname}" for doctype, fieldname in KEY_FIELDS.items()}
+	assert {(field["dt"], field["fieldname"]) for field in fields} == set(KEY_FIELDS.items())
+	assert {field["name"] for field in fields} == expected
+	assert all(field["unique"] == 1 and field["fieldtype"] == "Data" for field in fields)
+	[entry] = [fixture for fixture in hooks.fixtures if fixture["dt"] == "Custom Field"]
+	[[field, operator, names]] = entry["filters"]
+	assert (field, operator, set(names)) == ("name", "in", expected)
+	assert [fixture["dt"] for fixture in hooks.fixtures] == ["Role", "Custom Field"]
 
 
 def test_apps_screen_tile_is_named_after_the_app_and_opens_the_demo_home() -> None:
