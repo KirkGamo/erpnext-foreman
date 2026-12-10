@@ -68,13 +68,13 @@ def serve(
 		return protocol.error_reply(
 			405,
 			protocol.INVALID_REQUEST,
-			"Only POST is supported at this endpoint.",
+			_("Only POST is supported at this endpoint."),
 			headers=(("Allow", "POST"),),
 		)
 	lowered = {key.lower(): value for key, value in headers.items()}
 	origin = lowered.get("origin")
 	if origin and not allowed_origin(origin):
-		return protocol.error_reply(403, protocol.FORBIDDEN, "Forbidden: this origin may not call Foreman.")
+		return protocol.error_reply(403, protocol.FORBIDDEN, _("This origin may not call Foreman."))
 	config = load_config()
 	if not (config.enabled and config.mcp_enabled):
 		return protocol.error_reply(
