@@ -6,7 +6,7 @@ to later turns only, so the history is never rewritten. Every figure is an estim
 invoice is the record of what was charged.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -20,6 +20,9 @@ from foreman.defaults import REPLAY_MODEL, SCRIPTED
 MODEL: Final = "Model"
 REPLAY: Final = "Replay"
 SCRIPT: Final = "Scripted"
+# A turn whose `answered_by` was never set and could not be worked out. Not stored; the dashboard
+# counts such turns apart rather than as the model's.
+UNKNOWN: Final = "Unknown"
 
 # Prices are per million tokens. Costs are kept to six decimal places, enough for a single turn on a
 # cheap model to show as more than zero, and summed before any display rounding.
@@ -45,6 +48,20 @@ def answered_by(provider: str, model: str) -> str:
 	if provider != SCRIPTED:
 		return MODEL
 	return REPLAY if model == REPLAY_MODEL else SCRIPT
+
+
+def sessions_by_answerer(sessions: Iterable[Mapping[str, object]]) -> dict[str, list[str]]:
+	"""Conversations grouped by who answered them, from the provider and model each one pinned when
+	it began, for setting `answered_by` on turns from before it was recorded. A conversation with no
+	provider stored is left out: its turns stay unknown rather than guessed."""
+	groups: dict[str, list[str]] = {}
+	for session in sessions:
+		provider = str(session.get("provider") or "")
+		if not provider:
+			continue
+		kind = answered_by(provider, str(session.get("model") or ""))
+		groups.setdefault(kind, []).append(str(session["name"]))
+	return groups
 
 
 def _tokens(value: int | None) -> Decimal:
