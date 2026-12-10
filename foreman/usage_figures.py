@@ -5,6 +5,7 @@ fields, with `n` for the count), the charts from the few columns they need of ea
 period. `foreman/usage.py` reads them and checks who is asking.
 """
 
+import json
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime, timedelta
@@ -135,3 +136,16 @@ def most_used_tools(calls: Iterable[Row], top: int = TOP_TOOLS) -> list[tuple[st
 		if row.get("tool_name"):
 			counts[str(row["tool_name"])] += _n(row)
 	return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:top]
+
+
+def relabel_content(content: str | None, old: str, new: str) -> str | None:
+	"""A workspace's content with the number card block that names the row `old` naming `new`: a
+	block finds its row by the row's label."""
+	if not content or old == new:
+		return content
+	blocks = json.loads(content)
+	for block in blocks:
+		data = block.get("data") or {}
+		if block.get("type") == "number_card" and data.get("number_card_name") == old:
+			data["number_card_name"] = new
+	return json.dumps(blocks)

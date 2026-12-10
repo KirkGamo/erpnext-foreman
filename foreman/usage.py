@@ -294,17 +294,21 @@ def cost_card_label(currency: str | None) -> str:
 
 
 def relabel_cost_card(currency: str | None) -> None:
-	"""Name the price currency on the cost card and on the workspace's row for it. Called when
-	Foreman Settings is saved."""
+	"""Name the price currency on the cost card, on the workspace's row for it and on the block that
+	shows the row. Called when Foreman Settings is saved."""
 	from frappe.model.document import clear_document_cache
 
 	label = cost_card_label(currency)
 	for card in frappe.get_all("Number Card", filters={"method": COST_CARD_METHOD}, pluck="name"):
-		frappe.db.set_value("Number Card", card, {"label": label, "currency": ""})
+		frappe.db.set_value("Number Card", card, {"label": label, "currency": "", "show_full_number": 1})
 		for row in frappe.get_all(
-			"Workspace Number Card", filters={"number_card_name": card}, fields=["name", "parent"]
+			"Workspace Number Card", filters={"number_card_name": card}, fields=["name", "parent", "label"]
 		):
 			frappe.db.set_value("Workspace Number Card", row.name, "label", label)
+			content = frappe.db.get_value("Workspace", row.parent, "content")
+			frappe.db.set_value(
+				"Workspace", row.parent, "content", figures.relabel_content(content, row.label, label)
+			)
 			clear_document_cache("Workspace", row.parent)
 	frappe.cache.delete_value(SUMMARY_KEY)
 

@@ -163,9 +163,10 @@ def workspace_content(groups: list[tuple[str, list[Card]]], charts: list[str]) -
 			{
 				"id": f"card{number}_{index}",
 				"type": "number_card",
-				"data": {"number_card_name": card, "col": 3},
+				# A block names its workspace row by the row's label, not by the card.
+				"data": {"number_card_name": label, "col": 3},
 			}
-			for index, (card, _label) in enumerate(cards)
+			for index, (_card, label) in enumerate(cards)
 		]
 	content += [
 		{"id": f"chart{index}", "type": "chart", "data": {"chart_name": chart, "col": 6}}

@@ -247,3 +247,21 @@ def test_the_chart_source_ships_with_the_module():
 	assert 'method: "foreman.usage.get_chart"' in script
 	assert (folder / "__init__.py").is_file()
 	assert (folder.parent / "__init__.py").is_file()
+
+
+def test_relabelling_the_cost_card_moves_its_block_too():
+	content = json.dumps(
+		[
+			{"type": "number_card", "data": {"number_card_name": "Cost estimate (USD)", "col": 3}},
+			{"type": "number_card", "data": {"number_card_name": "Input tokens", "col": 3}},
+			{"type": "chart", "data": {"chart_name": "Cost estimate (USD)"}},
+		]
+	)
+	moved = json.loads(figures.relabel_content(content, "Cost estimate (USD)", "Cost estimate (NZD)"))
+	assert [block["data"].get("number_card_name") for block in moved] == [
+		"Cost estimate (NZD)",
+		"Input tokens",
+		None,
+	]
+	assert figures.relabel_content(content, "x", "x") == content
+	assert figures.relabel_content(None, "a", "b") is None
