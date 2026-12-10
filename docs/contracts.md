@@ -68,6 +68,7 @@ class ToolResult:
     refs: tuple[DocRef, ...] = ()      # documents the result mentions
     action_id: str | None = None       # set by write tools: the pending action awaiting sign-off
     is_error: bool = False
+    refusal: str | None = None         # "permission" or "allowlist" when an error is a refusal; never sent to the model
 
 @dataclass(frozen=True)
 class Trace:
@@ -92,7 +93,7 @@ class DocRef:
 1. Runs as `ctx.user.user`. Reads of ERP data go through `frappe.get_list` or documents loaded with permission checks. `ignore_permissions` is never set for ERP data.
 2. Refuses any doctype or report that is not on the allowlists in Foreman Settings, with `is_error=True` and a message the model can relay. A row on an allowlist means "may be read"; creating, updating and submitting each need their own flag on the doctype row.
 3. Returns at most 50 rows and only the fields the tool declares; `total_count` says how many matched.
-4. Never raises for an expected failure (no permission, not found, validation error). It returns `is_error=True` with a plain-language `content` so the model can recover or explain. Unexpected exceptions propagate; the loop converts them to an error result and records them through `Store.log_error`.
+4. Never raises for an expected failure (no permission, not found, validation error). It returns `is_error=True` with a plain-language `content` so the model can recover or explain. Unexpected exceptions propagate; the loop converts them to an error result and records them through `Store.log_error`. A refusal says which kind it is in `refusal`: `permission` when the user's ERPNext roles do not allow the read or write, `allowlist` when Foreman Settings do not. The Tool Log stores it (section 6) and the usage dashboard counts it; the model sees only the message.
 5. Generic tools return money, quantities and dates as raw values plus the currency or unit, never pre-formatted strings. Domain tools (1.4) are the exception: their `display` and `key_facts` are pre-formatted strings, because the model copies them rather than formatting figures itself.
 6. A `WRITE` handler validates the proposed document with ERPNext (so totals and taxes are computed by ERPNext), stores a pending action, and returns its `action_id` with a `content` that tells the model the proposal is waiting for the user's sign-off. It inserts nothing.
 7. No tool creates a Communication or Email Queue record, and neither doctype may be put on the allowlist. Foreman never sends email.
@@ -622,12 +623,19 @@ All in module **Foreman**.
 | `max_actions_per_session` | Int                                                            | 10; proposals per conversation                                                                                                                                               |
 | `mcp_enabled`             | Check                                                          | 0; lets MCP clients call the read tools (section 8). The demo seed step "Let MCP clients connect to Foreman only" turns it on                                                |
 | `mcp_calls_per_hour`      | Int                                                            | 120; MCP tool calls per user per hour, apart from `messages_per_hour`; 0 or empty means 120                                                                                  |
+| `cost_currency`           | Link to Currency                                               | USD; the currency the provider quotes its prices in                                                                                                                          |
+| `price_input`             | Currency                                                       | 0; per million input tokens not read from the provider's cache                                                                                                               |
+| `price_cached_input`      | Currency                                                       | 0; per million input tokens read from the cache                                                                                                                              |
+| `price_cache_write`       | Currency                                                       | 0; per million input tokens written to the cache (Anthropic reports these; Gemini does not)                                                                                  |
+| `price_output`            | Currency                                                       | 0; per million output tokens, thinking included                                                                                                                              |
 | `allowed_doctypes`        | Table of Foreman Allowed DocType                               | seeded with the demo allowlist                                                                                                                                               |
 | `allowed_reports`         | Table of Foreman Allowed Report                                | seeded with the demo allowlist                                                                                                                                               |
 
 `effort` offers three levels on purpose; the higher levels some models accept are slower than a chat panel should be.
 
 The provider values are written as they are stored, not in sentence case, because they are identifiers that also appear in site configuration. `scripted` plays recorded replies and calls no model; its script comes from the site config key `foreman_script`. A session pins the provider and the model it resolved when it began.
+
+The four prices are copied by an administrator from the provider's published price list; Foreman ships none, so every estimate is 0 until they are set. When a turn finishes, `FrappeStore.finish_turn` prices its token counts with the prices saved at that moment (`foreman/cost.py`: each count times its price, divided by a million, rounded half up to six places; a count the provider did not report is 0) and stores the estimate on the turn. A later price change applies to later turns only. A turn answered by replay or by the `scripted` provider costs 0 whatever the prices say. Saving the settings also sets the usage dashboard's cost card to the price currency.
 
 Replay mode is kept in site config, not in this doctype: while the key `foreman_replay` is set (`bench --site <site> foreman-replay on`), `load_config` returns provider `scripted`, model `replay` and no key, whatever the settings name. A conversation that pinned model `replay` is answered by `ReplayClient` while the key is set.
 
@@ -639,13 +647,13 @@ Replay mode is kept in site config, not in this doctype: while the key `foreman_
 
 **Foreman Chat Session**: `title`, `user`, `status` (Open, Archived), `provider`, `model`, `system_prompt` (permission level 1, so only a System Manager reads it in Desk or through `/api/resource`), `tools_fingerprint`, `running_turn` (Link to Foreman Chat Turn), `last_message_at`, `turn_count` (completed turns), `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`.
 
-**Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `input_tokens`, `output_tokens`, `last_seq` (Int: the `seq` of the turn's last event, which `get_session` returns once the live snapshot has expired).
+**Foreman Chat Turn**: what the panel shows for one turn. `session`, `user`, `status` (Running, Completed, Failed), `client_ref`, `user_text`, `page` (JSON), `answer_text`, `activity` (JSON), `refs` (JSON), `error_code`, `error_message`, `retryable` (Check), `superseded` (Check), `started_at`, `ended_at`, `last_seq` (Int: the `seq` of the turn's last event, which `get_session` returns once the live snapshot has expired), and its usage: `answered_by` (Model, Replay or Scripted, set when the turn is accepted from the conversation's provider and model; only Model turns are model usage), `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens` (as the provider reported them, summed over the turn's model calls; thinking is inside `output_tokens`, where both clients put it), `estimated_cost` (Currency, six places) and `cost_currency`, both set when the turn ends, and `duration_ms` (from `started_at` to the end, queue time included). A turn from before these fields has them empty.
 
 **Foreman Chat Message**: what the model is sent. One row per message in the history. `session`, `turn`, `position` (order within the session), `role` (user, assistant), `payload` (JSON: the neutral blocks and, for assistant messages, the provider's raw form), `stop_reason`, `model`, `input_tokens`, `output_tokens`.
 
 **Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `payload_hash`, `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded, Superseded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name` (Data, not a link, so deleting the document is not blocked and the receipt can say it is gone), `result_creation`, `draft_discarded_at`, `draft_discarded_by`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
 
-**Foreman Tool Log**: `source` (Panel or MCP), `session` and `turn` (empty for MCP), `call_id` (the JSON-RPC request id for MCP), `client` (the MCP client's reported name and version), `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
+**Foreman Tool Log**: `source` (Panel or MCP), `session` and `turn` (empty for MCP), `call_id` (the JSON-RPC request id for MCP), `client` (the MCP client's reported name and version), `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `refusal` (Select: Permission or Allowlist, empty for any other result; section 1.2 rule 4), `duration_ms`.
 
 Every field on these five doctypes that holds text a user or the model wrote, or JSON, is of fieldtype Code with the XSS filter off: `system_prompt`, `user_text`, `answer_text`, `page`, `activity`, `refs`, `error_message`, `payload`, `preview`, `error`, `input`, `summary`, `outcome` and `client`. Code is stored as the bytes written, so a message's `raw` round-trips exactly, and Desk escapes it on display in the form, list and report views. Long Text, Small Text and JSON fields are shown as HTML in list and report view, so none of these doctypes uses them. "JSON" above describes the content, not the fieldtype. The short Data fields (`title`, `client_ref`, `tool_name` and the like) keep the XSS filter, which sanitises them on save, and Desk escapes Data on display.
 
@@ -655,14 +663,15 @@ Foreman Action and Foreman Tool Log together are the audit trail: every read, ev
 
 ## 7. Roles and permissions
 
-| Role           | Can                                                                                 |
-| -------------- | ----------------------------------------------------------------------------------- |
-| Foreman User   | Use the panel. Read their own sessions, turns, actions and tool log entries         |
-| System Manager | Read all of the above for every user, read chat messages, and edit Foreman Settings |
+| Role           | Can                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------ |
+| Foreman User   | Use the panel. Read their own sessions, turns, actions and tool log entries                                  |
+| System Manager | Read all of the above for every user, read chat messages, and edit Foreman Settings. See the usage dashboard |
 
 - "Their own" means rows whose `user` field is that user. It is enforced on the server for list views, reports and direct links, not only hidden in the interface.
 - Nobody creates, edits or deletes sessions, turns, messages, actions or tool log entries through Desk or the REST API. Only Foreman's own code writes them, and it sets aside doctype permissions for these five doctypes alone. Rule 1 in section 1.2 is about ERP data and has no exceptions.
 - Holding **Foreman User** grants no access to ERP data. What Foreman can read or propose for a user is exactly what that user's ERPNext roles allow, further narrowed by the allowlists.
+- The usage dashboard (workspace "Foreman usage") counts every user's questions, tool calls, proposals, tokens and estimated cost, so only a System Manager sees it, even as totals. The workspace and each chart list System Manager as their only role; each number card's record type is Foreman Chat Message, which only a System Manager may read, so Desk offers the cards to nobody else; and every method behind them (`foreman/usage.py`) refuses anyone else with a permission error, whatever they send.
 - The same holds through the MCP endpoint (section 8): a client reads as the user whose API key it holds, and that user needs Foreman User.
 
 ## 8. MCP endpoint
