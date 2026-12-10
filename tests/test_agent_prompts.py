@@ -56,6 +56,7 @@ def test_states_the_guardrails() -> None:
 		"lacks permission",
 		"New Zealand English",
 		"never send email",
+		"write the draft in your answer after the figures",
 		"Do not calculate: never add, multiply or subtract figures yourself",
 		"Use the totals the tools return",
 		"Use a table only when there are several rows",
