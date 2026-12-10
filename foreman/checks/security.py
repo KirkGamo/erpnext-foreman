@@ -1248,10 +1248,20 @@ def mcp_body_limit() -> str:
 
 def frappe_mcp_off() -> str:
 	"""Frappe's own MCP server would offer generic create, update, delete and method tools that bypass
-	Foreman's allowlists, sign-off and log. The demo seed turns it off."""
+	Foreman's allowlists, sign-off and log. Foreman switches it off at install, and the demo seed does too."""
 	enabled = frappe.db.get_single_value("System Settings", "enable_mcp")
 	expect(not enabled, "System Settings enable_mcp is on: /api/v2/mcp is open to every system user")
 	return "enable_mcp is 0"
+
+
+def frappe_mcp_off_at_install() -> str:
+	"""Foreman switches Frappe's MCP server off when it is installed, and only then: an administrator
+	who turns it back on has chosen to, so nothing on migrate switches it off again."""
+	switch = "foreman.install.switch_off_frappe_mcp"
+	expect(switch in frappe.get_hooks("after_install", app_name="foreman"), "not run on install")
+	for hook in ("after_migrate", "before_migrate"):
+		expect(switch not in frappe.get_hooks(hook, app_name="foreman"), f"also run on {hook}")
+	return "after_install only"
 
 
 def mcp_checks() -> list[tuple[str, Callable[[], str]]]:
@@ -1273,6 +1283,7 @@ def mcp_checks() -> list[tuple[str, Callable[[], str]]]:
 		("mcp: hourly limit", mcp_hourly_limit),
 		("mcp: body size limit and capped log input", mcp_body_limit),
 		("mcp: Frappe's built-in MCP server is off", frappe_mcp_off),
+		("mcp: Frappe's built-in MCP server switched off at install only", frappe_mcp_off_at_install),
 	]
 
 

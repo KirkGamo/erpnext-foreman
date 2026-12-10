@@ -228,7 +228,8 @@ def test_permission_hooks_cover_the_owned_doctypes() -> None:
 	owned = {"Foreman Chat Session", "Foreman Chat Turn", "Foreman Action", "Foreman Tool Log"}
 	assert set(hooks.has_permission) == owned
 	assert set(hooks.permission_query_conditions) == owned
-	assert hooks.after_migrate == hooks.after_install == "foreman.settings.ensure_defaults"
+	assert hooks.after_migrate == "foreman.settings.ensure_defaults"
+	assert hooks.after_install[0] == hooks.after_migrate
 
 
 @pytest.mark.parametrize(

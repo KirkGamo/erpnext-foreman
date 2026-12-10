@@ -59,7 +59,9 @@ fixtures = [
 ]
 
 # Settings defaults and the default allowlists, without overwriting an administrator's edits.
-after_install = "foreman.settings.ensure_defaults"
+# Frappe's own MCP server is switched off once, at install only: turning it back on afterwards is
+# the administrator's choice, so nothing switches it off again on migrate.
+after_install = ["foreman.settings.ensure_defaults", "foreman.install.switch_off_frappe_mcp"]
 after_migrate = "foreman.settings.ensure_defaults"
 
 # A Foreman User reads only their own sessions, turns, actions and tool log entries
