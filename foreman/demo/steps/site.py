@@ -67,6 +67,17 @@ def allow_foreman_writes(ctx: SeedContext, tally: Tally) -> None:
 		tally.update(SETTINGS, changed)
 
 
+def allow_mcp_clients(ctx: SeedContext, tally: Tally) -> None:
+	"""Let MCP clients call Foreman's read tools on the demo site. Migrate leaves this off. No API key
+	is created here: keys are secrets, so an administrator generates one per user in Desk."""
+	doc = frappe.get_single(SETTINGS)
+	if not doc.mcp_enabled:
+		doc.mcp_enabled = 1
+		doc.flags.ignore_permissions = True
+		doc.save()
+		tally.update(SETTINGS)
+
+
 def set_branding(ctx: SeedContext, tally: Tally) -> None:
 	update_single(tally, "Navbar Settings", {"app_logo": LOGO})
 	update_single(

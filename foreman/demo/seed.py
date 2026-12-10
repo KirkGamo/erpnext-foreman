@@ -67,6 +67,7 @@ STEPS: list[Step] = [
 	Step("Arrange the sidebar", site.arrange_sidebar),
 	Step("Let Foreman draft documents", site.allow_foreman_writes),
 	Step("Let stock users trace heats", heats.let_stock_users_trace_heats),
+	Step("Let MCP clients connect", site.allow_mcp_clients),
 	Step("Check the demo story", story.check_story),
 ]
 
