@@ -133,7 +133,7 @@ The agent core is plain Python that the unit tests drive without Frappe. Tools r
 
 M6 delivered: PDFs download with the letter head (#27); the demo path is hardened: loose item names such as "M20 bolts" resolve to one item, material requests go to the work order's warehouses in whole stock lengths, the home workspace is filtered by role, the demo can be replayed without a model, and a rehearsal script runs the demo prompts (#33); and switching replay on or off applies to the very next message (#39).
 
-M7 delivered: the architecture, D365 mapping, fit-gap and demo script documents and the decision records (#36), the screenshots above (#44), and two fixes found while rehearsing: reminders are written one per customer from the invoice records, and the home workspace carries the company's own mark (#45). The current release is [v0.1.1](https://github.com/KirkGamo/erpnext-foreman/releases/tag/v0.1.1).
+M7 delivered: the architecture, D365 mapping, fit-gap and demo script documents and the decision records (#36), the screenshots above (#44), and two fixes found while rehearsing: reminders are written one per customer from the invoice records, and the home workspace carries the company's own mark (#45). M7 shipped as [v0.1.1](https://github.com/KirkGamo/erpnext-foreman/releases/tag/v0.1.1).
 
 Added after M7, all merged to `main`:
 
@@ -145,6 +145,8 @@ Added after M7, all merged to `main`:
 - The Foreman usage workspace for System Managers with an estimated cost, an answer for `/favicon.ico`, and the opt-in browser smoke test (#59).
 
 The security check on the seeded site now prints 138 of 138. Foreman has eighteen tools: twelve read and six write.
+
+The current release is [v0.2.0](https://github.com/KirkGamo/erpnext-foreman/releases/tag/v0.2.0).
 
 Limits worth knowing before a demo:
 
