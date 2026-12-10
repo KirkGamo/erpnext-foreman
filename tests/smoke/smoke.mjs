@@ -31,6 +31,17 @@ const SHORTAGE = "Can we build 20 PF-18 portal frames this week? What are we sho
 const REQUEST = "Raise a material request for those shortages against the Harbour project.";
 const RECEIVABLES = "Who owes us money more than 30 days overdue? Draft reminders.";
 
+// What the seeded demo data and the replay script make the answers say. Change these together with
+// foreman/demo/data/ or the replay script, never on their own.
+const SEEDED = {
+	stock_warehouse: "Raw Steel Yard", // prompt 1: where the 310UB40 is
+	stock_metres: "56.4", // prompt 1: how much of it
+	short_item: "410UB54", // prompt 4: the item the PF-18 frames are short of
+	short_project: "PF-18", // prompt 4: the conversation's title on the full page
+	receivables_total: "$185,795", // prompt 8: the overdue total the supervisor must not see
+	refusal_word: "access", // prompt 8: the supervisor's refusal says so
+};
+
 function bench(...args) {
 	return execFileSync(
 		"docker",
@@ -44,6 +55,34 @@ function replay_is_on() {
 	if (/Replay is on\b/.test(status)) return true;
 	if (/Replay is off\b/.test(status)) return false;
 	throw new Error("foreman-replay status said neither on nor off");
+}
+
+// Whether this run turned replay on and so must turn it off again: null until known.
+let turned_on = null;
+
+function put_replay_back() {
+	if (turned_on !== true) return true;
+	try {
+		bench("foreman-replay", "off");
+		turned_on = false;
+		console.log("PASS replay turned back off");
+		return true;
+	} catch (error) {
+		console.log(`FAIL replay turned back off: ${error.message.split("\n")[0]}`);
+		return false;
+	}
+}
+
+// Ctrl+C or a kill puts replay back too, then exits as the signal would (128 + its number).
+for (const [signal, code] of [
+	["SIGINT", 130],
+	["SIGTERM", 143],
+]) {
+	process.once(signal, () => {
+		console.log(`Stopped by ${signal}`);
+		put_replay_back();
+		process.exit(code);
+	});
 }
 
 function password() {
@@ -144,7 +183,6 @@ async function count(context, doctype) {
 async function main() {
 	const started = Date.now();
 	let failed = false;
-	let restore = null;
 	const users = [];
 	const step = async (name, run) => {
 		if (failed) return;
@@ -167,10 +205,14 @@ async function main() {
 	let kiri;
 	try {
 		await step("replay turned on", () => {
-			restore = replay_is_on();
-			if (!restore) bench("foreman-replay", "on");
+			const was_on = replay_is_on();
+			if (!was_on) {
+				// Set first, so an interrupt during the switch still turns it off again.
+				turned_on = true;
+				bench("foreman-replay", "on");
+			}
 			expect(replay_is_on(), "replay did not turn on");
-			return restore ? "it was already on" : "it was off";
+			return was_on ? "it was already on" : "it was off";
 		});
 		await step("browser started", async () => {
 			secret = password();
@@ -185,7 +227,7 @@ async function main() {
 		await step("Ctrl+J opens the panel", () => open_panel(sione.page));
 		await step("demo prompt 1 gives the 310UB40 figures", async () => {
 			const answer = await ask(sione.page, STOCK);
-			contains(answer, "Raw Steel Yard", "56.4");
+			contains(answer, SEEDED.stock_warehouse, SEEDED.stock_metres);
 		});
 		await step("a record chip opens its record", async () => {
 			const chip = sione.page.locator("#fm-drawer .fm-turn .fm-doc").first();
@@ -203,8 +245,11 @@ async function main() {
 				.getByRole("button", { name: "New conversation" })
 				.click();
 			const answer = await ask(sione.page, RECEIVABLES);
-			contains(answer, "access");
-			expect(!answer.includes("$185,795"), "the answer shows the receivables total");
+			contains(answer, SEEDED.refusal_word);
+			expect(
+				!answer.includes(SEEDED.receivables_total),
+				"the answer shows the receivables total"
+			);
 		});
 		await step("project manager signed in", async () => {
 			kiri = await sign_in(browser, PROJECTS, secret);
@@ -215,7 +260,7 @@ async function main() {
 		let requests_before;
 		await step("demo prompts 4 and 5 prepare a material request", async () => {
 			requests_before = await count(kiri.context, "Material Request");
-			contains(await ask(kiri.page, SHORTAGE), "410UB54");
+			contains(await ask(kiri.page, SHORTAGE), SEEDED.short_item);
 			await ask(kiri.page, REQUEST);
 			await kiri.page.locator("#fm-drawer .fm-docket").last().waitFor();
 		});
@@ -232,10 +277,17 @@ async function main() {
 		});
 		await step("the full page lists the conversation", async () => {
 			await kiri.page.goto("/desk/foreman");
-			const row = kiri.page.locator(".fm-page .fm-session", { hasText: "PF-18" }).first();
+			const row = kiri.page
+				.locator(".fm-page .fm-session", {
+					hasText: SEEDED.short_project,
+				})
+				.first();
 			await row.waitFor();
 			await row.click();
-			await kiri.page.locator(".fm-page .fm-turn", { hasText: "410UB54" }).first().waitFor();
+			await kiri.page
+				.locator(".fm-page .fm-turn", { hasText: SEEDED.short_item })
+				.first()
+				.waitFor();
 		});
 		await step("no console errors", () => {
 			expect(!problems.length, `${problems.length}: ${problems.slice(0, 3).join(" | ")}`);
@@ -243,15 +295,7 @@ async function main() {
 	} finally {
 		for (const user of users) await user.context.close().catch(() => {});
 		if (browser) await browser.close().catch(() => {});
-		if (restore === false) {
-			try {
-				bench("foreman-replay", "off");
-				console.log("PASS replay turned back off");
-			} catch (error) {
-				failed = true;
-				console.log(`FAIL replay turned back off: ${error.message.split("\n")[0]}`);
-			}
-		}
+		if (!put_replay_back()) failed = true;
 	}
 	const seconds = ((Date.now() - started) / 1000).toFixed(0);
 	console.log(
