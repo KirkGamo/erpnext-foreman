@@ -256,14 +256,19 @@ class LineChange(_Input):
 		default=None, ge=0, le=10_000_000, description="A new price per unit, only if the user gave one."
 	)
 	remove: bool = Field(default=False, description="True to take the line off the draft.")
+	add: bool = Field(
+		default=False,
+		description="True only when the user asked to add this item as a new line. Never set it because "
+		"the item is not on the draft.",
+	)
 
 
 class ProposeDraftChangesInput(_Input):
 	document: str | None = Field(
 		default=None,
 		max_length=140,
-		description="The draft's ID, e.g. PUR-ORD-2026-00041. Leave empty for the draft prepared last "
-		"in this conversation.",
+		description="The draft's ID, e.g. PUR-ORD-2026-00041. Leave empty for the latest draft in this "
+		"conversation that has the items named.",
 	)
 	lines: list[LineChange] = Field(default_factory=list, max_length=20, description="Lines to change.")
 	required_by: str | None = Field(
@@ -482,9 +487,9 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 		name="propose_draft_changes",
 		description=(
 			"Prepare a change to a draft purchase order, quotation or material request that you prepared, "
-			"for the user to sign off: quantities, rates, lines added or removed, the required-by date or "
-			"validity. Use it when the user corrects such a draft, e.g. 'make that 2,500'; never prepare a "
-			"second draft instead. The document stays a draft."
+			"for the user to sign off: quantities, rates, lines removed or (when asked) added, the "
+			"required-by date or validity. Use it when the user corrects such a draft, e.g. 'make that "
+			"2,500'; never prepare a second draft instead. The document stays a draft."
 		),
 		input_model=ProposeDraftChangesInput,
 		activity=N_("Preparing a change to a draft"),

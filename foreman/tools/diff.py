@@ -39,6 +39,9 @@ class Request:
 	quantity: float | None = None
 	rate: float | None = None
 	remove: bool = False
+	# A new line, only when the person asked to add one: a line that is not on the draft is never
+	# added just because nothing matched.
+	add: bool = False
 
 
 # What a refusal of an unsupported change tells the model to pass on, by the words that name it.
@@ -116,7 +119,7 @@ def check_request(request: Request, found: Sequence[Line], *, priced: bool, noun
 			"user what to change on that line.",
 			summary=_("Nothing to change on {0}").format(request.item),
 		)
-	if request.remove and (request.quantity is not None or request.rate is not None):
+	if request.remove and (request.quantity is not None or request.rate is not None or request.add):
 		raise ToolError(
 			f"The change for {request.item!r} both removes the line and changes it. Ask the user which.",
 			summary=_("Remove or change {0}?").format(request.item),
@@ -137,6 +140,18 @@ def check_request(request: Request, found: Sequence[Line], *, priced: bool, noun
 		raise ToolError(
 			f"No line of the draft is for {request.item!r}, so there is nothing to remove. Tell the user "
 			"what the draft holds.",
+			summary=_("{0} is not on the draft").format(request.item),
+		)
+	if found and request.add:
+		raise ToolError(
+			f"{found[0].item_code} is already on the draft. To change how many, give the new quantity for "
+			"that line without add.",
+			summary=_("{0} is already on the draft").format(found[0].item_code),
+		)
+	if not found and not request.add:
+		raise ToolError(
+			f"No line of the draft is for {request.item!r}. If the user asked to add it, call again with add "
+			"set on that line; otherwise ask which draft or line they mean.",
 			summary=_("{0} is not on the draft").format(request.item),
 		)
 	if not found and request.quantity is None:

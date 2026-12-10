@@ -68,6 +68,7 @@ class Change:
 	priced: bool
 	assumptions: list[str] = field(default_factory=list)
 	warnings: list[str] = field(default_factory=list)
+	notes: list[str] = field(default_factory=list)
 	# Per added line, in order: where its rate came from.
 	rate_sources: list[writes.RateSource | None] = field(default_factory=list)
 	# Rates the user gave, by item code, to check ERPNext kept them.
@@ -120,8 +121,9 @@ def not_writable(what: str) -> ToolError:
 	)
 
 
-def conversation_draft(session: str) -> tuple[str, str] | None:
-	"""The draft Foreman last wrote in this conversation, created or changed."""
+def conversation_drafts(session: str) -> list[tuple[str, str]]:
+	"""The drafts Foreman wrote in this conversation, created or changed, newest first. A draft that
+	has since been discarded or deleted is skipped."""
 	rows = frappe.get_all(
 		ACTION,
 		filters={
@@ -129,28 +131,71 @@ def conversation_draft(session: str) -> tuple[str, str] | None:
 			"status": actions.EXECUTED,
 			"result_doctype": ["in", sorted(actions.UPDATABLE)],
 		},
-		fields=["result_doctype", "result_name"],
+		fields=["result_doctype", "result_name", "result_creation"],
 		order_by="decided_at desc, creation desc",
-		limit=1,
+		limit=50,
 	)
-	return (rows[0]["result_doctype"], rows[0]["result_name"]) if rows else None
+	found: list[tuple[str, str]] = []
+	for row in rows:
+		key = (row["result_doctype"], row["result_name"])
+		if key in found:
+			continue
+		# The same document, not a later one that took a discarded draft's name.
+		created = frappe.db.get_value(*key, "creation")
+		if created and from_db(created) == from_db(row["result_creation"]):
+			found.append(key)
+	return found
 
 
-def locate(text: str | None, ctx: ToolContext, assumptions: list[str]) -> tuple[str, str]:
-	"""The record type and name of the draft to change."""
+def holds(doctype: str, name: str, items: list[str]) -> bool:
+	"""Whether the draft has a line for each item named, as far as the user may read it."""
+	if not items:
+		return True
+	if not frappe.has_permission(doctype, "read", doc=name):
+		return False
+	lines = lines_of(frappe.get_doc(doctype, name))
+	try:
+		return all(diff.match_lines(item, lines) for item in items)
+	except ToolError:
+		# Several lines fit: this draft has the item, and the change itself asks which line.
+		return True
+
+
+def locate(text: str | None, ctx: ToolContext, lines: list[Any], assumptions: list[str]) -> tuple[str, str]:
+	"""The record type and name of the draft to change. With none named, the latest draft of this
+	conversation that has every item the change names; never one that would need a line added."""
 	if not text or not text.strip():
-		found = conversation_draft(ctx.session_id)
-		if found is None:
+		drafts = conversation_drafts(ctx.session_id)
+		if not drafts:
 			raise ToolError(
-				"No draft has been prepared and signed off in this conversation. Ask the user which draft "
-				"to change, by its ID.",
-				summary=_("Which draft?"),
+				"There is no draft from this conversation to change: none was signed off, or it has since "
+				"been discarded or deleted. Ask the user which draft to change, by its ID.",
+				summary=_("No draft to change"),
 			)
-		assumptions.append(f"The draft signed off last in this conversation, {found[1]}.")
-		return found
+		named = [line.item for line in lines if not line.add]
+		for doctype, name in drafts:
+			if holds(doctype, name, named):
+				assumptions.append(
+					f"The draft signed off last in this conversation, {name}."
+					if (doctype, name) == drafts[0]
+					else f"The latest draft in this conversation with {', '.join(named)}, {name}."
+				)
+				return doctype, name
+		raise ToolError(
+			f"No draft from this conversation has {', '.join(named)}: "
+			f"{', '.join(name for _doctype, name in drafts)}. Ask the user which draft they mean, or "
+			"whether to add it to one.",
+			summary=_("Which draft?"),
+		)
 	name = text.strip()
+	# Existence is only looked at where the user may read, so a missing name and an unreadable one get
+	# the same answer.
 	for doctype in sorted(actions.UPDATABLE):
-		if frappe.db.exists(doctype, name):
+		if (
+			frappe.has_permission(doctype, "read")
+			and frappe.db.exists(doctype, name)
+			and frappe.has_permission(doctype, "read", doc=name)
+		):
 			return doctype, name
 	raise ToolError(
 		f"There is no purchase order, quotation or material request called {name!r}. Foreman can change "
@@ -207,17 +252,16 @@ def added_row(doc: Any, item: dict[str, Any], quantity: float, rate: float | Non
 		row["rate"] = rate
 		return row
 	row["schedule_date"] = str(doc.schedule_date)
-	warehouse = shared([r.get("warehouse") for r in rows]) or item.get("default_warehouse")
-	warehouse = warehouse or item.get("reorder_warehouse")
+	warehouse, why = added_warehouse(item, rows)
 	if item["is_stock_item"] and not warehouse:
 		raise ToolError(
-			f"{writes.item_label(item)} has no default warehouse and the draft's lines go to several. Ask "
-			"the user which warehouse it is for; they can add the line in ERPNext.",
+			f"{writes.item_label(item)} has no default warehouse and the draft's lines do not share one. "
+			"Ask the user which warehouse it is for; they can add the line in ERPNext.",
 			summary=_("Could not add {0}: which warehouse?").format(item["name"]),
 		)
 	if warehouse:
 		row["warehouse"] = warehouse
-		change.assumptions.append(f"{item['name']} goes to {warehouse}, as the draft's other lines do.")
+		change.assumptions.append(f"{item['name']} goes to {warehouse}, {why}.")
 	if change.doctype == "Purchase Order":
 		row["rate"] = rate
 	else:
@@ -226,6 +270,38 @@ def added_row(doc: Any, item: dict[str, Any], quantity: float, rate: float | Non
 		if source := doc.get("set_from_warehouse"):
 			row["from_warehouse"] = source
 	return row
+
+
+def added_warehouse(item: dict[str, Any], rows: list[Any]) -> tuple[str | None, str]:
+	"""Where a new line goes and why: the warehouse the draft's lines share, else the item's default,
+	else the warehouse its reorder level is kept for."""
+	if together := shared([r.get("warehouse") for r in rows]):
+		return together, "as the draft's other lines do"
+	if item.get("default_warehouse"):
+		return item["default_warehouse"], "the item's default warehouse"
+	if item.get("reorder_warehouse"):
+		return item["reorder_warehouse"], "where its reorder level is kept"
+	return None, ""
+
+
+def quantity_checks(code: str, quantity: float, doc: Any, change: Change) -> None:
+	"""The warnings `propose_purchase_order` gives for a quantity, for a changed purchase order line:
+	far more than usual from this supplier, and still below the reorder level (or a note that it
+	clears it)."""
+	item = writes.item_details([code], doc.company).get(code)
+	if not item:
+		return
+	unit = item["stock_uom"]
+	history = writes.recent_orders(code, doc.supplier)
+	if history and actions.quantity_unusual(quantity, [order.stock_qty for order in history]):
+		largest = max(order.stock_qty for order in history)
+		change.warnings.append(
+			f"{domain.show_qty(quantity, unit)} of {code} is more than three times the largest of the last "
+			f"{len(history)} orders ({domain.show_qty(largest, unit)})."
+		)
+	warning, note = writes.reorder_check(item, quantity, "This order")
+	change.warnings += [warning] if warning else []
+	change.notes += [note] if note else []
 
 
 def purchase_rate(item: dict[str, Any], doc: Any, given: float | None, today: Any) -> writes.RateSource:
@@ -298,7 +374,7 @@ def build_change(tool_input: ProposeDraftChangesInput, ctx: ToolContext) -> Chan
 	if not types:
 		raise not_writable("drafts")
 	assumptions: list[str] = []
-	doctype, name = locate(tool_input.document, ctx, assumptions)
+	doctype, name = locate(tool_input.document, ctx, tool_input.lines, assumptions)
 	noun = NOUNS[doctype]
 	if doctype not in types:
 		raise not_writable(f"{noun}s")
@@ -362,7 +438,7 @@ def resolve_lines(
 	removed: set[str] = set()
 	added = 0
 	for line in tool_input.lines:
-		request = diff.Request(line.item, line.quantity, line.rate, line.remove)
+		request = diff.Request(line.item, line.quantity, line.rate, line.remove, line.add)
 		found = diff.match_lines(line.item, change.before)
 		diff.check_request(request, found, priced=change.priced, noun=noun)
 		if found:
@@ -381,6 +457,8 @@ def resolve_lines(
 			if request.quantity is not None and not diff.same(request.quantity, current.qty):
 				op["qty"] = request.quantity
 				change.quantities.append((current.item_code, request.quantity))
+				if change.doctype == "Purchase Order":
+					quantity_checks(current.item_code, request.quantity, doc, change)
 			if request.rate is not None and not diff.same(request.rate, current.rate):
 				op["rate"] = request.rate
 				change.given_rates[current.item_code] = request.rate
@@ -596,9 +674,9 @@ def preview(change: Change, run: DryRun, saved_hash: str, today: Any) -> dict[st
 		asked = change.given_rates.get(row.item_code)
 		if asked is not None and not diff.same(asked, row.rate):
 			warnings.append(
-				f"ERPNext keeps the rate for {row.item_code} at "
+				f"ERPNext kept the rate for {row.item_code} at "
 				f"{domain.show_rate(row.rate, row.uom, run.currency)}, not the "
-				f"{domain.show_rate(asked, row.uom, run.currency)} asked for, under its pricing rules."
+				f"{domain.show_rate(asked, row.uom, run.currency)} asked for."
 			)
 	totals = diff.total_rows(run.before_totals, run.after_totals) if change.priced else []
 	return {
@@ -618,7 +696,7 @@ def preview(change: Change, run: DryRun, saved_hash: str, today: Any) -> dict[st
 		"totals": totals,
 		"currency": run.currency if change.priced else None,
 		"notice": None,
-		"notes": [_("The {0} stays a draft. Nothing is submitted.").format(noun)],
+		"notes": [_("The {0} stays a draft. Nothing is submitted.").format(noun), *change.notes],
 		"primary_label": _("Update draft {0}").format(noun),
 		"done_label": _("Draft {0} updated").format(noun),
 		"warnings": list(dict.fromkeys(warnings)),
