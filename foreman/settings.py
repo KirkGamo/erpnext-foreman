@@ -55,16 +55,25 @@ class Config:
 	caps: Caps = field(default_factory=Caps)
 	# Never shown in a repr, so a logged config cannot leak it.
 	api_key: str = field(default="", repr=False)
+	# The provider Foreman Settings names, whose key and endpoint these are. It differs from
+	# `provider` only while replay is on.
+	settings_provider: str = ""
 
 	@property
 	def configured(self) -> bool:
-		"""Whether a turn could reach a model: scripted needs nothing, the others need their key or
-		endpoint."""
-		if self.provider == SCRIPTED:
+		"""Whether a new conversation could reach its model."""
+		return self.can_run(self.provider, self.model)
+
+	def can_run(self, provider: str, model: str) -> bool:
+		"""Whether a conversation pinned to this provider and model can run: scripted needs nothing,
+		the others need the settings to name that provider, with its key or endpoint."""
+		if provider == SCRIPTED:
 			return True
-		if self.provider == OPENAI_COMPATIBLE:
-			return bool(self.base_url and self.model)
-		return bool(self.api_key and self.model)
+		if provider != (self.settings_provider or self.provider):
+			return False
+		if provider == OPENAI_COMPATIBLE:
+			return bool(self.base_url and model)
+		return bool(self.api_key and model)
 
 
 def _int(value: object, default: int) -> int:
@@ -78,8 +87,15 @@ def _float(value: object, default: float) -> float:
 
 
 def replay_on() -> bool:
-	"""Whether site config turns replay mode on (`bench foreman-replay on`)."""
-	return bool(frappe.conf.get(REPLAY_KEY))
+	"""Whether site config turns replay mode on (`bench foreman-replay on`).
+
+	Read from site_config.json each time, not from `frappe.conf`: a web process keeps its copy of the
+	site config for up to a minute, so web and worker processes could disagree after a switch. The
+	file read is small, and the answer is the same in every process the moment the file changes.
+	"""
+	from frappe.config import get_site_config
+
+	return bool(get_site_config().get(REPLAY_KEY))
 
 
 def load_config() -> Config:
@@ -88,10 +104,12 @@ def load_config() -> Config:
 	api_key = doc.get_password("api_key", raise_exception=False) or ""
 	if not api_key and provider in KEY_ENVIRONMENT:
 		api_key = os.environ.get(KEY_ENVIRONMENT[provider], "")
+	settings_provider = provider
 	model = resolve_model(provider, doc.model)
 	if replay_on():
-		# Replay overrides the provider without changing Foreman Settings: see foreman-replay.
-		provider, model, api_key = SCRIPTED, REPLAY_MODEL, ""
+		# Replay overrides the provider for new turns without changing Foreman Settings: see
+		# foreman-replay. The key stays, for a conversation accepted just before the switch.
+		provider, model = SCRIPTED, REPLAY_MODEL
 	defaults = Limits()
 	return Config(
 		enabled=bool(doc.enabled),
@@ -122,6 +140,7 @@ def load_config() -> Config:
 			max_per_session=_int(doc.get("max_actions_per_session"), Caps.max_per_session),
 		),
 		api_key=api_key,
+		settings_provider=settings_provider,
 	)
 
 

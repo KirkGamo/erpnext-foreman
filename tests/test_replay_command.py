@@ -2,6 +2,7 @@
 site config, so turning it on or off never touches Foreman Settings, and a reset cannot split it."""
 
 import importlib
+import logging
 import sys
 import types
 from collections.abc import Iterator
@@ -13,6 +14,8 @@ import pytest
 from foreman.agent.replay import switch
 
 SITE = "demo.test"
+# Modules that import the stand-in `frappe`, imported afresh for each test.
+STUBBED = ("foreman.commands", "foreman.settings", "foreman.clients")
 
 
 class Site:
@@ -37,13 +40,17 @@ class Site:
 def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
 	state = Site()
 	fake = types.ModuleType("frappe")
-	fake.conf = SimpleNamespace(get=lambda key, default=None: state.conf.get(key, default))
+	# The cached copy a web process holds: it never sees a switch. Replay must not read it.
+	fake.conf = SimpleNamespace(get=lambda key, default=None: default)
 	fake.init = lambda site: None
 	fake.connect = lambda: None
 	fake.destroy = lambda: None
 	fake.db = SimpleNamespace(get_single_value=lambda doctype, field: state.provider)
 	fake.utils = SimpleNamespace(cint=lambda value: int(value or 0), flt=lambda value: float(value or 0))
 	fake._dict = dict
+	fake.logger = lambda *args, **kwargs: logging.getLogger("foreman-test")
+	fake.session = SimpleNamespace(user="priya@example.com")
+	fake.get_roles = lambda user=None: ["Purchase User"]
 
 	def get_single(doctype: str) -> SimpleNamespace:
 		return SimpleNamespace(
@@ -78,14 +85,18 @@ def site(monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
 	monkeypatch.setitem(sys.modules, "click", click)
 	installer = types.ModuleType("frappe.installer")
 	installer.update_site_config = state.update_site_config
-	fake.commands, fake.installer = commands, installer
+	# site_config.json as it is on disk now.
+	config_module = types.ModuleType("frappe.config")
+	config_module.get_site_config = lambda: dict(state.conf)
+	fake.commands, fake.installer, fake.config = commands, installer, config_module
+	monkeypatch.setitem(sys.modules, "frappe.config", config_module)
 	monkeypatch.setitem(sys.modules, "frappe", fake)
 	monkeypatch.setitem(sys.modules, "frappe.commands", commands)
 	monkeypatch.setitem(sys.modules, "frappe.installer", installer)
-	for name in ("foreman.commands", "foreman.settings"):
+	for name in STUBBED:
 		monkeypatch.delitem(sys.modules, name, raising=False)
 	yield state
-	for name in ("foreman.commands", "foreman.settings"):
+	for name in STUBBED:
 		sys.modules.pop(name, None)
 
 
@@ -144,6 +155,36 @@ def test_replay_overrides_the_settings_without_changing_them(site: Site) -> None
 	)
 	site.conf["foreman_replay"] = 1
 	config = settings.load_config()
-	assert (config.provider, config.model, config.api_key) == ("scripted", "replay", "")
+	assert (config.provider, config.model, config.settings_provider) == ("scripted", "replay", "gemini")
 	assert config.configured
 	assert not site.saved
+
+
+def test_a_turn_accepted_on_either_side_of_the_switch_can_still_run(site: Site) -> None:
+	settings = importlib.import_module("foreman.settings")
+	site.conf["foreman_replay"] = 1
+	on = settings.load_config()
+	# A Gemini conversation accepted just before replay went on still has its key.
+	assert on.can_run("gemini", "gemini-3.5-flash-lite")
+	assert on.can_run("scripted", "replay")
+	del site.conf["foreman_replay"]
+	off = settings.load_config()
+	assert off.can_run("scripted", "replay")
+	assert not off.can_run("anthropic", "claude-opus-5-5")
+	site.provider = "anthropic"
+	assert not settings.load_config().can_run("gemini", "gemini-3.5-flash-lite")
+
+
+def test_the_worker_builds_what_was_accepted_whatever_it_reads_now(site: Site) -> None:
+	settings = importlib.import_module("foreman.settings")
+	clients = importlib.import_module("foreman.clients")
+	site.conf["foreman_replay"] = 1
+	on = settings.load_config()
+	# Accepted for Gemini a moment before the switch: still Gemini, never "not set up".
+	assert not isinstance(
+		clients.build_client("gemini", "gemini-3.5-flash-lite", on), clients.UnavailableClient
+	)
+	del site.conf["foreman_replay"]
+	off = settings.load_config()
+	# Accepted for replay a moment before it went off: still the replay script.
+	assert not isinstance(clients.build_client("scripted", "replay", off), clients.UnavailableClient)

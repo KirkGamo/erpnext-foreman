@@ -23,7 +23,7 @@ from foreman.agent.llm import (
 )
 from foreman.agent.replay import ReplayClient, ReplayScript
 from foreman.defaults import ANTHROPIC, GEMINI, OPENAI_COMPATIBLE, REPLAY_MODEL, SCRIPTED
-from foreman.settings import Config, replay_on
+from foreman.settings import Config
 
 # Replies for the scripted provider when the site config names no script: one tool round for a
 # stock question, and a plain answer for anything else.
@@ -99,7 +99,13 @@ REPLAY_SCRIPT = Path(__file__).resolve().parent / "demo" / "data" / "replay.json
 def replay_client() -> LLMClient:
 	"""A fresh replay client. Each question it answers is logged to logs/foreman.log, which the
 	operator can follow; nothing in the panel says the answer was replayed."""
+	from frappe.config import get_site_config
+
+	from foreman.starter_prompts import role_prompts
+
 	script = ReplayScript.from_data(json.loads(REPLAY_SCRIPT.read_text(encoding="utf-8")))
+	# For rehearsing Stop: a slower pace, set in site config and never in the committed script.
+	pause_ms = int(get_site_config().get("foreman_replay_pause_ms") or script.pause_ms)
 	logger = frappe.logger("foreman", allow_site=True)
 	# Frappe's loggers keep only errors outside developer mode; this line is for the operator.
 	logger.setLevel(logging.INFO)
@@ -107,16 +113,17 @@ def replay_client() -> LLMClient:
 	def log(asked: str, key: str | None) -> None:
 		logger.info(f"replay: {key or 'fallback'} for {frappe.session.user}: {asked[:120]!r}")
 
-	client = ReplayClient(script, on_play=log)
-	return PacedClient(client, script.pause_ms / 1000) if script.pause_ms > 0 else client
+	client = ReplayClient(script, on_play=log, suggestions=tuple(role_prompts(frappe.get_roles())))
+	return PacedClient(client, pause_ms / 1000) if pause_ms > 0 else client
 
 
 def scripted_client(model: str = "") -> LLMClient:
-	"""A fresh scripted client. A conversation that pinned the replay model gets the replay client,
-	while replay is still on. Otherwise the script comes from the site config key `foreman_script`:
-	an object, or the path of a JSON file relative to the site folder. Without it the default runs."""
+	"""A fresh scripted client. A turn accepted for the replay model gets the replay client: whether
+	replay was on was decided when the message was accepted. Otherwise the script comes from the site
+	config key `foreman_script`: an object, or the path of a JSON file relative to the site folder.
+	Without it the default runs."""
 	if model == REPLAY_MODEL:
-		return replay_client() if replay_on() else UnavailableClient("replay is off")
+		return replay_client()
 	script = frappe.conf.get("foreman_script") or DEFAULT_SCRIPT
 	if isinstance(script, str):
 		with open(frappe.get_site_path(script), encoding="utf-8") as handle:
@@ -129,11 +136,13 @@ def scripted_client(model: str = "") -> LLMClient:
 def build_client(provider: str, model: str, config: Config) -> LLMClient:
 	"""The client for a session's pinned provider and model, built once per worker process.
 
-	The scripted client keeps state per turn, so it is built fresh each time.
+	The provider and model were decided when the message was accepted; this only builds them, so a
+	worker never second-guesses that decision with its own reading of the settings. The scripted
+	client keeps state per turn, so it is built fresh each time.
 	"""
 	if provider == SCRIPTED:
 		return scripted_client(model)
-	if not config.configured or provider != config.provider:
+	if not config.can_run(provider, model):
 		return UnavailableClient(f"provider {provider} is not configured")
 	key_hash = hashlib.sha256(config.api_key.encode("utf-8")).hexdigest()
 	cache_key = (provider, model, config.effort, config.base_url, config.anthropic_fallbacks, key_hash)

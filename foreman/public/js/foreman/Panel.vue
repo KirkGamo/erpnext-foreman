@@ -149,6 +149,8 @@ export default {
 		// starter prompt in the empty state does, once the remembered conversation has loaded.
 		ask(text) {
 			this.open();
+			// As with the composer: nothing is sent while Foreman is not set up; the panel says why.
+			if (!this.configured) return Promise.resolve("not_configured");
 			return store.ask(text).then((outcome) => {
 				nextTick(() => {
 					if (outcome === "sent" && this.$refs.list) this.$refs.list.to_bottom();

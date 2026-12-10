@@ -287,3 +287,16 @@ test("a prompt from outside the panel starts a new conversation when the old one
 	);
 	assert.equal(t.last("send_message").args.session, undefined);
 });
+
+test("a tab opened before another tab's first message joins that conversation", async () => {
+	const t = setup();
+	assert.equal(t.client.has_other_tab_conversation(), false);
+	// The other tab sends first and remembers its conversation in the shared storage.
+	t.stored.set("session", S);
+	assert.equal(t.client.has_other_tab_conversation(), true);
+	const asked = t.client.ask("Which projects are over budget?");
+	t.last("get_session").resolve(session_payload(4, "completed"));
+	assert.equal(await asked, "sent");
+	assert.equal(t.last("send_message").args.session, S);
+	assert.equal(t.client.has_other_tab_conversation(), false);
+});

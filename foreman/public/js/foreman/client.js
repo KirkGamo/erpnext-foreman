@@ -131,6 +131,12 @@ export function make_client(deps) {
 		});
 	}
 
+	// Another tab of this user's has a conversation this one has not loaded: a message typed here
+	// joins it (through ask) rather than starting a second one.
+	function has_other_tab_conversation() {
+		return !state.session && Boolean(storage.get("session"));
+	}
+
 	function retry(turn) {
 		if (turns.is_busy(state)) return null;
 		const args = turns.start_retry(state, turn, { client_ref: new_ref(), now: now() });
@@ -219,6 +225,7 @@ export function make_client(deps) {
 		on_event,
 		send,
 		ask,
+		has_other_tab_conversation,
 		retry,
 		resend,
 		stop,

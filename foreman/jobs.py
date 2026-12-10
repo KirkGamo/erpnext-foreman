@@ -31,9 +31,17 @@ def _page(data: object) -> PageContext | None:
 	)
 
 
-def run_turn_job(*, session: str, turn: str, previous_turn: str | None = None) -> None:
-	"""Run one accepted turn. A job the queue delivers late, for a turn that is no longer the session's
-	running turn, exits without calling the model (docs/contracts.md section 5.1)."""
+def run_turn_job(
+	*,
+	session: str,
+	turn: str,
+	previous_turn: str | None = None,
+	provider: str | None = None,
+	model: str | None = None,
+) -> None:
+	"""Run one accepted turn with the provider and model `send_message` accepted it for. A job the
+	queue delivers late, for a turn that is no longer the session's running turn, exits without calling
+	the model (docs/contracts.md section 5.1)."""
 	row = frappe.db.get_value(
 		TURN, turn, ["status", "user", "user_text", "page", "client_ref", "started_at"], as_dict=True
 	)
@@ -54,7 +62,7 @@ def run_turn_job(*, session: str, turn: str, previous_turn: str | None = None) -
 	emit = Emitter(live)
 	try:
 		context = user_context(row.user)
-		llm = build_client(session_row.provider, session_row.model, config)
+		llm = build_client(provider or session_row.provider, model or session_row.model, config)
 		registry = get_registry()
 	except Exception:
 		# Nothing has been sent yet: end the turn here so the panel is not left waiting.

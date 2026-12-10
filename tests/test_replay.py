@@ -15,6 +15,7 @@ from foreman.agent.replay import (
 	similarity,
 	words,
 )
+from foreman.starter_prompts import role_prompts
 from foreman.tools.inputs import TOOL_DEFS
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "foreman" / "demo" / "data" / "replay.json"
@@ -319,3 +320,30 @@ def test_the_material_request_without_a_shortage_check_asks_for_one() -> None:
 def test_table_cells_keep_pipes_and_line_breaks_inside_the_cell() -> None:
 	result = ToolResultBlock("c", {"display": {"columns": ["A|B"], "rows": [["x | y\nz"]]}})
 	assert fill("{{table}}", result) == "| A\\|B |\n|---|\n| x \\| y z |"
+
+
+@pytest.mark.parametrize(
+	("roles", "suggested"),
+	[
+		(
+			["Purchase User"],
+			"I can't answer that one just now. Try asking \"Order 2,000 M20 bolts from our usual supplier at "
+			'the last price."',
+		),
+		(
+			["System Manager"],
+			'I can\'t answer that one just now. Try asking "Which projects are over budget or running late?", '
+			'"Who owes us money more than 30 days overdue?" or "Quote Coastal Developments for 12 PF-18 '
+			'frames plus delivery, valid 30 days."',
+		),
+	],
+)
+def test_the_fallback_suggests_only_the_askers_own_prompts_the_script_answers(
+	roles: list[str], suggested: str
+) -> None:
+	client = ReplayClient(SCRIPT, suggestions=tuple(role_prompts(roles)))
+	assert play(client, [ask("What's the weather like?")]).text == suggested
+
+
+def test_the_fallback_without_answerable_prompts_suggests_nothing() -> None:
+	assert SCRIPT.fallback_for(["What is arriving this week?"]) == "I can't answer that one just now."

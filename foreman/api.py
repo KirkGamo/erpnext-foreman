@@ -300,6 +300,9 @@ def send_message(
 		session=session,
 		turn=turn,
 		previous_turn=previous_turn,
+		# Decided here, once: the session matched these when the message was accepted.
+		provider=config.provider,
+		model=config.model,
 	)
 	return {"ok": True, "session": session, "turn": turn}
 

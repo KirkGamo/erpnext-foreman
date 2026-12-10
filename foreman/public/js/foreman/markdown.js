@@ -201,7 +201,9 @@ function ref_matcher(refs) {
 	if (!names.length) return null;
 	names.sort((a, b) => b.length - a.length);
 	const pattern = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-	return { regex: new RegExp(`(?<![\\w-])(?:${pattern})(?![\\w-])`, "g"), routes };
+	// A name inside a longer word or code is not the record: "310UB40" in "310UB40.4 universal beam"
+	// is part of a section size, so a "." followed by a digit continues the word.
+	return { regex: new RegExp(`(?<![\\w-])(?:${pattern})(?![\\w-]|\\.\\d)`, "g"), routes };
 }
 
 function ref_link(match, name) {
