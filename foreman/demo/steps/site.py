@@ -500,10 +500,21 @@ ASSISTANT_RECORDS = [
 ]
 
 
+# Foreman's full page (foreman/foreman/page/foreman), every past conversation of the user's. The
+# sidebar band's "Foreman" row (Ctrl+J) still opens the drawer.
+CONVERSATIONS = ("Conversations", "Page", "foreman")
+
+
 def sidebar_rows(base: list[dict], *, with_records: bool) -> list[dict]:
 	"""The whole arrangement for the Foreman module's sidebar, as the desk's editor saves one."""
 	keys = {(item.get("link_type"), item.get("link_to")): item["key"] for item in base}
 	rows = [{"key": keys[("Workspace", WORKSPACE)], "label": "Home", "hidden": 0, "child": 0}]
+	label, kind, target = CONVERSATIONS
+	# The module's own sidebar lists the page once the app ships it; a row is added otherwise.
+	if (kind, target) in keys:
+		rows.append({"key": keys[(kind, target)], "label": label, "hidden": 0, "child": 0})
+	else:
+		rows.append({"added": 1, "type": "Link", "label": label, "link_type": kind, "link_to": target})
 	rows += [
 		{"added": 1, "type": "Link", "label": label, "link_type": kind, "link_to": target}
 		for label, kind, target in DAILY_LINKS
