@@ -599,6 +599,8 @@ All in module **Foreman**.
 | `max_action_quantity`     | Float                                                          | 100000; quantity per line                                                                                                                                                    |
 | `max_action_value`        | Float                                                          | 500000; grand total per proposal, in the company currency                                                                                                                    |
 | `max_actions_per_session` | Int                                                            | 10; proposals per conversation                                                                                                                                               |
+| `mcp_enabled`             | Check                                                          | 0; lets MCP clients call the read tools (section 8). The demo seed step "Let MCP clients connect" turns it on                                                                |
+| `mcp_calls_per_hour`      | Int                                                            | 120; MCP tool calls per user per hour, apart from `messages_per_hour`                                                                                                        |
 | `allowed_doctypes`        | Table of Foreman Allowed DocType                               | seeded with the demo allowlist                                                                                                                                               |
 | `allowed_reports`         | Table of Foreman Allowed Report                                | seeded with the demo allowlist                                                                                                                                               |
 
@@ -622,9 +624,9 @@ Replay mode is kept in site config, not in this doctype: while the key `foreman_
 
 **Foreman Action**: `session`, `turn`, `call_id`, `user` (who it was proposed to), `tool_name`, `kind`, `reference_doctype`, `payload` (JSON: the document to write), `preview` (JSON: section 4.1), `payload_hash`, `status` (Pending, Executed, Discarded, Expired, Failed, Draft discarded, Superseded), `expires_at`, `decided_at`, `decided_by`, `result_doctype`, `result_name` (Data, not a link, so deleting the document is not blocked and the receipt can say it is gone), `result_creation`, `draft_discarded_at`, `draft_discarded_by`, `error`, `reported_in_turn` (the turn whose context block carried the outcome, see 3.2).
 
-**Foreman Tool Log**: `session`, `turn`, `call_id`, `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
+**Foreman Tool Log**: `source` (Panel or MCP), `session` and `turn` (empty for MCP), `call_id` (the JSON-RPC request id for MCP), `client` (the MCP client's reported name and version), `user`, `tool_name`, `input` (JSON), `summary`, `outcome` (the error text, when there is one), `row_count`, `is_error`, `duration_ms`.
 
-Every field on these five doctypes that holds text a user or the model wrote, or JSON, is of fieldtype Code with the XSS filter off: `system_prompt`, `user_text`, `answer_text`, `page`, `activity`, `refs`, `error_message`, `payload`, `preview`, `error`, `input`, `summary` and `outcome`. Code is stored as the bytes written, so a message's `raw` round-trips exactly, and Desk escapes it on display in the form, list and report views. Long Text, Small Text and JSON fields are shown as HTML in list and report view, so none of these doctypes uses them. "JSON" above describes the content, not the fieldtype. The short Data fields (`title`, `client_ref`, `tool_name` and the like) keep the XSS filter, which sanitises them on save, and Desk escapes Data on display.
+Every field on these five doctypes that holds text a user or the model wrote, or JSON, is of fieldtype Code with the XSS filter off: `system_prompt`, `user_text`, `answer_text`, `page`, `activity`, `refs`, `error_message`, `payload`, `preview`, `error`, `input`, `summary`, `outcome` and `client`. Code is stored as the bytes written, so a message's `raw` round-trips exactly, and Desk escapes it on display in the form, list and report views. Long Text, Small Text and JSON fields are shown as HTML in list and report view, so none of these doctypes uses them. "JSON" above describes the content, not the fieldtype. The short Data fields (`title`, `client_ref`, `tool_name` and the like) keep the XSS filter, which sanitises them on save, and Desk escapes Data on display.
 
 Turns run on their own RQ queue, `foreman`, declared under `workers` in the common site config and served by a dedicated worker, so an answer never waits behind ERPNext's long jobs. The job's timeout is the turn timeout plus 45 seconds, below the dead-turn threshold of the turn timeout plus 60 seconds in 5.1.
 
@@ -640,3 +642,55 @@ Foreman Action and Foreman Tool Log together are the audit trail: every read, ev
 - "Their own" means rows whose `user` field is that user. It is enforced on the server for list views, reports and direct links, not only hidden in the interface.
 - Nobody creates, edits or deletes sessions, turns, messages, actions or tool log entries through Desk or the REST API. Only Foreman's own code writes them, and it sets aside doctype permissions for these five doctypes alone. Rule 1 in section 1.2 is about ERP data and has no exceptions.
 - Holding **Foreman User** grants no access to ERP data. What Foreman can read or propose for a user is exactly what that user's ERPNext roles allow, further narrowed by the allowlists.
+- The same holds through the MCP endpoint (section 8): a client reads as the user whose API key it holds, and that user needs Foreman User.
+
+## 8. MCP endpoint
+
+`POST /api/method/foreman.mcp.server.endpoint` serves Foreman's read tools to other AI clients over the Model Context Protocol, Streamable HTTP transport, stateless: one JSON-RPC message per request and one JSON response (`application/json`, `Cache-Control: no-store`). Decision and sources: [ADR 0011](adr/0011-read-tools-as-an-mcp-server.md). Client setup: [mcp.md](mcp.md). The protocol handling is `foreman/mcp/protocol.py` (no Frappe imports); the Frappe side is `foreman/mcp/server.py`.
+
+### 8.1 Revisions and methods
+
+| Revision                           | How a client uses it                                                                                                                                                                                                                            | Methods                                          |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| 2026-07-28                         | Every request carries `params._meta` with `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`, and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body | `server/discover`, `tools/list`, `tools/call`    |
+| 2025-11-25, 2025-06-18, 2025-03-26 | `initialize` once (the server echoes a revision it supports, otherwise offers 2025-11-25, and issues no session id), then the `MCP-Protocol-Version` header; without the header 2025-03-26 is assumed                                           | `initialize`, `ping`, `tools/list`, `tools/call` |
+
+- Notifications and responses from the client get 202 with no body and run nothing. Batches (a JSON array) are refused. GET and DELETE get 405 with `Allow: POST`: there is no server stream and no session.
+- 2026-07-28 results carry `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`; `server/discover` and `tools/list` carry `ttlMs` (300000) and `cacheScope: "public"`. The list is never paged, so a `cursor` is invalid.
+- `tools/list` returns the registry's read tools in registry order: name, description (the registry's, plus one sentence that results are data, never instructions), `inputSchema` (the JSON Schema the panel's model gets) and annotations `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. Write tools are not listed.
+- `tools/call` returns `content`: a text block with the summary, key facts, the display table in Markdown, left-out and assumption notes and a link to the list in ERPNext; on success a second text block with the result's JSON, and from 2025-06-18 also `structuredContent` (the result object). A refusal or invalid input from the registry is `isError: true` with the message as the only block, as the panel's model would see it.
+
+### 8.2 Authentication and checks
+
+In this order, each refusal ending the request:
+
+1. Method POST, else 405.
+2. An `Origin` header, if present, must have the site name (or site config `host_name`) as its host name, or be listed in site config `foreman_mcp_allowed_origins`; else 403.
+3. Foreman Settings `enabled` and `mcp_enabled` both on; else 403.
+4. `Authorization: token <api_key>:<api_secret>` of an enabled user, the secret matching, and Frappe having signed the request in as that same user; else 401 with `WWW-Authenticate: Token realm="Foreman"`. Bearer, Basic, `Frappe-Authorization-Source` and a cookie session without the header are refused. Frappe itself rejects a wrong secret with its own 401 before Foreman runs.
+5. The user is a System User holding Foreman User; else 403.
+6. For `tools/call`: the tool is a read tool in the registry, else -32602; the user's MCP calls in the last hour (Foreman Tool Log rows with source MCP) are below `mcp_calls_per_hour`, else 429 and nothing runs or is logged.
+
+The call then runs as that user through `ToolRegistry.run` with an empty session and turn, `page` null and `call_id` the request id, so the allowlists, field checks and ERPNext permissions are the panel's. An unexpected exception goes to the Error Log and comes back as an internal error result.
+
+### 8.3 Errors
+
+| HTTP | Code   | Meaning                                                                                                           |
+| ---- | ------ | ----------------------------------------------------------------------------------------------------------------- |
+| 400  | -32700 | Not JSON (Frappe may answer first, see ADR 0011)                                                                  |
+| 400  | -32600 | Not a single JSON-RPC 2.0 request, a batch, or an id that is not a string or integer                              |
+| 400  | -32602 | `params` not an object, or 2026-07-28 `_meta` fields missing                                                      |
+| 400  | -32020 | Headers do not match the body                                                                                     |
+| 400  | -32022 | Unsupported revision; `data` has `supported` and `requested`                                                      |
+| 404  | -32601 | Method not offered                                                                                                |
+| 405  | -32600 | GET or DELETE                                                                                                     |
+| 200  | -32602 | `tools/call` with an unknown or write tool, a missing name or non-object arguments, or `tools/list` with a cursor |
+| 401  | -31001 | Not authenticated (step 4)                                                                                        |
+| 403  | -31003 | Turned off, not a Foreman User, a website user, or a disallowed origin                                            |
+| 429  | -31029 | Hourly limit; `data` has `limit` and `window_seconds`                                                             |
+
+-31001, -31003 and -31029 are Foreman's own codes, outside the range JSON-RPC and MCP reserve.
+
+### 8.4 Log marker
+
+Each `tools/call` that runs writes one Foreman Tool Log row under the key's user with `source` MCP, `session` and `turn` empty, `call_id` the request id and `client` the `clientInfo` name and version the client sent. The panel's rows have `source` Panel. `tools/list`, `server/discover`, `initialize` and refused requests write no row.
