@@ -4,6 +4,19 @@ FROM frappe/erpnext:v16.63.0
 ARG BENCH=/home/frappe/frappe-bench
 WORKDIR ${BENCH}
 
+# PDFs. The site's PDF engine is Chrome: Frappe drives a headless Chrome shell it expects at
+# ${BENCH}/chromium and downloads one at render time when it is missing, which times out. Fetch
+# it here instead, at the version Frappe pins, with `bench setup-chrome`. The base image already
+# has every library the shell needs except the accessibility bridge. Its own layer, before any
+# app code, so code changes never download it again.
+USER root
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends libatk-bridge2.0-0t64 \
+	&& rm -rf /var/lib/apt/lists/*
+USER frappe
+RUN bench setup-chrome \
+	&& chromium/chrome-linux/headless_shell --version
+
 # Dependencies first, in their own layer: editing app code then rebuilds without the network.
 # The build backend is installed here too so the editable install below needs no download.
 COPY --chown=frappe:0 pyproject.toml package*.json yarn.lock* apps/foreman/

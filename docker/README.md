@@ -123,6 +123,14 @@ To run the migration again by hand:
 docker compose -f docker/compose.yaml exec backend bench --site foreman.localhost migrate
 ```
 
+## PDFs
+
+Print and "Download PDF" work out of the box. The site's PDF engine is Chrome (Print Settings, and ERPNext's own quotation and purchase order formats pin themselves to it). Frappe drives a headless Chrome shell it expects at `/home/frappe/frappe-bench/chromium` and, if none is there, tries to download one while the user waits, which fails without a fast connection. The image therefore fetches it at build time with `bench setup-chrome`, at the version Frappe pins (Chrome for Testing 133.0.6943.35 on Frappe 16.65), and installs the one library the shell needs that the base image lacks (`libatk-bridge2.0-0t64`). That adds about 255 MB to the image and is a cached layer, so code changes do not download it again.
+
+Chrome reads the letter head image, styles and fonts from disk, so it needs no network. The older wkhtmltopdf engine, which report PDFs still use, fetches them from the site address, `http://foreman.localhost:8080`; the `frontend` service carries that name as a network alias, so it resolves inside the stack.
+
+A quotation or purchase order renders in about 1.5 seconds (the first after a start about 3.5 seconds, while Chrome starts). To check, open any submitted purchase order and use **Print**, then **Download PDF**, or call `/api/method/frappe.utils.print_format.download_pdf?doctype=Purchase%20Order&name=<name>` while signed in.
+
 ## Running bench commands
 
 ```powershell
