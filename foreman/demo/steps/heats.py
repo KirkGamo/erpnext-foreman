@@ -153,18 +153,24 @@ def let_stock_users_trace_heats(ctx: SeedContext, tally: Tally) -> None:
 
 	As ERPNext ships, only Item Manager may read a Batch; Stock User, which the shop floor supervisor
 	and the purchasing officer hold, may only pick one in a link field. Read on Batch shows the heat,
-	mill and certificate, and nothing about money. Foreman's allowlists are seeded once at install, so a
-	site installed before heat tracing gets the two record types here.
+	mill and certificate, and nothing about money. The rule grants read only: a new Custom DocPerm
+	carries export by default, which is turned off, and a row from an earlier seed is put right.
+	Foreman's allowlists are seeded once at install, so a site installed before heat tracing gets the
+	two record types here.
 	"""
 	for role in data.HEAT_READERS:
 		rule = {"parent": "Batch", "role": role, "permlevel": 0, "if_owner": 0}
-		if frappe.db.exists("Custom DocPerm", {**rule, "read": 1}):
+		row = frappe.db.get_value("Custom DocPerm", rule, ["read", "export"], as_dict=True)
+		if row and row.read and not row.export:
 			continue
-		if frappe.db.exists("Custom DocPerm", rule):
-			update_permission_property("Batch", role, 0, "read", 1)
-		else:
+		if not row:
 			add_permission("Batch", role, 0, "read")
-		tally.create("Custom DocPerm")
+			tally.create("Custom DocPerm")
+		else:
+			tally.update("Custom DocPerm")
+		if row and not row.read:
+			update_permission_property("Batch", role, 0, "read", 1)
+		update_permission_property("Batch", role, 0, "export", 0)
 	doc = frappe.get_single(SETTINGS)
 	present = {row.document_type for row in doc.allowed_doctypes}
 	missing = [doctype for doctype in TRACE_DOCTYPES if doctype not in present]
