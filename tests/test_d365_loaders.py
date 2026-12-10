@@ -11,7 +11,16 @@ import pytest
 from foreman.demo.d365.csvfile import ExportError, read_export
 from foreman.demo.d365.entities import CUSTOMERS, ENTITIES, PRODUCTS, VENDORS, Address, read_entity
 from foreman.demo.d365.mapping import SAMPLE_MAPPING, SAMPLES, MappingError, load_mapping, read_mapping
-from foreman.demo.d365.report import CREATE, REJECT, UNCHANGED, UPDATE, Outcome, Report, format_report
+from foreman.demo.d365.report import (
+	CREATE,
+	REJECT,
+	UNCHANGED,
+	UPDATE,
+	Outcome,
+	Report,
+	differences,
+	format_report,
+)
 from tests.test_package import PACKAGE_ROOT, REPO_ROOT, imported_top_level_names
 
 MAPPING = read_mapping(SAMPLE_MAPPING)
@@ -97,11 +106,30 @@ def test_byte_order_mark_and_windows_line_endings_are_handled() -> None:
 	assert read_export(export([CUSTOMER], bom=False, newline="\n")) == parsed
 
 
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-32"])
+def test_unicode_exports_with_a_byte_order_mark_are_decoded(encoding: str) -> None:
+	# Data management offers UTF-16 and UTF-32 code pages as well as UTF-8.
+	text = export([with_values(CUSTOMER, OrganizationName="Tōtara Frames Ltd")], bom=False).decode("utf-8")
+	data = text.encode(encoding)
+	if encoding == "utf-16-be":
+		data = b"\xfe\xff" + data
+	assert data[:2] in (b"\xff\xfe", b"\xfe\xff")
+	[result] = read_entity(CUSTOMERS, data, MAPPING).results
+	assert result.record.name == "Tōtara Frames Ltd"
+
+
 def test_headers_match_without_regard_to_case_and_spaces() -> None:
 	row = {f" {key.upper()} ": value for key, value in CUSTOMER.items()}
+	row["Customer Account"] = row.pop(" CUSTOMERACCOUNT ")
 	result = one(CUSTOMERS, row)
 	assert result.record is not None
+	assert result.record.key == "C000900"
 	assert result.record.name == "Test Frames Ltd"
+
+
+def test_two_spellings_of_one_field_in_the_header_are_refused() -> None:
+	with pytest.raises(ExportError, match="ProductGroupId and ItemGroup, two spellings of the same field"):
+		read_entity(PRODUCTS, export([{**PRODUCT, "ItemGroup": "PLATE"}]), MAPPING)
 
 
 def test_values_are_trimmed_and_empty_strings_are_blank() -> None:
@@ -128,7 +156,8 @@ def test_a_row_with_the_wrong_number_of_values_is_rejected() -> None:
 	[
 		(b"", "The file is empty."),
 		(b"\n\n", "The file is empty."),
-		("CustomerAccount\nCé".encode("cp1252"), "The file is not UTF-8"),
+		("CustomerAccount\nCé".encode("cp1252"), "The file is not valid UTF-8 (byte 17 cannot be read)"),
+		(b"\xff\xfeC\x00\x00\xd8", "The file is not valid UTF-16"),
 		(b'\n"CustomerAccount"\n', "The header must be the first line"),
 		(b'"CustomerAccount","customeraccount"\n', "The header has the column customeraccount twice"),
 		(b'"CustomerAccount",""\n', "Column 2 of the header has no name."),
@@ -177,9 +206,15 @@ DEFAULTS = '[defaults]\ncompany = "C"\nterritory = "T"\ncountry = "N"\nweight_uo
 		(DEFAULTS + "[units]\nm = 'Metre'\nM = 'Metre'\n", "[units] lists 'M' twice"),
 		(DEFAULTS + "[item_model_groups]\nAVG = 'Weighted average'\n", "it must be one of"),
 		(DEFAULTS + "[tracking_dimension_groups]\nHEAT = 'heat'\n", "it must be one of 'none'"),
+		('defaults = "C"\n', "defaults must be a table, written as [defaults] on its own line"),
+		(DEFAULTS + "[units]\n", None),
+		(DEFAULTS.replace("[defaults]\n", "units = 'Metre'\n[defaults]\n"), "units must be a table"),
 	],
 )
-def test_a_mapping_file_with_mistakes_is_refused(text: str, message: str) -> None:
+def test_a_mapping_file_with_mistakes_is_refused(text: str, message: str | None) -> None:
+	if message is None:
+		assert load_mapping(text, "test.toml").tables["units"] == {}
+		return
 	with pytest.raises(MappingError, match=re.escape(message)):
 		load_mapping(text, "test.toml")
 
@@ -544,10 +579,33 @@ def test_a_failed_commit_says_the_file_was_rolled_back() -> None:
 	assert re.search(r"^Would create +2$", text, re.MULTILINE)
 
 
+def test_a_dry_run_that_erpnext_refused_says_a_commit_would_roll_back() -> None:
+	refused = Report(**{**REPORT.__dict__, "failure": "ERPNext refused Row 2 (K2). A committed run would"})
+	text = format_report(refused)
+	assert text.splitlines()[2:4] == [
+		"Dry run: nothing was written. Add --commit to write.",
+		"  ERPNext refused Row 2 (K2). A committed run would",
+	]
+	assert not refused.written
+
+
+def test_differences_name_each_stored_value_that_changed() -> None:
+	before = {"Payment Terms": "Net 30", "Description": "Nuts &amp; bolts", "Tax ID": ""}
+	after = {"Payment Terms": "Net 7", "Description": "Nuts &amp; bolts", "Tax ID": "123"}
+	assert differences(before, after) == ("Payment Terms: Net 30 to Net 7", "Tax ID: (empty) to 123")
+
+
+def test_a_value_erpnext_stored_cleaned_is_unchanged_on_the_next_run() -> None:
+	# Both sides are read back from the site, so the cleaned form is compared with itself.
+	stored = {"Description": "M16 nut &amp; washer", "contact emails": "a@example.com"}
+	assert differences(stored, dict(stored)) == ()
+
+
 # The samples and the module boundary
 
 # Rejections the samples are built to show, found without a site. The site adds one more in each of
-# the customer file (FJD is not enabled) and the product file (FAS-M24-80 already exists).
+# the customer file (FJD is not enabled) and the product file (FAS-M24-80 already exists), and the
+# six heat-tracked products while Stock Settings has batch numbers off.
 SAMPLE_REJECTS = {"customers": [6, 14, 15, 17], "vendors": [4, 13, 14, 15, 16], "products": [16, 17, 18]}
 
 
@@ -559,6 +617,12 @@ def test_each_sample_loads_with_its_planned_rejections(key: str) -> None:
 	batch = read_entity(entity, data, MAPPING)
 	assert 12 <= len(batch.results) <= 20
 	assert [result.number for result in batch.results if result.rejected] == SAMPLE_REJECTS[key]
+
+
+def test_the_product_sample_has_an_ampersand_description_that_loads() -> None:
+	batch = read_entity(PRODUCTS, (SAMPLES / PRODUCTS.sample_name).read_bytes(), MAPPING)
+	[record] = [result.record for result in batch.results if result.key == "FAS-NUT-M16"]
+	assert "&" in record.description and "&" in record.name
 
 
 def test_samples_use_only_example_domains() -> None:

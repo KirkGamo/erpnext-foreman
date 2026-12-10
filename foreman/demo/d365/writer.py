@@ -1,7 +1,9 @@
-"""Check D365 records against the site, then write them when asked. Frappe ORM only.
+"""Check D365 records against the site, then write them. Frappe ORM only.
 
-A run is a dry run unless `commit` is set: every check runs, nothing is written. A committed run
-writes one file in one transaction; if ERPNext refuses any row, the whole file is rolled back.
+Every run writes each row inside its own savepoint, so ERPNext's own validation decides what is
+accepted. A row ERPNext refuses is rolled back to its savepoint and reported as rejected. A dry run
+then rolls the whole transaction back, so it predicts a committed run exactly. A committed run commits
+only when ERPNext accepted every row it wrote; otherwise the whole file is rolled back.
 
 Records are matched on the D365 account or item number, kept in a custom field this app ships
 (fixtures/custom_field.json), so a second run updates what the first created. The loader never
@@ -9,21 +11,26 @@ deletes, and never changes a record that does not carry a key from the file. An 
 file leaves the ERPNext value as it is.
 """
 
+import html
 from pathlib import Path
 from typing import Any
 
 import frappe
-from frappe.utils import cstr, flt, strip_html_tags
+from frappe.utils import cstr, strip_html_tags, validate_email_address, validate_phone_number
 
-from foreman.demo.d365.entities import Address, Batch, Contact, Entity, ItemRecord, PartyRecord, read_entity
+from foreman.demo.d365.entities import (
+	KEY_FIELDS,
+	Address,
+	Batch,
+	Contact,
+	Entity,
+	ItemRecord,
+	PartyRecord,
+	read_entity,
+)
 from foreman.demo.d365.mapping import Mapping
-from foreman.demo.d365.report import CREATE, REJECT, UNCHANGED, UPDATE, Outcome, Report
+from foreman.demo.d365.report import CREATE, REJECT, UNCHANGED, UPDATE, Outcome, Report, differences
 
-KEY_FIELDS = {
-	"Customer": "d365_customer_account",
-	"Supplier": "d365_vendor_account",
-	"Item": "d365_item_number",
-}
 NAME_FIELDS = {"Customer": "customer_name", "Supplier": "supplier_name", "Item": "item_code"}
 PRIMARY_ADDRESS = {"Customer": "customer_primary_address", "Supplier": "supplier_primary_address"}
 PRIMARY_CONTACT = {"Customer": "customer_primary_contact", "Supplier": "supplier_primary_contact"}
@@ -35,6 +42,48 @@ ADDRESS_FIELDS = {
 	"pincode": "postcode",
 	"country": "country",
 }
+PARTY_FIELDS = {
+	"Customer": (
+		"customer_name",
+		"customer_type",
+		"customer_group",
+		"default_currency",
+		"payment_terms",
+		"tax_category",
+		"tax_id",
+		"on_hold",
+		"territory",
+	),
+	"Supplier": (
+		"supplier_name",
+		"supplier_type",
+		"supplier_group",
+		"default_currency",
+		"payment_terms",
+		"tax_category",
+		"tax_id",
+		"on_hold",
+		"hold_type",
+		"country",
+	),
+}
+ITEM_FIELDS = (
+	"item_name",
+	"description",
+	"item_group",
+	"stock_uom",
+	"purchase_uom",
+	"sales_uom",
+	"is_stock_item",
+	"include_item_in_manufacturing",
+	"valuation_method",
+	"has_batch_no",
+	"has_serial_no",
+	"weight_per_unit",
+	"weight_uom",
+	"valuation_rate",
+	"disabled",
+)
 
 
 class LoadError(Exception):
@@ -81,9 +130,21 @@ def _party_problems(site: _Site, entity: Entity, record: PartyRecord, mapping: M
 	return problems
 
 
-def _item_problems(site: _Site, record: ItemRecord) -> list[str]:
+def _item_problems(site: _Site, record: ItemRecord, existing: str | None) -> list[str]:
 	problems: list[str] = []
 	site.missing(problems, "Item Group", record.group, "item group", "item_groups")
+	# ERPNext refuses to turn batch or serial tracking on while Stock Settings has it off. Its own
+	# message would reject the row anyway; this one says what to do about it.
+	if not frappe.db.get_single_value("Stock Settings", "enable_serial_and_batch_no_for_item"):
+		for field, wanted, what in (
+			("has_batch_no", record.has_batch_no, "batches"),
+			("has_serial_no", record.has_serial_no, "serial numbers"),
+		):
+			if wanted and not (existing and site.value("Item", existing, field)):
+				problems.append(
+					f"tracks {what}, but Activate Serial / Batch No for Item is off in Stock Settings; "
+					"turn it on, or map its tracking dimension group to none"
+				)
 	for uom in dict.fromkeys(
 		filter(None, (record.stock_uom, record.purchase_uom, record.sales_uom, record.weight_uom))
 	):
@@ -108,15 +169,18 @@ def _party_values(doctype: str, record: PartyRecord) -> dict[str, Any]:
 		"payment_terms": record.payment_terms,
 		"tax_category": record.tax_category,
 		"tax_id": record.tax_id,
-		"on_hold": int(record.on_hold),
 	}
 	if doctype == "Customer":
 		values["territory"] = record.territory
 	else:
-		values["hold_type"] = record.hold_type
 		values["country"] = record.address.country if record.address else ""
-	# An empty value in the file leaves ERPNext's value alone; flags always carry a value.
-	return {field: value for field, value in values.items() if value != ""}
+	# An empty value in the file leaves ERPNext's value alone.
+	values = {field: value for field, value in values.items() if value != ""}
+	values["on_hold"] = int(record.on_hold)
+	if doctype == "Supplier":
+		# A released hold must not leave its old type behind.
+		values["hold_type"] = record.hold_type if record.on_hold else ""
+	return values
 
 
 def _item_values(record: ItemRecord) -> dict[str, Any]:
@@ -140,82 +204,35 @@ def _item_values(record: ItemRecord) -> dict[str, Any]:
 	return {field: value for field, value in values.items() if value not in ("", None)}
 
 
-def _shown(value: Any) -> str:
-	return cstr(value) if cstr(value) != "" else "(empty)"
-
-
-def _same(current: Any, wanted: Any) -> bool:
-	if isinstance(wanted, int | float) and not isinstance(wanted, bool):
-		return flt(current) == flt(wanted)
-	return cstr(current) == cstr(wanted)
-
-
-def _field_changes(doc, values: dict[str, Any]) -> list[str]:
-	changes = []
-	for field, wanted in values.items():
-		if not _same(doc.get(field), wanted):
-			changes.append(f"{doc.meta.get_label(field)}: {_shown(doc.get(field))} to {_shown(wanted)}")
-	return changes
-
-
-def _address_changes(name: str | None, address: Address | None) -> list[str]:
-	if not address:
-		return []
-	if not name:
-		return [f"address: added ({address.line1}, {address.city})"]
-	doc = frappe.get_doc("Address", name)
-	return [
-		f"address {doc.meta.get_label(field).lower()}: {_shown(doc.get(field))} to {_shown(getattr(address, attr))}"
-		for field, attr in ADDRESS_FIELDS.items()
-		if getattr(address, attr) and cstr(doc.get(field)) != getattr(address, attr)
-	]
-
-
-def _contact_changes(name: str | None, contact: Contact | None) -> list[str]:
-	if not contact:
-		return []
-	if not name:
-		return ["contact: added"]
-	doc = frappe.get_doc("Contact", name)
-	changes = []
-	if contact.email and contact.email not in {row.email_id for row in doc.email_ids}:
-		changes.append(f"contact email: {_shown(doc.email_id)} to {contact.email}")
-	if contact.phone and contact.phone not in {row.phone for row in doc.phone_nos}:
-		changes.append(f"contact phone: {_shown(doc.phone)} to {contact.phone}")
-	return changes
-
-
-def _credit_limit_change(doc, company: str, limit: float | None) -> list[str]:
-	if limit is None:
-		return []
-	rows = [row for row in doc.credit_limits if row.company == company]
-	current = rows[0].credit_limit if rows else None
-	if rows and flt(current) == flt(limit):
-		return []
-	return [f"credit limit for {company}: {_shown(current)} to {limit:g}"]
-
-
-def _plan_changes(entity: Entity, name: str, record: PartyRecord | ItemRecord, mapping: Mapping) -> list[str]:
-	doc = frappe.get_doc(entity.doctype, name)
-	if isinstance(record, ItemRecord):
-		changes = _field_changes(doc, _item_values(record))
-		current = {row.item_tax_template for row in doc.taxes}
-		changes += [
-			f"item tax template: added {template}"
-			for template in record.tax_templates
-			if template not in current
-		]
-		return changes
-	changes = _field_changes(doc, _party_values(entity.doctype, record))
-	if entity.doctype == "Customer":
-		changes += _credit_limit_change(doc, mapping.default("company"), record.credit_limit)
-	changes += _address_changes(doc.get(PRIMARY_ADDRESS[entity.doctype]), record.address)
-	changes += _contact_changes(doc.get(PRIMARY_CONTACT[entity.doctype]), record.contact)
-	return changes
+def _snapshot(doctype: str, name: str, company: str) -> dict[str, str]:
+	"""What a person sees on the record, field by field, as stored. Comparing two snapshots taken
+	around a write shows exactly what ERPNext kept, after its own cleaning of the values. Entities such
+	as &amp; are shown as the character a person sees; both sides go through the same step."""
+	doc = frappe.get_doc(doctype, name)
+	fields = ITEM_FIELDS if doctype == "Item" else PARTY_FIELDS[doctype]
+	shown = {doc.meta.get_label(field): html.unescape(cstr(doc.get(field))) for field in fields}
+	if doctype == "Item":
+		shown["item tax templates"] = ", ".join(sorted(row.item_tax_template for row in doc.taxes))
+		return shown
+	if doctype == "Customer":
+		limits = [cstr(row.credit_limit) for row in doc.credit_limits if row.company == company]
+		shown[f"credit limit for {company}"] = ", ".join(limits)
+	address = doc.get(PRIMARY_ADDRESS[doctype])
+	if address:
+		stored = frappe.get_doc("Address", address)
+		shown["address"] = ", ".join(filter(None, (cstr(stored.get(field)) for field in ADDRESS_FIELDS)))
+	else:
+		shown["address"] = ""
+	contact = doc.get(PRIMARY_CONTACT[doctype])
+	stored = frappe.get_doc("Contact", contact) if contact else None
+	shown["contact emails"] = ", ".join(row.email_id for row in stored.email_ids) if stored else ""
+	shown["contact phones"] = ", ".join(row.phone for row in stored.phone_nos) if stored else ""
+	return shown
 
 
 def plan(batch: Batch, mapping: Mapping) -> list[Outcome]:
-	"""Decide, row by row, what a committed run would do. Reads the site; writes nothing."""
+	"""Decide, row by row, whether a row creates, updates or is rejected before anything is written.
+	Reads the site; writes nothing. Whether an update changes anything is settled by `write`."""
 	entity = batch.entity
 	key_field = KEY_FIELDS[entity.doctype]
 	name_field = NAME_FIELDS[entity.doctype]
@@ -229,12 +246,12 @@ def plan(batch: Batch, mapping: Mapping) -> list[Outcome]:
 				Outcome(result.number, result.key, REJECT, problems=result.problems, notes=result.notes)
 			)
 			continue
+		existing = frappe.db.get_value(entity.doctype, {key_field: record.key}, "name")
 		problems = (
-			_item_problems(site, record)
+			_item_problems(site, record, existing)
 			if isinstance(record, ItemRecord)
 			else _party_problems(site, entity, record, mapping)
 		)
-		existing = frappe.db.get_value(entity.doctype, {key_field: record.key}, "name")
 		label = entity.doctype.lower()
 		if not existing:
 			wanted = record.key if isinstance(record, ItemRecord) else record.name
@@ -262,18 +279,7 @@ def plan(batch: Batch, mapping: Mapping) -> list[Outcome]:
 		elif not existing:
 			outcomes.append(Outcome(result.number, record.key, CREATE, name=record.name, notes=result.notes))
 		else:
-			changes = _plan_changes(entity, existing, record, mapping)
-			action = UPDATE if changes else UNCHANGED
-			outcomes.append(
-				Outcome(
-					result.number,
-					record.key,
-					action,
-					name=existing,
-					changes=tuple(changes),
-					notes=result.notes,
-				)
-			)
+			outcomes.append(Outcome(result.number, record.key, UPDATE, name=existing, notes=result.notes))
 	return outcomes
 
 
@@ -282,7 +288,7 @@ def _links(doctype: str, name: str) -> list[dict[str, str]]:
 
 
 def _write_address(
-	doctype: str, party: str, title: str, current: str | None, address: Address | None
+	doctype: str, party: str, title: str, current: str | None, address: Address | None, notes: list[str]
 ) -> str | None:
 	if not address:
 		return current
@@ -291,6 +297,14 @@ def _write_address(
 	}
 	if current:
 		doc = frappe.get_doc("Address", current)
+		if all(cstr(doc.get(field)) == value for field, value in values.items()):
+			return current
+		others = [link for link in doc.links if (link.link_doctype, link.link_name) != (doctype, party)]
+		if others:
+			notes.append(
+				f"its address {current} is shared with {len(others)} other record(s), so it was left as it is"
+			)
+			return current
 		doc.update(values)
 		doc.save()
 		return doc.name
@@ -309,10 +323,23 @@ def _write_address(
 
 
 def _write_contact(
-	doctype: str, party: str, record: PartyRecord, current: str | None, contact: Contact | None
+	doctype: str,
+	party: str,
+	record: PartyRecord,
+	current: str | None,
+	contact: Contact | None,
+	notes: list[str],
 ) -> str | None:
 	if not contact:
 		return current
+	email = contact.email
+	if email and not validate_email_address(email):
+		notes.append(f"ERPNext does not accept the email '{email}'; contact loaded without it")
+		email = ""
+	phone = contact.phone
+	if phone and not validate_phone_number(phone):
+		notes.append(f"ERPNext does not accept the phone number '{phone}'; contact loaded without it")
+		phone = ""
 	if current:
 		doc = frappe.get_doc("Contact", current)
 	else:
@@ -323,19 +350,30 @@ def _write_contact(
 			doc.last_name = record.last_name
 		else:
 			doc.company_name = record.name
-	if contact.email and contact.email not in {row.email_id for row in doc.email_ids}:
+	changed = False
+	# A new email or phone is added and made primary; the ones already there are kept.
+	if email and email not in {row.email_id for row in doc.email_ids}:
 		for row in doc.email_ids:
 			row.is_primary = 0
-		doc.add_email(contact.email, is_primary=1)
-	if contact.phone and contact.phone not in {row.phone for row in doc.phone_nos}:
+		doc.add_email(email, is_primary=1)
+		changed = True
+	if phone and phone not in {row.phone for row in doc.phone_nos}:
 		for row in doc.phone_nos:
 			row.is_primary_phone = 0
-		doc.add_phone(contact.phone, is_primary_phone=1)
-	doc.save() if current else doc.insert()
+		doc.add_phone(phone, is_primary_phone=1)
+		changed = True
+	if not current:
+		if not (doc.email_ids or doc.phone_nos):
+			return None
+		doc.insert()
+	elif changed:
+		doc.save()
 	return doc.name
 
 
-def _write_party(entity: Entity, outcome: Outcome, record: PartyRecord, mapping: Mapping) -> str:
+def _write_party(
+	entity: Entity, outcome: Outcome, record: PartyRecord, mapping: Mapping, notes: list[str]
+) -> str:
 	doctype = entity.doctype
 	values = _party_values(doctype, record)
 	if outcome.action == CREATE:
@@ -352,9 +390,11 @@ def _write_party(entity: Entity, outcome: Outcome, record: PartyRecord, mapping:
 		else:
 			doc.append("credit_limits", {"company": company, "credit_limit": record.credit_limit})
 	address = _write_address(
-		doctype, doc.name, record.name, doc.get(PRIMARY_ADDRESS[doctype]), record.address
+		doctype, doc.name, record.name, doc.get(PRIMARY_ADDRESS[doctype]), record.address, notes
 	)
-	contact = _write_contact(doctype, doc.name, record, doc.get(PRIMARY_CONTACT[doctype]), record.contact)
+	contact = _write_contact(
+		doctype, doc.name, record, doc.get(PRIMARY_CONTACT[doctype]), record.contact, notes
+	)
 	doc.set(PRIMARY_ADDRESS[doctype], address)
 	doc.set(PRIMARY_CONTACT[doctype], contact)
 	doc.save()
@@ -385,39 +425,71 @@ def _write_item(outcome: Outcome, record: ItemRecord) -> str:
 	return doc.name
 
 
-def _error_text(error: Exception) -> str:
-	return strip_html_tags(cstr(error)).strip() or type(error).__name__
+def error_text(error: Exception) -> str:
+	"""ERPNext's message without its markup, as one line."""
+	text = html.unescape(strip_html_tags(cstr(error)))
+	return " ".join(text.split()) or type(error).__name__
 
 
-def write(batch: Batch, outcomes: list[Outcome], mapping: Mapping) -> tuple[list[Outcome], str]:
-	"""Write every create and update. Returns the outcomes with record names, and a failure message
-	(empty on success). The caller commits or rolls back."""
+def write(batch: Batch, outcomes: list[Outcome], mapping: Mapping) -> list[Outcome]:
+	"""Write every create and update, each in its own savepoint. A row ERPNext refuses is undone and
+	becomes a rejection; an update that changes nothing is undone and becomes unchanged. The caller
+	commits or rolls back the transaction."""
 	records = {result.number: result.record for result in batch.results}
+	company = mapping.default("company")
+	doctype = batch.entity.doctype
 	written = []
 	for outcome in outcomes:
 		if outcome.action not in (CREATE, UPDATE):
 			written.append(outcome)
 			continue
 		record = records[outcome.number]
+		savepoint = f"d365_row_{outcome.number}"
+		before = _snapshot(doctype, outcome.name, company) if outcome.action == UPDATE else {}
+		notes: list[str] = []
+		frappe.db.savepoint(savepoint)
 		try:
 			if isinstance(record, ItemRecord):
-				name = _write_item(outcome, record)
+				stored = _write_item(outcome, record)
+				# The item code is already in the row label; the report shows the item name beside it.
+				name = record.name
 			else:
-				name = _write_party(batch.entity, outcome, record, mapping)
+				stored = name = _write_party(batch.entity, outcome, record, mapping, notes)
 		except Exception as error:
-			return outcomes, f"{outcome.label} failed in ERPNext: {_error_text(error)}"
+			frappe.db.rollback(save_point=savepoint)
+			frappe.db.release_savepoint(savepoint)
+			# The refusal is in the report; ERPNext's copy would otherwise be printed again on exit.
+			frappe.local.message_log = []
+			written.append(
+				Outcome(
+					outcome.number,
+					outcome.key,
+					REJECT,
+					problems=(f"ERPNext refused it: {error_text(error)}",),
+					notes=outcome.notes,
+				)
+			)
+			continue
+		action, changes = outcome.action, ()
+		if action == UPDATE:
+			changes = differences(before, _snapshot(doctype, stored, company))
+			if not changes:
+				# Nothing ERPNext keeps would differ, so do not touch the record's modified time.
+				frappe.db.rollback(save_point=savepoint)
+				action = UNCHANGED
+		frappe.db.release_savepoint(savepoint)
 		written.append(
 			Outcome(
 				outcome.number,
 				outcome.key,
-				outcome.action,
+				action,
 				name,
-				outcome.changes,
+				changes,
 				outcome.problems,
-				outcome.notes,
+				(*outcome.notes, *notes),
 			)
 		)
-	return written, ""
+	return written
 
 
 def ensure_key_fields(doctype: str) -> None:
@@ -436,17 +508,31 @@ def run(
 	*,
 	commit: bool,
 ) -> Report:
-	"""Load one export file. Commits only when `commit` is set and every write succeeds."""
+	"""Load one export file. Commits only when `commit` is set and ERPNext accepted every row."""
 	ensure_key_fields(entity.doctype)
 	batch = read_entity(entity, path.read_bytes(), mapping)
-	outcomes = plan(batch, mapping)
+	planned = plan(batch, mapping)
+	try:
+		outcomes = write(batch, planned, mapping)
+	except BaseException:
+		frappe.db.rollback()
+		raise
+	refused = [
+		outcome.label
+		for outcome, before in zip(outcomes, planned, strict=True)
+		if outcome.action == REJECT and before.action != REJECT
+	]
 	failure = ""
-	if commit and any(outcome.action in (CREATE, UPDATE) for outcome in outcomes):
-		outcomes, failure = write(batch, outcomes, mapping)
-		if failure:
-			frappe.db.rollback()
-		else:
-			frappe.db.commit()
+	if refused and commit:
+		failure = f"ERPNext refused {', '.join(refused)}; see Rejected below."
+	elif refused:
+		# Rows the loader rejects are skipped by a commit; a row ERPNext refuses stops the whole file.
+		failure = (
+			f"ERPNext refused {', '.join(refused)}. A committed run would roll back the whole file until "
+			"that is fixed or the row is removed."
+		)
+	if commit and not refused:
+		frappe.db.commit()
 	else:
 		frappe.db.rollback()
 	return Report(

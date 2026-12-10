@@ -47,6 +47,22 @@ class Report:
 		return self.committed and not self.failure
 
 
+def differences(before: dict[str, str], after: dict[str, str]) -> tuple[str, ...]:
+	"""One line per field whose stored value differs, such as "Payment Terms: Net 30 to Net 7".
+
+	Both sides are values as ERPNext stored them, read back after the write, so a value ERPNext cleans
+	on save (an ampersand in a description becomes &amp;) compares equal on every later run."""
+
+	def shown(value: str) -> str:
+		return value if value != "" else "(empty)"
+
+	return tuple(
+		f"{label}: {shown(before.get(label, ''))} to {shown(value)}"
+		for label, value in after.items()
+		if before.get(label, "") != value
+	)
+
+
 def _sentence(label: str, text: str) -> str:
 	return f"  {label}: {text}"
 
