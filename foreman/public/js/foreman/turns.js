@@ -651,6 +651,8 @@ export function action_outcome_text(action) {
 	switch (action.status) {
 		case "executed":
 			if (action.doctype === "Comment") return __("Comment added.");
+			if (action.kind === "update")
+				return __("Draft {0} {1} updated. It is still a draft.", [noun, name]);
 			return is_draft(action)
 				? __("Draft {0} {1} created.", [noun, name])
 				: __("{0} {1} created.", [capitalise(noun), name]);
@@ -664,7 +666,12 @@ export function action_outcome_text(action) {
 		case "expired":
 			return __("This proposal expired. Ask again to get a fresh one.");
 		case "failed":
-			return action.message || __("Nothing was created.");
+			return (
+				action.message ||
+				(action.kind === "update"
+					? __("Nothing was changed.")
+					: __("Nothing was created."))
+			);
 		case "superseded":
 			return __("Replaced by a newer proposal.");
 	}

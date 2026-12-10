@@ -600,3 +600,164 @@ test("a draft that is gone or discarded keeps its name and has no link", () => {
 		"Draft purchase order PUR-ORD-2026-00041 discarded."
 	);
 });
+
+// A change to draft PUR-ORD-2026-00041 as the server previews it (contracts 4.1, kind update):
+// one line changed, one added, one removed, two left alone, totals before and after.
+function change_order(fields = {}) {
+	return proposal({
+		kind: "update",
+		title: "Change to purchase order",
+		primary_label: "Update draft purchase order",
+		done_label: "Draft purchase order updated",
+		target: { doctype: "Purchase Order", name: "PUR-ORD-2026-00041", status: "Draft" },
+		fields: [
+			{
+				label: "Draft",
+				type: "doc",
+				value: { doctype: "Purchase Order", name: "PUR-ORD-2026-00041", title: null },
+			},
+			{ label: "Required by", type: "date", value: "2026-12-14", previous: "2026-12-12" },
+			{ label: "Deliver to", type: "text", value: "Consumables Store - TRS" },
+		],
+		items: {
+			columns: [
+				{ key: "item", label: "Item", type: "text", sub_key: "code" },
+				{ key: "qty", label: "Qty", type: "number", unit_key: "unit" },
+				{ key: "rate", label: "Rate", type: "currency" },
+				{ key: "amount", label: "Amount", type: "currency" },
+			],
+			rows: [
+				{
+					item: "M20 x 60 bolt",
+					code: "FAS-M20-60",
+					unit: "ea",
+					qty: 2500,
+					rate: 3.12,
+					amount: 7800,
+					change: "changed",
+					previous: { qty: 2000, amount: 6240 },
+				},
+				{
+					item: "M16 nut",
+					code: "FAS-M16-NUT",
+					unit: "ea",
+					qty: 100,
+					rate: 0.4,
+					amount: 40,
+					change: "removed",
+				},
+				{
+					item: "M20 washer",
+					code: "FAS-M20-WSH",
+					unit: "ea",
+					qty: 2500,
+					rate: 0.2,
+					amount: 500,
+					change: "added",
+				},
+			],
+			unchanged: 2,
+		},
+		totals: [
+			{ label: "Subtotal", type: "currency", value: 7800, previous: 6240 },
+			{ label: "GST 15%", type: "currency", value: 1170, previous: 936 },
+			{ label: "Total", type: "currency", value: 8970, previous: 7176, emphasis: true },
+		],
+		...fields,
+	});
+}
+
+test("a change docket says in words which lines changed, were added or were removed", () => {
+	const view = docket_view(change_order(), FORMATS);
+	assert.deepEqual(
+		view.marks.map((mark) => mark && [mark.kind, mark.word]),
+		[
+			["changed", "Changed"],
+			["removed", "Removed"],
+			["added", "Added"],
+		]
+	);
+	// The changed figures carry what they were; the rate did not move, so it carries nothing.
+	assert.equal(view.rows[0][1].text, "2500 ea");
+	assert.equal(view.rows[0][1].was, "was 2000 ea");
+	assert.equal(view.rows[0][2].was, undefined);
+	assert.equal(view.rows[0][3].text, "$7800.00");
+	assert.equal(view.rows[0][3].was, "was $6240.00");
+	// Added and removed lines show their own figures, with no earlier ones.
+	assert.equal(view.rows[1][1].text, "100 ea");
+	assert.equal(view.rows[1][1].was, undefined);
+	assert.equal(view.rows[2][3].text, "$500.00");
+	assert.equal(view.unchanged, "2 other lines unchanged.");
+});
+
+test("a change docket shows totals before and after, and dates that moved", () => {
+	const view = docket_view(change_order(), FORMATS);
+	assert.equal(view.compare, true);
+	assert.deepEqual(
+		view.totals.map((t) => [t.label, t.before, t.text, t.emphasis]),
+		[
+			["Subtotal", "$6240.00", "$7800.00", false],
+			["GST 15%", "$936.00", "$1170.00", false],
+			["Total", "$7176.00", "$8970.00", true],
+		]
+	);
+	assert.equal(view.fields[1].view.text, "14 Dec 2026");
+	assert.equal(view.fields[1].was, "was 12 Dec 2026");
+	assert.equal(view.fields[0].was, undefined);
+	assert.equal(view.fields[2].was, undefined);
+	const cleared = change_order();
+	cleared.fields[1] = {
+		label: "Required by",
+		type: "date",
+		value: "2026-12-14",
+		previous: null,
+	};
+	assert.equal(docket_view(cleared, FORMATS).fields[1].was, "was none");
+});
+
+test("one unchanged line is counted in the singular, and none is not mentioned", () => {
+	const one = change_order();
+	one.items.unchanged = 1;
+	assert.equal(docket_view(one, FORMATS).unchanged, "1 other line unchanged.");
+	const none = change_order();
+	none.items.unchanged = 0;
+	assert.equal(docket_view(none, FORMATS).unchanged, null);
+});
+
+test("a new draft's docket has no change marks or before figures", () => {
+	const view = docket_view(two_place_order(), FORMATS);
+	assert.equal(view.compare, false);
+	assert.deepEqual(view.marks, [null, null]);
+	assert.equal(view.unchanged, null);
+	assert.equal(view.totals[0].before, undefined);
+});
+
+test("a change is signed off with the verb it does, and says it stays a draft", () => {
+	const order = change_order();
+	const labels = docket_labels(order);
+	assert.equal(labels.primary, "Update draft purchase order");
+	assert.equal(labels.receipt, "Draft purchase order updated");
+	assert.equal(labels.nothing, "Nothing was changed.");
+	assert.equal(docket_labels({ ...order, done_label: null }).receipt, "Updated");
+	assert.equal(docket_labels(proposal()).nothing, "Nothing was created.");
+	assert.equal(docket_tag("failed", order), "Not updated");
+	assert.equal(docket_tag("failed", proposal()), "Not created");
+	const signed = change_order({
+		...EXECUTED,
+		doc: { doctype: "Purchase Order", name: "PUR-ORD-2026-00041", status: "Draft" },
+		draft: true,
+	});
+	assert.equal(
+		turns.action_outcome_text(signed),
+		"Draft purchase order PUR-ORD-2026-00041 updated. It is still a draft."
+	);
+	assert.equal(
+		turns.action_outcome_text(change_order({ status: "failed" })),
+		"Nothing was changed."
+	);
+	assert.match(
+		lost_answer_text("confirm", signed),
+		/not certain the draft purchase order was updated/
+	);
+	assert.match(lost_answer_text("confirm", signed), /changes it only once/);
+});
