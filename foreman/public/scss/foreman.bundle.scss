@@ -1398,6 +1398,9 @@ button.fm-activity__line:hover {
 	color: var(--ink-gray-9);
 }
 
+// The Before column is the secondary figure on every row, so it reads the same in light and dark;
+// near-white figures on the dark docket otherwise look heavier than the same weight in light.
+.fm-totals--compare td:first-of-type,
 .fm-totals--compare tr.is-total td:first-of-type {
 	font-weight: var(--font-weight-regular);
 	color: var(--fm-docket-label);
