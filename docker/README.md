@@ -139,6 +139,17 @@ Get-Content tests/live/rehearse.py | docker compose -f docker/compose.yaml exec 
 docker compose -f docker/compose.yaml cp backend:/tmp/rehearsal.md rehearsal.md
 ```
 
+### Loading D365 exports
+
+`foreman-import-d365` loads a Dynamics 365 Finance and Operations data management export of Customers V3, Vendors V2 or Released products V2 into Customer, Supplier and Item. It is a dry run unless you add `--commit`: it checks every row against the site and prints what it would create, update and reject, and why. With no file it loads the sample for that entity from `foreman/demo/d365/samples/`, each with a few deliberately bad rows.
+
+```powershell
+docker compose -f docker/compose.yaml exec -T backend bench --site foreman.localhost foreman-import-d365 vendors
+docker compose -f docker/compose.yaml exec -T backend bench --site foreman.localhost foreman-import-d365 vendors --commit
+```
+
+A committed run writes the file in one transaction and never deletes; running it again updates the records it created. To load your own export, copy it and your mapping file into the container with `docker compose -f docker/compose.yaml cp` and pass their paths (`foreman-import-d365 customers /tmp/customers.csv --map /tmp/mapping.toml`). The records it creates are part of the database, so `foreman-reset` removes them. The column mapping, the mapping file and the report are described in [Loading D365 exports](../docs/d365-mapping.md#loading-d365-exports).
+
 ## After changing the code
 
 The app's code and built assets are part of the image, not mounted from your checkout, so a change only reaches the site after a rebuild. One command rebuilds the image, recreates the containers that use it and runs `bench migrate` (through `create-site`) before the web and worker services start again:
