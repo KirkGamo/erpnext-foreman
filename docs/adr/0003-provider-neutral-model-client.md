@@ -8,7 +8,7 @@ The plan was to use Anthropic's Claude, but the API key could not be obtained du
 
 ## Decision
 
-The loop talks to an `LLMClient` protocol with neutral messages, tool calls and stop reasons, and stores each provider's raw reply to replay it verbatim. Three clients implement it: an OpenAI-compatible client over `httpx` with a Gemini profile (the default, `gemini-3.5-flash-lite` at low effort), an Anthropic client on the official SDK, and a scripted client for tests and replay. The provider and model are settings; a session pins both for life.
+The loop talks to an `LLMClient` protocol with neutral messages, tool calls and stop reasons, and stores each provider's raw reply to replay it verbatim. Three clients implement it: an OpenAI-compatible client over `httpx` with a Gemini profile (the default, `gemini-3.5-flash-lite` at low effort), an Anthropic client on the official SDK, and a scripted client for tests. A replay client for the demo came later ([ADR 0010](0010-replay-mode-with-real-tools.md)). The provider and model are settings; a session pins both for life.
 
 ## Consequences
 

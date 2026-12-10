@@ -174,7 +174,7 @@ class AssistantTurn:
 - **Failures.** Transport failures raise `LLMUnavailable`; rate limits raise `LLMRateLimited` with `retry_after`; a request the provider refuses because of its configuration (key, permissions, model name) raises `LLMNotConfigured`, which carries no key or request headers. The client does its own bounded retries first, only before the first text has been forwarded through `on_text`, and only while the wait leaves at least 10 seconds of the time left in `timeout`. It waits in short slices and checks `should_stop` between them, and never waits more than 60 seconds. A rate limit the provider marks as a daily quota (Gemini names the quota hit, such as `GenerateRequestsPerDayPerProjectPerModel-FreeTier`) is not retried: `retry_after` is then the time until the quota resets, midnight Pacific time for Gemini, so the turn ends `rate_limited` at once. A request the provider turns down for a reason retrying will not fix (any other HTTP 400, such as a history it no longer accepts) raises `ProviderError`, which carries the provider's explanation and no key; the loop logs it and the turn ends `internal`. A session whose stored `raw` the provider rejects cannot recover: every later request sends the same history, so the user needs a new conversation.
 - **Output limit.** Clients ask for a generous output limit (about 64,000 tokens with streaming), so a cut-off reply is rare.
 - **Deadlines.** `should_stop` is checked between stream events. The loop folds the turn deadline into it, and passes the remaining time to the client as the request timeout. `AnthropicClient` asks for summarised thinking so that events keep arriving while the model thinks; the summaries are never shown. Gemini sends nothing while it thinks, so `OpenAICompatibleClient` reads the response on a thread of its own and checks `should_stop` at least every 0.25 seconds; that thread never calls back into the loop.
-- Implementations: `AnthropicClient`, `OpenAICompatibleClient`, `ScriptedClient` (returns scripted turns; used by tests and replay mode).
+- Implementations: `AnthropicClient`, `OpenAICompatibleClient`, `ScriptedClient` (returns scripted turns; used by tests and the `scripted` provider) and `ReplayClient` (`foreman/agent/replay.py`; replay mode, which answers the demo prompts from `foreman/demo/data/replay.json` while the tools run for real).
 
 ## 3. Agent loop and storage
 
@@ -535,6 +535,8 @@ All in module **Foreman**.
 `effort` offers three levels on purpose; the higher levels some models accept are slower than a chat panel should be.
 
 The provider values are written as they are stored, not in sentence case, because they are identifiers that also appear in site configuration. `scripted` plays recorded replies and calls no model; its script comes from the site config key `foreman_script`. A session pins the provider and the model it resolved when it began.
+
+Replay mode is kept in site config, not in this doctype: while the key `foreman_replay` is set (`bench --site <site> foreman-replay on`), `load_config` returns provider `scripted`, model `replay` and no key, whatever the settings name. A conversation that pinned model `replay` is answered by `ReplayClient` while the key is set.
 
 **Foreman Allowed DocType** (child table): `document_type` (Link to DocType), `allow_create`, `allow_update`, `allow_submit` (Check). A row allows reading, except a Comment row, which only allows proposing comments: comments are never read through the generic tools.
 

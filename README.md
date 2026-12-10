@@ -39,7 +39,7 @@ You need Docker Desktop (WSL 2 backend on Windows) with Compose v2.23 or later, 
 | 4    | `docker compose -f docker/compose.yaml up -d --build`                                            | About 6 minutes, 3.5 of them for the seed; longer on a first image pull |
 | 5    | Open http://foreman.localhost:8080 and sign in as a demo user                                    | Seconds                                                                 |
 
-Use `foreman.localhost`, not `localhost`: live updates only connect when the address matches the site name. Press `Ctrl+J`, or choose Foreman in the sidebar, to open the panel. [docker/README.md](docker/README.md) covers re-seeding, resetting to the seeded state, logs and the update loop after a code change.
+Use `foreman.localhost`, not `localhost`: live updates only connect when the address matches the site name. Every demo user lands on the Tasman Ridge home workspace: number cards and charts for what their roles can read, shortcuts to the daily documents, and an "Ask Foreman" block with starter questions for that user. Press `Ctrl+J`, choose Foreman in the sidebar, or click a starter question to open the panel. [docker/README.md](docker/README.md) covers re-seeding, resetting to the seeded state, replay mode, rehearsing the demo, PDFs, logs and the update loop after a code change.
 
 ## Demo users
 
@@ -61,7 +61,7 @@ The eight scenarios the demo is built around, in the order of [docs/demo-script.
 3. Who owes us money more than 30 days overdue? Draft reminders.
 4. Can we build 20 PF-18 portal frames this week? What are we short of?
 5. Raise a material request for those shortages against the Harbour project.
-6. Order 2,000 M20 x 60 bolts from our usual supplier at the last price.
+6. Order 2,000 M20 bolts from our usual supplier at the last price.
 7. Quote Coastal Developments for 12 PF-18 frames plus delivery, valid 30 days.
 8. Question 3 again, signed in as the shop floor supervisor: Foreman says he has no access to sales invoices.
 
@@ -72,7 +72,7 @@ flowchart LR
     panel["Foreman panel<br/>(Vue, inside Desk)"] -- "REST: send_message,<br/>confirm_action" --> api["foreman.api"]
     api -- "enqueue" --> worker["foreman queue worker"]
     worker --> core["Agent core<br/>(no Frappe imports)"]
-    core --> model["Model client<br/>(Gemini, Anthropic, scripted)"]
+    core --> model["Model client<br/>(Gemini, Anthropic, scripted, replay)"]
     core --> tools["Tools"]
     tools -- "as the signed-in user" --> orm["Frappe ORM / ERPNext"]
     worker -- "realtime: foreman_event" --> panel
@@ -108,12 +108,15 @@ The agent core is plain Python that the unit tests drive without Frappe. Tools r
 | M6 Hardening              | In progress |
 | M7 Documentation and demo | In progress |
 
+Done in M6 so far: PDFs download with the letter head (#27), and the demo path is hardened: loose item names such as "M20 bolts" resolve to one item, material requests go to the work order's warehouses in whole stock lengths, the home workspace is filtered by role, the demo can be replayed without a model, and a rehearsal script runs the eight prompts (#33).
+
 Limits worth knowing before a demo:
 
 - **Free-tier model.** Foreman runs on `gemini-3.5-flash-lite` on Google's free tier: 15 requests a minute and 500 a day. A demo question takes about two requests. Anthropic's Claude is wired in as a settings switch but has not been run live in this project.
 - **Small-model behaviour.** The demo questions are answered by purpose-built tools that do the arithmetic in code. Questions outside them fall back to generic record queries, where a small model is less reliable.
 - **Data on the free tier.** On Gemini's unpaid tier Google may use prompts and responses to improve its products. The demo data is fictional for that reason; a real deployment would use a paid tier or another provider under a data processing agreement.
-- **Open work** ([issues](https://github.com/KirkGamo/erpnext-foreman/issues)): "M20 bolts" matches two items, so prompt 6 is worded "M20 x 60" for now; the scripted provider replays only a 310UB40 stock question, not the whole demo (#33). There is no full-page view with the conversation list, and the drawer cannot be resized (#29). PDF downloads fail on the Compose stack (#27).
+- **Replay mode.** `bench --site foreman.localhost foreman-replay on` answers the eight demo prompts without a model. The tools still run as the signed-in user, with every permission check and the same sign-off; only the words are scripted, and they quote the tool results. Other questions get a short fallback answer. Start a new conversation after switching it on or off.
+- **Open work** ([issues](https://github.com/KirkGamo/erpnext-foreman/issues)): switching replay on or off ends an open conversation only at its next message, so start a new conversation after switching; making the switch apply at once is in progress (#39). There is no full-page view with the conversation list, and the drawer cannot be resized (#29).
 - **Behaviour to expect:** no tool updates or submits documents; demo dates are counted from the day of the seed, so "overdue" and "late" figures grow by a day each day after it; a conversation holds at most 40 answers and is never summarised, so a long one has to be restarted.
 - **Not built:** steel traceability by heat number, loaders for D365 data-entity exports, cost tracking in currency (tokens are recorded), and anything a production deployment needs (TLS, SSO, backups, monitoring). See [docs/architecture.md](docs/architecture.md#deployment-and-what-production-would-need).
 
