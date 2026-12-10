@@ -38,7 +38,7 @@ from foreman.tools.inputs import TraceHeatInput
 from foreman.tools.shaping import list_route, render_condition
 
 CORE = ("Batch", "Serial and Batch Bundle", "Stock Entry")
-BATCH_FIELDS = ["name", "item", "item_name", "stock_uom", "supplier", "manufacturing_date"]
+BATCH_FIELDS = ["name", "item", "item_name", "stock_uom", "supplier", "manufacturing_date", "batch_qty"]
 # Custom fields the demo adds to Batch (foreman.demo.data.heats); read when the site has them.
 CERTIFICATE_FIELDS = ("mill", "mill_certificate", "steel_grade")
 BUNDLE_FIELDS = [
@@ -57,6 +57,7 @@ BUNDLE_FIELDS = [
 ENTRY_FIELDS = ["name", "purpose", "work_order", "project", "posting_date"]
 WORK_ORDER_FIELDS = ["name", "production_item", "qty", "project", "sales_order", "status", "docstatus"]
 # Bundle rows read for one answer, and manufacture entries for one work order, project or item.
+# Both are read oldest first, so a capped read misses the latest movements, never the receipts.
 MOVEMENT_LIMIT = 500
 ENTRY_LIMIT = 200
 MAX_FACTS = 8
@@ -91,6 +92,7 @@ def trace_heat(tool_input: TraceHeatInput, ctx: ToolContext) -> ToolResult:
 					(_("Work order"), order["name"]),
 					today,
 					left_out,
+					one_order=True,
 				)
 			case "project":
 				require("Project")
@@ -228,12 +230,8 @@ def _project_labels(names: set[str], left_out: LeftOut) -> dict[str, str]:
 	return {row["name"]: f"{row['project_name'] or row['name']} ({row['name']})" for row in rows}
 
 
-def _deliveries(
-	order: dict[str, Any], finished: date | None, left_out: LeftOut
-) -> tuple[tuple[str, str, date | None], ...]:
+def _deliveries(order: dict[str, Any], finished: date | None) -> tuple[tuple[str, str, date | None], ...]:
 	if not order.get("sales_order") or not order.get("production_item"):
-		return ()
-	if not left_out.readable("Delivery Note", "where the finished items went"):
 		return ()
 	filters: list[list[Any]] = [
 		["docstatus", "=", 1],
@@ -267,11 +265,12 @@ def _work_orders(
 		"Work Order", filters=[["name", "in", names]], fields=WORK_ORDER_FIELDS, limit=len(names)
 	)
 	labels = _project_labels({row.get("project") for row in rows}, left_out)
+	# Asked once, so a user without Delivery Note read gets one note however many work orders there are.
+	shipped = any(row.get("sales_order") and row.get("production_item") for row in rows)
+	deliverable = shipped and left_out.readable("Delivery Note", "where the finished items went")
 	infos = {}
-	delivered = False
 	for row in rows:
-		deliveries = _deliveries(row, finished.get(row["name"]), left_out)
-		delivered = delivered or bool(deliveries)
+		deliveries = _deliveries(row, finished.get(row["name"])) if deliverable else ()
 		infos[row["name"]] = tracing.WorkOrderInfo(
 			item=row.get("production_item"),
 			qty=row.get("qty"),
@@ -291,13 +290,18 @@ def _forward(text: str, today: date, left_out: LeftOut) -> ToolResult:
 	moves = [move for move in moves if move.heat == info.heat]
 	entries = _entries(sorted({move.voucher_no for move in moves if move.voucher_type == "Stock Entry"}))
 	result = tracing.trace(moves, entries)
+	if not complete:
+		# The later movements were not read, so the batch's own balance stands in for the stock.
+		total = float(row.get("batch_qty") or 0)
+		result.on_hand = {tracing.ALL_WAREHOUSES: total} if total > domain.TOLERANCE else {}
 	works, orders = _work_orders({use.work_order: use.finished for use in result.used}, left_out)
 
 	fixed = [tracing.describe_heat(info, today)]
 	fixed += [tracing.arrival_fact(arrival, info, today) for arrival in result.received[:2]]
 	fixed.append(tracing.stock_fact(result, info.unit))
 	closing = [fact for fact in (tracing.other_fact(result, info.unit, today),) if fact]
-	closing.append(tracing.balance_fact(result, info.unit))
+	if complete:
+		closing.append(tracing.balance_fact(result, info.unit))
 	room = MAX_FACTS - len(fixed) - len(closing)
 	uses = [tracing.use_fact(use, info, works.get(use.work_order), today) for use in result.used]
 	if len(uses) > room:
@@ -329,8 +333,10 @@ def _forward(text: str, today: date, left_out: LeftOut) -> ToolResult:
 		content["deliveries_note"] = DELIVERIES_NOTE
 	if not complete:
 		content["not_counted"] = (
-			f"Only the first {MOVEMENT_LIMIT} movements of this heat were read, so the figures may be short. "
-			"Its stock ledger in ERPNext has them all."
+			f"This heat has more than {MOVEMENT_LIMIT} movements and only the oldest {MOVEMENT_LIMIT} were "
+			"read, so the trace may be incomplete: later receipts and uses are not counted, and received, "
+			"used and in stock do not add up. The stock figure is the batch's own balance across all "
+			"warehouses. The heat's stock ledger in ERPNext has every movement."
 		)
 	refs: list[DocRef] = [doc_ref("Batch", row)]
 	by_name = {order["name"]: order for order in orders}
@@ -363,6 +369,7 @@ def _backward(
 	today: date,
 	left_out: LeftOut,
 	*,
+	one_order: bool = False,
 	refuse_if_none: str | None = None,
 ) -> ToolResult:
 	entries = {row["name"]: entry_info(row) for row in rows}
@@ -396,9 +403,9 @@ def _backward(
 			totals[item] = totals.get(item, 0.0) + qty
 	units = {info.item: info.unit for info in infos.values()}
 	if used:
+		orders = "" if one_order else f", in {domain.plural(len(used), 'work order')}"
 		headline = (
-			f"{domain.plural(heat_count, 'heat')} went into {scope}, in "
-			f"{domain.plural(len(used), 'work order')}: "
+			f"{domain.plural(heat_count, 'heat')} went into {scope}{orders}: "
 			+ ", ".join(
 				f"{item} {domain.show_qty(qty, units.get(item))}" for item, qty in sorted(totals.items())
 			)
@@ -422,8 +429,8 @@ def _backward(
 		]
 	if not complete:
 		content["not_counted"] = (
-			f"Only the first {ENTRY_LIMIT} manufacture entries or {MOVEMENT_LIMIT} movements were read, so "
-			"some heats may be missing."
+			f"Only the oldest {ENTRY_LIMIT} manufacture entries and {MOVEMENT_LIMIT} movements were read, so "
+			"the answer may be incomplete: heats used by later manufacture entries are not counted."
 		)
 	batch_rows = _heats(list(infos)[: domain.MAX_REFS]) if infos else {}
 	return ToolResult(
@@ -476,7 +483,7 @@ def _item_stock(item: dict[str, Any]) -> ToolResult:
 	"""The heats of a batch-tracked section that are in stock, with their certificates."""
 	code, unit = item["name"], item.get("stock_uom")
 	moves, complete = _movements([["item_code", "=", code]])
-	stock = tracing.on_hand_by_heat(moves)
+	stock = tracing.on_hand_by_heat(moves) if complete else _batch_balances(code)
 	infos = {name: _heat_info(row) for name, row in _heats(sorted(stock)).items()}
 	total = sum(sum(places.values()) for places in stock.values())
 	headline = (
@@ -495,7 +502,8 @@ def _item_stock(item: dict[str, Any]) -> ToolResult:
 		content["display"] = tracing.stock_display(stock, infos)
 	if not complete:
 		content["not_counted"] = (
-			f"Only the first {MOVEMENT_LIMIT} movements of {code} were read, so the heats may be incomplete."
+			f"{code} has more than {MOVEMENT_LIMIT} movements, so each heat's quantity is its batch balance "
+			"across all warehouses, not split by warehouse."
 		)
 	batch_rows = _heats(list(stock)[: domain.MAX_REFS])
 	return ToolResult(
@@ -511,3 +519,15 @@ def _item_stock(item: dict[str, Any]) -> ToolResult:
 		),
 		refs=tuple(doc_ref("Batch", row) for row in batch_rows.values())[: domain.MAX_REFS],
 	)
+
+
+def _batch_balances(code: str) -> dict[str, dict[str, float]]:
+	"""Each heat of `code` with stock, from its batch balance, when its movements are too many to read."""
+	rows = frappe.get_list(
+		"Batch",
+		filters=[["item", "=", code], ["batch_qty", ">", 0]],
+		fields=["name", "batch_qty"],
+		order_by="name asc",
+		limit=MOVEMENT_LIMIT,
+	)
+	return {row["name"]: {tracing.ALL_WAREHOUSES: float(row["batch_qty"])} for row in rows}

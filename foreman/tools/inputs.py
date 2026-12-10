@@ -354,10 +354,10 @@ TOOL_DEFS: tuple[ToolDef, ...] = (
 	ToolDef(
 		name="trace_heat",
 		description=(
-			"Trace steel by heat number (an ERPNext batch). Give a heat for what it is, its mill "
-			"certificate, where it came from, where it is now and which work orders, projects and "
-			"deliveries used it; or give a work order, project or item for the heats that went into it. "
-			"Use it for recalls, mill certificates and 'where did this steel go'. Give one input."
+			"Trace steel by heat number (an ERPNext batch): from a heat, its certificate, source, stock "
+			"and the work orders, projects and deliveries that used it; from a work order, project or "
+			"item, the heats that went in. Use it for recalls and 'where did this steel go'. Give one input. "
+			"Say in one sentence what the result's left_out or not_counted says was not shown."
 		),
 		input_model=TraceHeatInput,
 		activity=N_("Tracing steel by heat number"),

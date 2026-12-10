@@ -5,7 +5,8 @@ Bundle: a quantity in or out of one warehouse on one document. From those entrie
 works out where a heat came from, where it is and what used it:
 
 - Received: what came in on a purchase receipt, an opening stock count or another document that
-  adds stock without taking it from elsewhere.
+  adds stock without taking it from elsewhere. A stock count is opening stock only when it is the
+  heat's first movement; a later one that adds stock is a count adjustment.
 - Used: what a manufacture entry consumed for its work order.
 - In stock: what is left, by warehouse. A transfer to the workshop moves stock between warehouses,
   so it nets to nothing and only changes where the heat is.
@@ -28,9 +29,11 @@ MANUFACTURE = "Manufacture"
 ARRIVAL_WORDS = {
 	"Purchase Receipt": "purchase receipt",
 	"Purchase Invoice": "purchase invoice",
-	"Stock Reconciliation": "opening stock",
+	"Stock Reconciliation": "stock count adjustment",
 	"Stock Entry": "stock entry",
 }
+COUNT = "Stock Reconciliation"
+ALL_WAREHOUSES = "all warehouses"
 
 
 def normalise_heat(text: str) -> str:
@@ -83,6 +86,8 @@ class Arrival:
 	voucher_no: str
 	qty: float
 	posted: date | None
+	# A stock count that brought the heat into the books: its first movement.
+	opening: bool = False
 
 
 @dataclass(frozen=True)
@@ -134,13 +139,19 @@ def trace(movements: Iterable[Movement], entries: Mapping[str, EntryInfo]) -> He
 	used: dict[str, dict[str, Any]] = {}
 	for move in movements:
 		on_hand[move.warehouse] += move.qty
+	first = min(movements, key=lambda move: move.posted or date.min, default=None)
 	for (voucher_type, voucher_no), moves in _by_voucher(movements).items():
 		net = sum(move.qty for move in moves)
 		posted = max((move.posted for move in moves if move.posted), default=None)
 		if abs(net) <= domain.TOLERANCE:
 			continue
 		if net > 0:
-			result.received.append(Arrival(voucher_type, voucher_no, net, posted))
+			opening = (
+				voucher_type == COUNT
+				and first is not None
+				and (first.voucher_type, first.voucher_no) == (voucher_type, voucher_no)
+			)
+			result.received.append(Arrival(voucher_type, voucher_no, net, posted, opening))
 			continue
 		info = entries.get(voucher_no) if voucher_type == "Stock Entry" else None
 		if info and info.purpose == MANUFACTURE and info.work_order:
@@ -243,8 +254,10 @@ def arrival_fact(arrival: Arrival, info: HeatInfo, today: date | None = None) ->
 	qty = domain.show_qty(arrival.qty, info.unit)
 	word = ARRIVAL_WORDS.get(arrival.voucher_type, arrival.voucher_type.lower())
 	when = f" on {domain.show_date(arrival.posted, today)}" if arrival.posted else ""
-	if arrival.voucher_type == "Stock Reconciliation":
-		return f"{qty} came in as {word} ({arrival.voucher_no}){when}."
+	if arrival.opening:
+		return f"{qty} came in as opening stock ({arrival.voucher_no}){when}."
+	if arrival.voucher_type == COUNT:
+		return f"{qty} added by {word} {arrival.voucher_no}{when}."
 	source = f" from {info.supplier}" if info.supplier and arrival.voucher_type.startswith("Purchase") else ""
 	return f"{qty} received{source} on {word} {arrival.voucher_no}{when}."
 
@@ -308,11 +321,12 @@ def forward_display(
 ) -> dict[str, Any]:
 	rows = []
 	for arrival in result.received:
-		where = (
-			"Opening stock"
-			if arrival.voucher_type == "Stock Reconciliation"
-			else "Received" + (f" from {info.supplier}" if info.supplier else "")
-		)
+		if arrival.opening:
+			where = "Opening stock"
+		elif arrival.voucher_type == COUNT:
+			where = "Stock count adjustment"
+		else:
+			where = "Received" + (f" from {info.supplier}" if info.supplier else "")
 		rows.append(
 			[
 				where,
@@ -361,7 +375,7 @@ def used_heats_fact(
 	work: WorkOrderInfo | None,
 	project: str | None,
 ) -> str:
-	"""One work order and the heats it used: "MFG-WO-2026-00012 (6 PF-18, Harbour Warehouse) used
+	"""One work order and the heats it used: "MFG-WO-2026-00013 (6 PF-18, Harbour Warehouse) used
 	heat HR24117 of 360UB45, 112.8 m, certificate HR-MTC-58202; ..." """
 	label = work_order
 	about = []

@@ -142,6 +142,33 @@ def test_the_sentences_carry_every_figure_written_out() -> None:
 	)
 
 
+def test_a_stock_count_is_opening_stock_only_as_the_first_movement() -> None:
+	moves = [
+		_move("RECO-1", YARD, 100, date(2026, 4, 25), kind="Stock Reconciliation"),
+		_move("STE-9", YARD, -30, date(2026, 5, 2)),
+		_move("RECO-2", YARD, 5, date(2026, 8, 31), kind="Stock Reconciliation"),
+	]
+	result = tracing.trace(moves, {})
+	today = date(2026, 12, 10)
+	assert [(arrival.voucher_no, arrival.opening) for arrival in result.received] == [
+		("RECO-1", True),
+		("RECO-2", False),
+	]
+	assert tracing.arrival_fact(result.received[0], INFO, today) == (
+		"100 m came in as opening stock (RECO-1) on 25 Apr."
+	)
+	assert tracing.arrival_fact(result.received[1], INFO, today) == (
+		"5 m added by stock count adjustment RECO-2 on 31 Aug."
+	)
+	rows = tracing.forward_display(result, INFO, {}, today)["rows"]
+	assert [row[0] for row in rows[:2]] == ["Opening stock", "Stock count adjustment"]
+	# A count after a receipt is never opening stock.
+	later = tracing.trace(
+		[_move("MAT-PRE-6", YARD, 240, date(2026, 7, 10), kind="Purchase Receipt"), *moves[2:]], {}
+	)
+	assert [arrival.opening for arrival in later.received] == [False, False]
+
+
 def test_the_tables_fit_the_panel() -> None:
 	result = tracing.trace(*_story())
 	display = tracing.forward_display(result, INFO, {}, date(2026, 12, 10))
@@ -195,6 +222,7 @@ def _tables() -> dict[str, list[dict[str, Any]]]:
 				"mill": "Hokianga Rolling Mills Ltd",
 				"mill_certificate": "HR-MTC-58202",
 				"steel_grade": "AS/NZS 3679.1 grade 300",
+				"batch_qty": 119.2,
 			},
 			{
 				"name": OTHER,
@@ -206,6 +234,7 @@ def _tables() -> dict[str, list[dict[str, Any]]]:
 				"mill": "Kauri Point Steelworks Ltd",
 				"mill_certificate": "KP-MTC-30518",
 				"steel_grade": "AS/NZS 3679.1 grade 300",
+				"batch_qty": 0,
 			},
 		],
 		"Serial and Batch Bundle": [
@@ -437,10 +466,7 @@ def test_exactly_one_input_is_needed(fake: types.ModuleType) -> None:
 
 def test_a_work_order_lists_the_heats_it_used_with_certificates(fake: types.ModuleType) -> None:
 	content = _trace(work_order="WO-12").content
-	assert (
-		content["summary"]
-		== "2 heats went into work order WO-12, in 1 work order: 360UB45 112.8 m, 410UB54 74.4 m."
-	)
+	assert content["summary"] == "2 heats went into work order WO-12: 360UB45 112.8 m, 410UB54 74.4 m."
 	assert content["display"]["rows"] == [
 		[HEAT, "360UB45", "112.8 m", "HR-MTC-58202"],
 		[OTHER, "410UB54", "74.4 m", "KP-MTC-30518"],
@@ -464,3 +490,50 @@ def test_a_section_lists_its_heats_in_stock(fake: types.ModuleType) -> None:
 	content = _trace(item="360UB45").content
 	assert content["summary"] == "1 heat of 360UB45 in stock, 119.2 m in all."
 	assert content["display"]["rows"] == [[HEAT, YARD, "119.2 m", "HR-MTC-58202"]]
+
+
+def test_without_delivery_note_read_the_deliveries_are_left_out_and_said_so(fake: types.ModuleType) -> None:
+	fake.readable.discard("Delivery Note")
+	content = _trace(heat=HEAT).content
+	assert "delivered to" not in str(content["key_facts"])
+	assert "Harbourview" not in str(content) and "Kowhai" not in str(content)
+	assert "deliveries_note" not in content
+	assert content["left_out"] == (
+		"Left out: where the finished items went (Delivery Note: the user has no permission in ERPNext)."
+	)
+	assert content["key_facts"][-1] == "240 m received = 120.8 m used in 2 work orders + 119.2 m in stock."
+
+
+def _heats_module() -> types.ModuleType:
+	return importlib.import_module("foreman.tools.heats")
+
+
+def test_a_heat_with_too_many_movements_takes_its_stock_from_the_batch(
+	fake: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	# Read oldest first, the cap keeps the receipt and the first transfer and drops every later use.
+	monkeypatch.setattr(_heats_module(), "MOVEMENT_LIMIT", 3)
+	content = _trace(heat=HEAT).content
+	assert content["summary"].endswith("119.2 m in stock.")
+	assert "Still in stock: 119.2 m in all warehouses." in content["key_facts"]
+	assert not any(" received = " in fact for fact in content["key_facts"])
+	assert "only the oldest 3 were read" in content["not_counted"]
+	assert "later receipts and uses are not counted" in content["not_counted"]
+
+
+def test_a_section_with_too_many_movements_lists_its_batch_balances(
+	fake: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(_heats_module(), "MOVEMENT_LIMIT", 3)
+	content = _trace(item="360UB45").content
+	assert content["display"]["rows"] == [[HEAT, "all warehouses", "119.2 m", "HR-MTC-58202"]]
+	assert "batch balance across all warehouses" in content["not_counted"]
+
+
+def test_too_many_manufacture_entries_says_later_ones_are_not_counted(
+	fake: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr(_heats_module(), "ENTRY_LIMIT", 1)
+	content = _trace(item="PF-18").content
+	assert "Only the oldest 1 manufacture entries" in content["not_counted"]
+	assert "later manufacture entries are not counted" in content["not_counted"]
