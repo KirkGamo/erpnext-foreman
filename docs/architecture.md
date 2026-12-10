@@ -132,7 +132,7 @@ sequenceDiagram
     P->>A: confirm_action(action, payload_hash)
     A->>A: lock the action row: pending, not expired, same user
     A->>E: rebuild from the stored input as the user, with today's data
-    A->>A: hash must match; otherwise refuse as "changed", naming what moved
+    A->>A: hash must match, or refuse as "changed", naming what moved
     A->>E: insert draft in a savepoint, compare with the validated digest
     A->>E: commit status Executed with the draft's name and creation time
     A-->>P: action_updated (receipt with document chip)
