@@ -113,14 +113,28 @@ async function launch() {
 // Console errors and uncaught exceptions on every page of a signed-in user.
 const problems = [];
 
+// Requests go from inside the page: Node itself may not resolve a .localhost name, the browser does.
+async function fetch_in(page, path, init) {
+	return page.evaluate(
+		async ({ path, init }) => {
+			const answer = await fetch(path, init);
+			return { status: answer.status, body: await answer.text() };
+		},
+		{ path, init }
+	);
+}
+
 async function sign_in(browser, user, secret) {
 	const context = await browser.newContext({ baseURL: BASE });
-	const answer = await context.request.post("/api/method/login", {
-		form: { usr: user, pwd: secret },
-	});
-	if (!answer.ok()) throw new Error(`sign-in as ${user} answered ${answer.status()}`);
 	const page = await context.newPage();
 	page.setDefaultTimeout(STEP_MS);
+	await page.goto("/login");
+	const answer = await fetch_in(page, "/api/method/login", {
+		method: "POST",
+		headers: { "Content-Type": "application/x-www-form-urlencoded" },
+		body: new URLSearchParams({ usr: user, pwd: secret }).toString(),
+	});
+	if (answer.status !== 200) throw new Error(`sign-in as ${user} answered ${answer.status}`);
 	page.on("console", (message) => {
 		if (message.type() === "error") problems.push(`${user}: ${message.text()}`);
 	});
@@ -172,12 +186,13 @@ function contains(text, ...words) {
 		expect(text.includes(word), `the answer does not say ${JSON.stringify(word)}`);
 }
 
-async function count(context, doctype) {
-	const answer = await context.request.get("/api/method/frappe.client.get_count", {
-		params: { doctype },
-	});
-	expect(answer.ok(), `counting ${doctype} answered ${answer.status()}`);
-	return (await answer.json()).message;
+async function count(page, doctype) {
+	const answer = await fetch_in(
+		page,
+		`/api/method/frappe.client.get_count?doctype=${encodeURIComponent(doctype)}`
+	);
+	expect(answer.status === 200, `counting ${doctype} answered ${answer.status}`);
+	return JSON.parse(answer.body).message;
 }
 
 async function main() {
@@ -259,7 +274,7 @@ async function main() {
 		});
 		let requests_before;
 		await step("demo prompts 4 and 5 prepare a material request", async () => {
-			requests_before = await count(kiri.context, "Material Request");
+			requests_before = await count(kiri.page, "Material Request");
 			contains(await ask(kiri.page, SHORTAGE), SEEDED.short_item);
 			await ask(kiri.page, REQUEST);
 			await kiri.page.locator("#fm-drawer .fm-docket").last().waitFor();
@@ -268,7 +283,7 @@ async function main() {
 			const docket = kiri.page.locator("#fm-drawer .fm-docket").last();
 			await docket.locator("button.fm-textlink", { hasText: "Discard" }).click();
 			await docket.waitFor({ state: "detached" });
-			const after = await count(kiri.context, "Material Request");
+			const after = await count(kiri.page, "Material Request");
 			expect(
 				after === requests_before,
 				`material requests went from ${requests_before} to ${after}`
