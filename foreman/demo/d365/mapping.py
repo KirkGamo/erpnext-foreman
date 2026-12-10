@@ -75,6 +75,12 @@ def load_mapping(text: str, source: str) -> Mapping:
 	if unknown:
 		raise MappingError(f"{source} has sections the loader does not know: {', '.join(unknown)}.")
 
+	for section in ("defaults", *SECTIONS):
+		if not isinstance(data.get(section, {}), dict):
+			raise MappingError(
+				f"{source}: {section} must be a table, written as [{section}] on its own line."
+			)
+
 	defaults = data.get("defaults", {})
 	missing = [
 		name for name in DEFAULTS if not isinstance(defaults.get(name), str) or not defaults[name].strip()

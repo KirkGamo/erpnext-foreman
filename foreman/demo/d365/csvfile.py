@@ -1,10 +1,14 @@
 """Read a D365 data-entity export into rows keyed by column. No Frappe imports.
 
-Data management exports are comma-separated and quoted, usually UTF-8 with a byte order mark and
-Windows line endings. Microsoft's entity pages write column names in upper case and the Common Data
-Model reference in mixed case, so headers are matched without regard to case.
+Data management writes delimited files in the code page its source data format names. Microsoft
+recommends a Unicode code page and lists UTF-8 (65001), UTF-16 (1200 and 1201) and UTF-32 (12000 and
+12001) among them, without saying which one the built-in CSV-Unicode format uses. So a file is decoded
+by its byte order mark, and read as UTF-8 when it has none. Microsoft's entity pages write column
+names in upper case and the Common Data Model reference in mixed case, so headers are matched without
+regard to case or spaces.
 """
 
+import codecs
 import csv
 import io
 from dataclasses import dataclass
@@ -32,15 +36,32 @@ class Export:
 
 
 def column_key(name: str) -> str:
-	return name.replace("\ufeff", "").strip().casefold()
+	"""How a header is matched: case and every space ignored, so "Customer Account" is CUSTOMERACCOUNT."""
+	return "".join(name.replace("﻿", "").split()).casefold()
+
+
+# UTF-32 first: its little-endian mark begins with the UTF-16 one.
+_BYTE_ORDER_MARKS = (
+	(codecs.BOM_UTF32_LE, "utf-32-le", "UTF-32"),
+	(codecs.BOM_UTF32_BE, "utf-32-be", "UTF-32"),
+	(codecs.BOM_UTF8, "utf-8", "UTF-8"),
+	(codecs.BOM_UTF16_LE, "utf-16-le", "UTF-16"),
+	(codecs.BOM_UTF16_BE, "utf-16-be", "UTF-16"),
+)
 
 
 def decode(data: bytes) -> str:
+	encoding, name, start = "utf-8", "UTF-8", 0
+	for mark, codec, label in _BYTE_ORDER_MARKS:
+		if data.startswith(mark):
+			encoding, name, start = codec, label, len(mark)
+			break
 	try:
-		return data.decode("utf-8-sig")
+		return data[start:].decode(encoding)
 	except UnicodeDecodeError as error:
 		raise ExportError(
-			f"The file is not UTF-8 (byte {error.start} cannot be read). Save it as UTF-8 and try again."
+			f"The file is not valid {name} (byte {error.start + start} cannot be read). Export it again "
+			"with a Unicode code page and try again."
 		) from error
 
 
@@ -61,7 +82,7 @@ def read_export(data: bytes) -> Export:
 		raise ExportError(
 			f"The header must be the first line; the first line with text is line {header_number}."
 		)
-	columns = tuple(name.replace("\ufeff", "").strip() for name in header)
+	columns = tuple(name.replace("﻿", "").strip() for name in header)
 	keys = [column_key(name) for name in columns]
 	if "" in keys:
 		raise ExportError(f"Column {keys.index('') + 1} of the header has no name.")

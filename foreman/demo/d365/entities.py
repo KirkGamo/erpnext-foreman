@@ -491,6 +491,8 @@ class Entity:
 	doctype: str
 	key_column: Column
 	key_label: str
+	# The custom field (fixtures/custom_field.json) that holds the D365 key on the ERPNext record.
+	key_field: str
 	columns: tuple[Column, ...]
 	convert: Callable[[_Reader], Record]
 	file_notes: Callable[[set[str]], tuple[str, ...]] = _no_file_notes
@@ -507,6 +509,7 @@ CUSTOMERS = Entity(
 	doctype="Customer",
 	key_column=CUSTOMER_ACCOUNT,
 	key_label="customer account",
+	key_field="d365_customer_account",
 	columns=(
 		CUSTOMER_ACCOUNT,
 		PARTY_TYPE,
@@ -539,6 +542,7 @@ VENDORS = Entity(
 	doctype="Supplier",
 	key_column=VENDOR_ACCOUNT,
 	key_label="vendor account",
+	key_field="d365_vendor_account",
 	columns=(
 		VENDOR_ACCOUNT,
 		VENDOR_PARTY_TYPE,
@@ -569,6 +573,7 @@ PRODUCTS = Entity(
 	doctype="Item",
 	key_column=ITEM_NUMBER,
 	key_label="item number",
+	key_field="d365_item_number",
 	columns=(
 		ITEM_NUMBER,
 		PRODUCT_NAME,
@@ -593,6 +598,7 @@ PRODUCTS = Entity(
 )
 
 ENTITIES = {entity.key: entity for entity in (CUSTOMERS, VENDORS, PRODUCTS)}
+KEY_FIELDS = {entity.doctype: entity.key_field for entity in ENTITIES.values()}
 
 
 def _convert_row(entity: Entity, row: Row, mapping: Mapping, present: set[str]) -> RowResult:
@@ -632,6 +638,13 @@ def convert_export(entity: Entity, export: Export, mapping: Mapping) -> Batch:
 			f"The file has no {entity.key_column.name} column, so it is not a {entity.label} "
 			f"({entity.aot_name}) export."
 		)
+	by_key = {column_key(name): name for name in export.columns}
+	for column in entity.columns:
+		both = [by_key[key] for key in column.keys if key in by_key]
+		if len(both) > 1:
+			raise ExportError(
+				f"The header has {' and '.join(both)}, two spellings of the same field; keep one of them."
+			)
 	known = {key for column in entity.columns for key in column.keys}
 	ignored = tuple(name for name in export.columns if column_key(name) not in known)
 	results = [_convert_row(entity, row, mapping, present) for row in export.rows]
