@@ -3,6 +3,7 @@
 from frappe import _
 
 from foreman.agent.tooling import ToolRegistry, ToolSpec
+from foreman.tools.heats import trace_heat
 from foreman.tools.inputs import TOOL_DEFS
 from foreman.tools.manufacturing import check_bom_shortage
 from foreman.tools.projects import get_project_health
@@ -27,6 +28,7 @@ HANDLERS = {
 	"get_purchase_orders_due": get_purchase_orders_due,
 	"get_reorder_status": get_reorder_status,
 	"get_purchase_price_history": get_purchase_price_history,
+	"trace_heat": trace_heat,
 	"search_records": search_records,
 	"list_records": list_records,
 	"get_record": get_record,

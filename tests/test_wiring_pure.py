@@ -206,7 +206,7 @@ def test_blank_model_means_the_provider_default() -> None:
 
 
 def test_default_allowlists_are_unique_and_never_hold_mail() -> None:
-	assert len(set(DEFAULT_DOCTYPES)) == len(DEFAULT_DOCTYPES) == 25
+	assert len(set(DEFAULT_DOCTYPES)) == len(DEFAULT_DOCTYPES) == 27
 	assert not NEVER_ALLOWED & set(DEFAULT_DOCTYPES)
 	assert "BOM Stock Analysis" in DEFAULT_REPORTS
 	assert "BOM Stock Report" not in DEFAULT_REPORTS

@@ -53,6 +53,7 @@ def test_the_tools_register_in_a_fixed_order() -> None:
 		"get_purchase_orders_due",
 		"get_reorder_status",
 		"get_purchase_price_history",
+		"trace_heat",
 		"search_records",
 		"list_records",
 		"get_record",
