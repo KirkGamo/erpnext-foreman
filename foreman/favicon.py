@@ -24,6 +24,9 @@ def icon_path(configured: str | None) -> str:
 	host, a protocol-relative URL, a scheme) falls back to the Foreman mark, so the redirect never
 	leaves the site."""
 	value = (configured or "").strip()
+	# Browsers drop whitespace and control characters from a URL, so "/\t/host" would leave the site.
+	if any(char.isspace() or not char.isprintable() for char in value):
+		return FOREMAN_MARK
 	if not value.startswith("/") or value.startswith("//") or "\\" in value or ":" in value:
 		return FOREMAN_MARK
 	return value

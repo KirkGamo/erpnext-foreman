@@ -79,6 +79,10 @@ def test_it_redirects_to_the_site_icon_or_the_foreman_mark(favicon):
 		"//elsewhere.example/icon.png",
 		"javascript:x",
 		"icon.png",
+		"/\t/evil.example",
+		"/\n/evil.example",
+		"/ /evil.example",
+		"/files/icon\x00.png",
 	],
 )
 def test_the_redirect_never_leaves_the_site(favicon, configured):
