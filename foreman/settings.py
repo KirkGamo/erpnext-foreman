@@ -2,11 +2,13 @@
 
 import os
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import frappe
 
 from foreman.agent.actions import Caps
 from foreman.agent.loop import Limits
+from foreman.cost import Prices
 from foreman.defaults import (
 	DEFAULT_DOCTYPES,
 	DEFAULT_EFFORT,
@@ -61,6 +63,8 @@ class Config:
 	# Whether MCP clients may call the read tools (foreman/mcp), and how often per user an hour.
 	mcp_enabled: bool = False
 	mcp_calls_per_hour: int = 120
+	# What tokens cost, for the estimate stored on each turn (foreman/cost.py).
+	prices: Prices = field(default_factory=Prices)
 
 	@property
 	def configured(self) -> bool:
@@ -146,6 +150,23 @@ def load_config() -> Config:
 		settings_provider=settings_provider,
 		mcp_enabled=bool(doc.get("mcp_enabled")),
 		mcp_calls_per_hour=_int(doc.get("mcp_calls_per_hour"), 120),
+		prices=prices(doc),
+	)
+
+
+def _price(value: object) -> Decimal:
+	return max(Decimal(str(frappe.utils.flt(value))), Decimal(0))
+
+
+def prices(doc: object | None = None) -> Prices:
+	"""The token prices in Foreman Settings. Empty or negative prices count as 0."""
+	doc = doc or frappe.get_single(SETTINGS)
+	return Prices(
+		currency=doc.get("cost_currency") or Prices.currency,
+		input=_price(doc.get("price_input")),
+		cached_input=_price(doc.get("price_cached_input")),
+		cache_write=_price(doc.get("price_cache_write")),
+		output=_price(doc.get("price_output")),
 	)
 
 

@@ -10,6 +10,7 @@ from typing import Any
 import frappe
 from frappe import _
 
+from foreman import cost
 from foreman.access import can_use_foreman, store_writes
 from foreman.agent import actions, messages
 from foreman.agent.events import EVENT_NAME, action_updated, iso_utc
@@ -284,6 +285,9 @@ def send_message(
 					"user_text": text,
 					"page": dumps(clean_page) if clean_page else None,
 					"started_at": to_db(now),
+					# The session matches these, or it would be closed: the provider and model
+					# decide whether this turn is model usage at all.
+					"answered_by": cost.answered_by(config.provider, config.model),
 				}
 			)
 			.insert(ignore_permissions=True)

@@ -11,6 +11,7 @@ from typing import Any
 
 import frappe
 
+from foreman import cost
 from foreman.access import store_writes
 from foreman.agent import actions
 from foreman.agent.events import iso_utc
@@ -19,6 +20,7 @@ from foreman.agent.loop import ActionOutcome, MessageMeta, ToolLogEntry, TurnRes
 from foreman.codec import decode_message, dumps, encode_message, loads
 from foreman.failures import failure_message
 from foreman.realtime import TurnLive, stop_requested
+from foreman.settings import prices
 from foreman.times import from_db, to_db, utcnow
 from foreman.tools.shaping import status_and_indicator
 
@@ -39,6 +41,8 @@ ACTION_STATUS = {
 	"Draft discarded": "draft_discarded",
 	"Superseded": "superseded",
 }
+# A tool call's refusal (`ToolResult.refusal`) as the Foreman Tool Log option.
+REFUSALS = {"permission": "Permission", "allowlist": "Allowlist"}
 REPORTED_STATUSES = ("Executed", "Discarded", "Failed", "Draft discarded", "Expired", "Superseded")
 
 
@@ -269,13 +273,18 @@ class FrappeStore:
 			as_dict=True,
 			for_update=True,
 		)
-		status = frappe.db.get_value(TURN, turn_id, "status", for_update=True)
-		if status != "Running":
+		row = frappe.db.get_value(
+			TURN, turn_id, ["status", "started_at", "answered_by"], as_dict=True, for_update=True
+		)
+		if not row or row.status != "Running":
 			frappe.db.commit()
 			return False
 		completed = result.status == "completed"
 		# The terminal event is worded by the emitter, which sees only the event.
 		self.live.retry_after = result.retry_after
+		# Priced once, now, with today's prices: a later price change applies to later turns only.
+		usage = result.usage
+		rates = prices()
 		frappe.db.set_value(
 			TURN,
 			turn_id,
@@ -290,13 +299,19 @@ class FrappeStore:
 				else failure_message(result.error_code, result.retry_after),
 				"retryable": int(result.retryable),
 				"ended_at": to_db(result.ended_at),
-				"input_tokens": result.usage.input_tokens,
-				"output_tokens": result.usage.output_tokens,
+				"input_tokens": usage.input_tokens,
+				"output_tokens": usage.output_tokens,
+				"cache_read_tokens": usage.cache_read_tokens,
+				"cache_write_tokens": usage.cache_write_tokens,
+				# A turn accepted before `answered_by` existed was a model turn or a replay; only
+				# a model turn has tokens to price, so either way the estimate is right.
+				"estimated_cost": cost.estimate(usage, rates, row.answered_by or cost.MODEL),
+				"cost_currency": rates.currency,
+				"duration_ms": cost.duration_ms(from_db(row.started_at), result.ended_at),
 				# The terminal event goes out next, with the following number.
 				"last_seq": self.live.snapshot["last_seq"] + 1,
 			},
 		)
-		usage = result.usage
 		updates: dict[str, Any] = {
 			"last_message_at": to_db(result.ended_at),
 			"input_tokens": (session.input_tokens or 0) + usage.input_tokens,
@@ -376,6 +391,7 @@ class FrappeStore:
 					"outcome": entry.outcome,
 					"row_count": entry.row_count,
 					"is_error": int(entry.is_error),
+					"refusal": REFUSALS.get(entry.refusal or ""),
 					"duration_ms": entry.duration_ms,
 				}
 			).insert(ignore_permissions=True)

@@ -30,6 +30,13 @@
   "mcp_enabled",
   "mcp_column",
   "mcp_calls_per_hour",
+  "cost_section",
+  "cost_currency",
+  "price_input",
+  "price_cached_input",
+  "cost_column",
+  "price_cache_write",
+  "price_output",
   "allowlist_section",
   "allowed_doctypes",
   "allowed_reports"
@@ -203,6 +210,64 @@
    "non_negative": 1
   },
   {
+   "description": "Foreman estimates what each answer cost from the tokens the provider reports and these prices, and stores the estimate on the turn when it finishes. A change applies to later answers only. Copy the prices for the model in use from the provider's published price list; leave them at 0 on a free tier. Replayed and scripted answers call no model and always cost 0.",
+   "fieldname": "cost_section",
+   "fieldtype": "Section Break",
+   "label": "Prices for cost estimates"
+  },
+  {
+   "default": "USD",
+   "description": "The currency the provider quotes its prices in.",
+   "fieldname": "cost_currency",
+   "fieldtype": "Link",
+   "label": "Price currency",
+   "options": "Currency"
+  },
+  {
+   "default": "0",
+   "description": "Tokens sent to the model that were not read from its cache.",
+   "fieldname": "price_input",
+   "fieldtype": "Currency",
+   "label": "Price per million input tokens",
+   "non_negative": 1,
+   "options": "cost_currency",
+   "precision": "4"
+  },
+  {
+   "default": "0",
+   "description": "Input tokens the provider reports as read from its prompt cache, which most providers charge less for.",
+   "fieldname": "price_cached_input",
+   "fieldtype": "Currency",
+   "label": "Price per million cached input tokens",
+   "non_negative": 1,
+   "options": "cost_currency",
+   "precision": "4"
+  },
+  {
+   "fieldname": "cost_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "Input tokens the provider reports as written to its prompt cache. Anthropic reports these; Gemini does not.",
+   "fieldname": "price_cache_write",
+   "fieldtype": "Currency",
+   "label": "Price per million cache write tokens",
+   "non_negative": 1,
+   "options": "cost_currency",
+   "precision": "4"
+  },
+  {
+   "default": "0",
+   "description": "Tokens the model wrote, including any thinking the provider bills as output.",
+   "fieldname": "price_output",
+   "fieldtype": "Currency",
+   "label": "Price per million output tokens",
+   "non_negative": 1,
+   "options": "cost_currency",
+   "precision": "4"
+  },
+  {
    "description": "Foreman reads only these record types and reports, and only what each user's own roles allow. It drafts only record types marked Allow create, and never more than purchase orders, quotations, material requests, tasks and comments.",
    "fieldname": "allowlist_section",
    "fieldtype": "Section Break",
@@ -224,7 +289,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-16 09:00:00.000000",
+ "modified": "2026-12-17 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Foreman",
  "name": "Foreman Settings",
